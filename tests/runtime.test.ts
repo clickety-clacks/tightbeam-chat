@@ -34,6 +34,19 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+/**
+ * The first load reads the transcript's tail alongside the session, so in these in-memory
+ * tests it settles before the feed is ready and the runtime catches up from its cursor once
+ * the feed opens. Let that finish (fake timers) before a scenario that starts from a
+ * connected feed.
+ */
+async function settleInitialFeed(runtime: { getSnapshot(): RuntimeState }) {
+  for (let step = 0; step < 100 && runtime.getSnapshot().liveConnectionState !== 'connected'; step++) {
+    await vi.advanceTimersByTimeAsync(50);
+  }
+  expect(runtime.getSnapshot().liveConnectionState).toBe('connected');
+}
+
 class ControlledTransport implements ChatTransport {
   rows: ConversationRecord[] = [message(1), message(2), switchAt(3, 'harness'),
     message(4), message(5), switchAt(6, 'model'), message(7), message(8)];
@@ -680,6 +693,7 @@ describe('framework-independent runtime', () => {
     const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
     try {
       await runtime.rebuild();
+      await settleInitialFeed(runtime);
       await runtime.loadOlder();
       const oldest = runtime.getSnapshot().records[0].id;
       open.mockRejectedValue(new Error('Connection unavailable'));
@@ -715,6 +729,7 @@ describe('framework-independent runtime', () => {
     const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
     try {
       await runtime.rebuild();
+      await settleInitialFeed(runtime);
       await vi.advanceTimersByTimeAsync(1000);
       expect(runtime.getSnapshot().liveConnectionState).toBe('connected');
 
@@ -749,6 +764,7 @@ describe('framework-independent runtime', () => {
     const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
     try {
       await runtime.rebuild();
+      await settleInitialFeed(runtime);
       await vi.advanceTimersByTimeAsync(1000);
       expect(runtime.getSnapshot().liveConnectionState).toBe('connected');
       const transitions: Array<{ state: RuntimeState['liveConnectionState']; at: number }> = [];
@@ -805,6 +821,7 @@ describe('framework-independent runtime', () => {
     const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
     try {
       await runtime.rebuild();
+      await settleInitialFeed(runtime);
       const oldest = runtime.getSnapshot().records[0].id;
       open.mockRejectedValue(new Error('Connection unavailable'));
       transport.doubt();
