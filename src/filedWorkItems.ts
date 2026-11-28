@@ -1,7 +1,9 @@
 import type { ChatTransport, FiledWorkItemPage, SessionRecordEvent, WorkItemSummary } from './types';
 
 const PAGE_LIMIT = 50;
-// A reconnecting feed re-reads history often; a failing list must not follow it.
+// A reconnecting feed re-reads history often; a failing list must not follow it. A failed
+// list is still read again after this long on its own, so its pills appear once the Gateway
+// recovers even if no later history load comes (a feed that has settled reloads nothing).
 const RETRY_AFTER_MS = 30_000;
 const WATCH_WAIT_MS = 1_500;
 type Position = { readonly at: number; readonly id: string };
@@ -39,6 +41,7 @@ export class FiledWorkItems {
   private completeCoverage: CompleteRange[] = [];
   private readonly controller = new AbortController();
   private failedAt = -Infinity;
+  private retryTimer?: ReturnType<typeof setTimeout>;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly sessionKey: string,
@@ -60,7 +63,23 @@ export class FiledWorkItems {
     if (load === 'older' && !added.length) return;
     // Each load keeps its own rows, even when it waits behind a slow read.
     const filed = this.filed;
-    this.queue = this.queue.then(() => this.load(load, filed, added)).catch(() => { this.failedAt = Date.now(); });
+    this.enqueue(() => this.load(load, filed, added), load === 'newest');
+  }
+
+  /** Only a failed newest read retries on its own: that is the read the pills wait for. */
+  private enqueue(run: () => Promise<void>, retry: boolean): void {
+    this.queue = this.queue.then(run).catch(() => this.failed(retry));
+  }
+
+  private failed(retry: boolean): void {
+    this.failedAt = Date.now();
+    if (!retry || this.retryTimer || this.controller.signal.aborted) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      if (this.controller.signal.aborted) return;
+      this.failedAt = -Infinity;
+      this.enqueue(() => this.load('newest', this.filed, []), true);
+    }, RETRY_AFTER_MS);
   }
 
   /** Re-read the newest loaded filed items, for a caller that needs fresh state. */
@@ -316,5 +335,7 @@ export class FiledWorkItems {
 
   stop(): void {
     this.controller.abort();
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
   }
 }

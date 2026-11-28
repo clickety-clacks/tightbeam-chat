@@ -12,6 +12,10 @@ export class SessionRecordEvents {
   private cursor: string | undefined;
   private hasOlder = false;
   private controller?: AbortController;
+  /** The read in flight, if any, and which kind it is. */
+  private current?: { readonly load: RecordEventLoad; readonly done: Promise<void> };
+  /** A newest read asked for while one was already in flight, to run when it settles. */
+  private queuedFloor?: number;
   private stopped = false;
   private requestedFloor = Infinity;
   private loadedFloor = Infinity;
@@ -63,15 +67,38 @@ export class SessionRecordEvents {
   }
 
   refresh(floor: number): Promise<void> {
-    // Restart after subscription readiness so a lossy disconnect is repaired by R1.
+    // Read again after subscription readiness so a lossy disconnect is repaired by R1. A
+    // newest read already in flight keeps going and one more follows when it settles: while
+    // the Gateway flaps, every rebuild and feed recovery asks again, and restarting each time
+    // meant no read ever finished, so the filed work items (and their pills) never loaded.
+    if (this.controller && this.current?.load === 'newest') {
+      this.queuedFloor = Math.min(this.queuedFloor ?? floor, floor);
+      return this.current.done.then(() => this.readQueued());
+    }
     this.controller?.abort();
-    return this.readPages(undefined, floor);
+    return this.start(undefined, floor);
   }
 
   older(floor: number): Promise<void> {
     this.requestedFloor = Math.min(this.requestedFloor, floor);
     if (this.controller || !this.hasOlder || !this.cursor) return Promise.resolve();
-    return this.readPages(this.cursor, this.requestedFloor);
+    return this.start(this.cursor, this.requestedFloor);
+  }
+
+  private readQueued(): Promise<void> {
+    const floor = this.queuedFloor;
+    if (floor === undefined || this.stopped) return Promise.resolve();
+    // Another caller's follow-up may already be running; it covers this request too.
+    if (this.controller && this.current?.load === 'newest') return this.current.done.then(() => this.readQueued());
+    this.queuedFloor = undefined;
+    this.controller?.abort();
+    return this.start(undefined, floor);
+  }
+
+  private start(before: string | undefined, floor: number): Promise<void> {
+    const done = this.readPages(before, floor);
+    if (this.controller) this.current = { load: before === undefined ? 'newest' : 'older', done };
+    return done;
   }
 
   private async readPages(before: string | undefined, floor: number): Promise<void> {

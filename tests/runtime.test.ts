@@ -34,6 +34,19 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+/**
+ * The first load reads the transcript's tail alongside the session, so in these in-memory
+ * tests it settles before the feed is ready and the runtime catches up from its cursor once
+ * the feed opens. Let that finish (fake timers) before a scenario that starts from a
+ * connected feed.
+ */
+async function settleInitialFeed(runtime: { getSnapshot(): RuntimeState }) {
+  for (let step = 0; step < 100 && runtime.getSnapshot().liveConnectionState !== 'connected'; step++) {
+    await vi.advanceTimersByTimeAsync(50);
+  }
+  expect(runtime.getSnapshot().liveConnectionState).toBe('connected');
+}
+
 class ControlledTransport implements ChatTransport {
   rows: ConversationRecord[] = [message(1), message(2), switchAt(3, 'harness'),
     message(4), message(5), switchAt(6, 'model'), message(7), message(8)];
@@ -680,6 +693,7 @@ describe('framework-independent runtime', () => {
     const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
     try {
       await runtime.rebuild();
+      await settleInitialFeed(runtime);
       await runtime.loadOlder();
       const oldest = runtime.getSnapshot().records[0].id;
       open.mockRejectedValue(new Error('Connection unavailable'));
@@ -715,6 +729,7 @@ describe('framework-independent runtime', () => {
     const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
     try {
       await runtime.rebuild();
+      await settleInitialFeed(runtime);
       await vi.advanceTimersByTimeAsync(1000);
       expect(runtime.getSnapshot().liveConnectionState).toBe('connected');
 
@@ -749,6 +764,7 @@ describe('framework-independent runtime', () => {
     const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
     try {
       await runtime.rebuild();
+      await settleInitialFeed(runtime);
       await vi.advanceTimersByTimeAsync(1000);
       expect(runtime.getSnapshot().liveConnectionState).toBe('connected');
       const transitions: Array<{ state: RuntimeState['liveConnectionState']; at: number }> = [];
@@ -805,6 +821,7 @@ describe('framework-independent runtime', () => {
     const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
     try {
       await runtime.rebuild();
+      await settleInitialFeed(runtime);
       const oldest = runtime.getSnapshot().records[0].id;
       open.mockRejectedValue(new Error('Connection unavailable'));
       transport.doubt();
@@ -1108,6 +1125,30 @@ describe('framework-independent runtime', () => {
     expect(transport.readTailCalls).toBe(1);
     expect(transport.readAfterCalls).toEqual(['after:8']);
     runtime.dispose();
+  });
+
+  it('catches up a row committed after a fresh tail when the feed is ready before the session returns', async () => {
+    const transport = new ControlledTransport();
+    const sessionGate = deferred<void>();
+    const tailSettled = deferred<void>();
+    transport.readSessionHook = () => sessionGate.promise;
+    transport.tailHook = () => tailSettled.resolve();
+    transport.readyGate = deferred<void>();
+    const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
+    try {
+      // The tail is read alongside the session and settles first.
+      await tailSettled.promise;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Committed after that snapshot and before subscription_ready: no change frame carries it.
+      transport.rows.push(message(9, { content: 'committed between the tail and the feed' }));
+      transport.readyGate.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // The feed is ready now, but it was not when the snapshot was taken.
+      sessionGate.resolve();
+      await vi.waitFor(() => expect(runtime.getSnapshot().records.some((row) => row.id === 'm9')).toBe(true));
+      expect(transport.readAfterCalls).toContain('after:8');
+      expect(transport.readTailCalls).toBe(1);
+    } finally { runtime.dispose(); }
   });
 
   it('catches up rows committed before initial feed readiness and restores older history', async () => {
