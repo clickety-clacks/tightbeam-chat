@@ -1330,7 +1330,7 @@ function attachmentSendHeading(send: AttachmentSendView): string {
   if (isKnownAttachmentOverLimit(send)) {
     return 'Attachment exceeds the Gateway delivery limit';
   }
-  if (send.status === 'uncertain') return 'Attachment delivery is uncertain';
+  if (send.status === 'uncertain') return "Couldn't confirm this was sent";
   if (send.status === 'failed') return 'Attachment send failed';
   if (send.attachmentPhase === 'confirmation') return 'Review attachment delivery';
   if (send.attachmentPhase === 'posted') return 'Sending message…';
@@ -1349,7 +1349,7 @@ function pendingAttachmentStatusText(item: PendingSendAttachment, send: Attachme
   if (send.attachmentAssessment?.attachments.some(result =>
     result.assetId === item.reference?.assetId && result.assessment === 'will-not-deliver' &&
     result.reason?.code === 'over-limit')) return 'Over the Gateway delivery limit';
-  if (send.status === 'uncertain') return 'Uploaded; delivery uncertain';
+  if (send.status === 'uncertain') return 'Uploaded; send not confirmed';
   if (send.status === 'failed') return 'Uploaded; message post failed';
   return 'Uploaded; message not confirmed';
 }
@@ -1934,7 +1934,7 @@ const Composer = forwardRef<ComposerHandle, {
       {attachmentSendStates.map(send => {
         const attachmentItems = send.attachmentItems ?? [];
         const itemErrors = new Set(attachmentItems.flatMap(item => item.error ? [item.error] : []));
-        const submissionReason = isKnownAttachmentOverLimit(send) ? attachmentLimitRefusalText(send)
+        const submissionReason = isKnownAttachmentOverLimit(send) ? undefined
           : send.reason && !itemErrors.has(send.reason) ? send.reason : undefined;
         const failed = send.status === 'failed' || send.status === 'uncertain';
         const retryUnavailable = send.reason === 'retry-unavailable';
@@ -1950,9 +1950,10 @@ const Composer = forwardRef<ComposerHandle, {
               {item.error && <span className="tb-chat-attachment-send-item-error" role="alert">{formatVisibleIds(item.error)}</span>}
             </li>)}
           </ul>
-          {submissionReason && <p className="tb-chat-attachment-send-reason" role={failed ? 'alert' : 'status'}>
-            Submission reason: {formatVisibleIds(submissionReason)}
-          </p>}
+          {submissionReason && <details className="tb-chat-attachment-send-reason">
+            <summary>Details</summary>
+            <p>{formatVisibleIds(submissionReason)}</p>
+          </details>}
           {send.attachmentPhase === 'confirmation' && <div className="tb-chat-attachment-assessment" role="alert">
             <p>Gateway reports that some files will not reach the agent or delivery is unknown. You can send these attachments anyway.</p>
             <ul>
@@ -3651,12 +3652,13 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         const submittedAt = Date.parse(send.submittedAt);
         const timedOut = send.status === 'pending' && send.postSubmitted === true &&
           Number.isFinite(submittedAt) && pendingSendClock >= submittedAt + pendingSendTimeoutMs;
-        const retryableUncertainty = uncertain && !retryUnavailable && (attachmentItems.length > 0 ||
-          send.reason === 'connection-closed-before-acknowledgement' || send.reason === 'connection-unconfirmed');
+        const retryableUncertainty = uncertain && !retryUnavailable;
         const retryAvailable = !hostManaged && !retryUnavailable && !blockedOverLimit && (refused || retryableUncertainty);
         const restoreAvailable = !hostManaged && !retryUnavailable && (refused || uncertain || timedOut);
         const restoreLabel = attachmentItems.length > 0 ? 'Restore draft to the composer' : 'Restore text to the composer';
-        const uncertaintyCopy = "We couldn't confirm whether this message was sent. Check the conversation before trying again.";
+        const uncertaintyCopy = retryUnavailable
+          ? "Couldn't confirm this was sent. Check the conversation before sending it again."
+          : "Couldn't confirm this was sent.";
         const timeoutCopy = 'This message timed out while waiting for confirmation. Check the conversation before sending it again.';
         const refusalCopy = refused
           ? isKnownAttachmentOverLimit(send)
@@ -3680,7 +3682,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           : refused
             ? refusalCopy
               ? `Your message was not sent. ${refusalCopy}`
-              : `Your message was not sent. Reason: ${send.reason || 'The message was refused.'}`
+              : 'Your message was not sent.'
           : timedOut
             ? timeoutCopy
             : uncertain
@@ -3700,8 +3702,11 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           </div>
           {attachmentItems.length > 0 && <PendingSendImages items={attachmentItems} />}
           {refusalCopy && <p className="tb-chat-send-refusal" aria-hidden="true">{refusalCopy}</p>}
+          {refused && !refusalCopy && <p className="tb-chat-send-refusal" aria-hidden="true">Your message was not sent.</p>}
           {timedOut && <p className="tb-chat-send-timeout">{timeoutCopy}</p>}
           {uncertain && <p className="tb-chat-send-uncertainty" aria-hidden="true">{uncertaintyCopy}</p>}
+          {!hostManaged && !attachmentItems.length && (refused || uncertain) && send.reason && !refusalCopy && !retryUnavailable &&
+            <details className={uncertain ? 'tb-chat-send-uncertainty' : 'tb-chat-send-refusal'}><summary>Details</summary><p>{formatVisibleIds(send.reason)}</p></details>}
           {!send.reconciled && !awaitingAttachmentDecision && <div className="tb-chat-send-indicator" data-send-status={send.status} aria-hidden="true">
             {refused || timedOut ? <span className="tb-chat-send-error">!</span> : uncertain
               ? <span className="tb-chat-send-uncertain-mark">?</span> : <span className="tb-chat-send-spinner" />}
@@ -3710,7 +3715,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           {(retryAvailable || restoreAvailable) && <div className="tb-chat-send-actions">
             {retryAvailable && <button type="button" disabled={state.status === 'unauthorized'}
               onClick={() => void runtime.retrySend(send.clientMessageId)}>
-              {retryableUncertainty ? 'Check and retry' : 'Retry message'}
+              {retryableUncertainty ? 'Retry' : 'Retry message'}
             </button>}
             {retryAvailable && state.status === 'unauthorized' && <span>Access to this conversation is unavailable.</span>}
             {restoreAvailable && <button type="button" onClick={() => composer.current?.restore(send.content, attachmentItems)}>{restoreLabel}</button>}
