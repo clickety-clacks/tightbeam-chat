@@ -73,7 +73,7 @@ interface Entry {
   independentTurns: Set<number>;
   tapGeneration?: number;
   /** Turns a tap saw running, each with the holder it was read through and when that observation lapses. */
-  tapTurns: Map<number, { readonly holder: string | undefined; readonly until: number }>;
+  tapTurns: Map<number, { readonly holder: string | undefined; readonly until: number; readonly held?: boolean }>;
   /** Turns a tap read through one of this item's open cards; a turn lookup without a job reference keeps that tie. */
   assignmentTies: Set<number>;
   stale: boolean;
@@ -94,8 +94,8 @@ interface Entry {
   turnReadAt: Map<number, number>;
   /** Confirmed turns whose lookup carried no job reference, so no item-linked end will announce them. */
   noJobRef: Set<number>;
-  /** Turns once read or tapped as running and not since read as ended; an inconclusive lookup leaves them unresolved. */
-  knownRunning: Set<number>;
+  /** Turns a turn lookup read as running and no lookup has since read otherwise. */
+  readConfirmed: Set<number>;
 }
 
 export interface WorkItemPillsOptions {
@@ -255,7 +255,6 @@ export class WorkItemPills {
         for (const seq of running) {
           if (!entry.endedTurns?.has(seq) && !observed.has(seq)) turns.set(seq, { holder: undefined, until });
         }
-        for (const seq of turns.keys()) entry.knownRunning.add(seq);
       }
     }
     this.publish();
@@ -284,7 +283,7 @@ export class WorkItemPills {
       batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !early?.ended.has(seq))), tapTurns: new Map(), assignmentTies: new Set(), independentTurns: new Set([...(early?.turns ?? [])].filter(([, assignment]) => assignment === null).map(([seq]) => seq)),
       stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
       unreadTurns: new Set(early?.turns.keys()), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(),
-      turnReadAt: new Map(), noJobRef: new Set(), knownRunning: new Set() });
+      turnReadAt: new Map(), noJobRef: new Set(), readConfirmed: new Set() });
   }
 
   private applyRead(entry: Entry, summary: WorkItemSummary, seen: number): void {
@@ -318,12 +317,16 @@ export class WorkItemPills {
       entry.stale = true;
       entry.changes += 1;
       const at = this.now();
-      const tapTurns = [...entry.tapTurns].filter(([, turn]) => turn.until > at).map(([seq]) => seq);
-      for (const seq of [...entry.runningTurns, ...tapTurns]) {
+      // Tap observations stop showing across the gap but keep their holder and
+      // deadline, so a later complete observation or holder change still voids them.
+      for (const [seq, turn] of entry.tapTurns) {
+        if (turn.until <= at) { entry.tapTurns.delete(seq); continue; }
+        entry.tapTurns.set(seq, { ...turn, held: true });
+      }
+      for (const seq of [...entry.runningTurns, ...entry.tapTurns.keys()]) {
         entry.independentTurns.add(seq);
         entry.unreadTurns.add(seq);
       }
-      entry.tapTurns.clear();
       entry.runningTurns.clear();
       entry.turnRetries.clear();
     }
@@ -464,7 +467,7 @@ export class WorkItemPills {
     const due: string[] = [];
     const together: string[] = [];
     for (const [id, entry] of this.entries) {
-      for (const turn of entry.tapTurns.values()) if (turn.until > at) next = Math.min(next, turn.until);
+      for (const turn of entry.tapTurns.values()) if (!turn.held && turn.until > at) next = Math.min(next, turn.until);
       if (this.connection && this.inView(id)) {
         // A confirmed turn whose end no notice will announce is looked up again ten
         // minutes after its own last lookup: every ring on an older Gateway, and
@@ -641,14 +644,21 @@ export class WorkItemPills {
       entry.readingTurns.delete(seq);
       if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
       if (connection !== this.connection) { entry.turnRetries.delete(seq); entry.unreadTurns.add(seq); this.publish(); return; }
-      // No row, or a row without a status, answers nothing. A turn already known
-      // to be running keeps its last answer, running, and is looked up again on
-      // the failure backoff while in view; an unknown one gains nothing.
-      if ((!turn || turn.status === null) && entry.knownRunning.has(seq) && !entry.endedTurns?.has(seq)) {
-        entry.runningTurns.add(seq);
-        this.publish();
-        retry();
-        return;
+      // No row, or a row without a status, answers nothing. A turn with still
+      // valid running evidence keeps it and is looked up again on the failure
+      // backoff while in view: a turn lookup's running answer, or a tap
+      // observation not yet expired, superseded or left by its holder. Anything
+      // else gains nothing and is not retried.
+      if ((!turn || turn.status === null) && !entry.endedTurns?.has(seq)) {
+        const tap = entry.tapTurns.get(seq);
+        const tapValid = tap !== undefined && tap.until > this.now();
+        if (entry.readConfirmed.has(seq) || tapValid) {
+          if (entry.readConfirmed.has(seq)) entry.runningTurns.add(seq);
+          else if (tap?.held) entry.tapTurns.set(seq, { holder: tap.holder, until: tap.until });
+          this.publish();
+          retry();
+          return;
+        }
       }
       entry.turnRetries.delete(seq);
       // A turn this item's open card was read running keeps that tie when the
@@ -659,7 +669,7 @@ export class WorkItemPills {
       const before = this.ringing(entry);
       if (running && !entry.endedTurns?.has(seq)) {
         entry.runningTurns.add(seq);
-        entry.knownRunning.add(seq);
+        entry.readConfirmed.add(seq);
         if (turn?.workItemId === null) entry.noJobRef.add(seq);
         else entry.noJobRef.delete(seq);
       } else if (!running) {
@@ -690,7 +700,7 @@ export class WorkItemPills {
   }
 
   private forgetTurn(entry: Entry, seq: number): void {
-    entry.knownRunning.delete(seq);
+    entry.readConfirmed.delete(seq);
     entry.noJobRef.delete(seq);
     entry.turnReadAt.delete(seq);
   }
@@ -712,7 +722,7 @@ export class WorkItemPills {
       .map((entry): WorkItemPill => {
         const batchActive = entry.summary.state === 'open' && entry.batchTurns.size > 0;
         const ringing = batchActive || this.ringing(entry) ||
-          (entry.summary.state === 'open' && [...entry.tapTurns.values()].some(turn => turn.until > at));
+          (entry.summary.state === 'open' && [...entry.tapTurns.values()].some(turn => !turn.held && turn.until > at));
         return Object.freeze({ id: entry.summary.id, title: entry.summary.title, summary: entry.summary,
           batchActive, endedTurns: entry.endedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary),
           // A confirmed running turn is the newest thing known, so the ring stands.
