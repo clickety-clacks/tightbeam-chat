@@ -914,7 +914,7 @@ describe('versioned host composer seam on the real adapter and surface', () => {
       expect(notice.textContent).toContain('Reconnecting…');
       expect(notice.classList.contains('tb-chat-caption-neutral')).toBe(true);
       expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.queryByText(/HTTP 5\d\d/)).toBeNull();
+      expect(screen.getByText(/HTTP 5\d\d/).closest('details')?.open).toBe(false);
       expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
 
       transport.tailRecoveryGate.resolve();

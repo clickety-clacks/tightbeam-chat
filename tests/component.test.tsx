@@ -2001,7 +2001,7 @@ describe('conversation surface', () => {
     expect(reconnecting.textContent).toContain('Reconnecting…');
     expect(reconnecting.classList.contains('tb-chat-caption-neutral')).toBe(true);
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByText(/HTTP 502|Conversation history could not be loaded/)).toBeNull();
+    expect(screen.getByText(/HTTP 502/).closest('details')?.open).toBe(false);
     expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Open the configured conversation' })).toBeNull();
 
@@ -3256,8 +3256,8 @@ describe('conversation surface', () => {
     render(<TightbeamChat sessionKey="linked-target-error-controls" adapter={adapterFor(runtime)}
       configuredConversationHref="/" />);
     expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
-    expect(screen.queryByRole('link', { name: 'Open the configured conversation' })).toBeNull();
-    fireEvent.click(screen.getByText('Details', { exact: true }));
+    expect(screen.getByText('Details', { selector: 'summary' }).closest('details')?.open).toBe(false);
+    fireEvent.click(screen.getByText('Details', { selector: 'summary' }));
     expect(screen.getByRole('link', { name: 'Open the configured conversation' }).getAttribute('href')).toBe('/');
     fireEvent.click(screen.getByRole('button', { name: /^Retry$/ }));
     expect(runtime.rebuildCalls).toBe(1);
@@ -3284,8 +3284,8 @@ describe('conversation surface', () => {
 
     act(() => runtime.update({ liveConnectionState: 'connected' }));
     expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
-    expect(screen.getByRole('button', { name: 'Details' }).getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    expect(screen.getByText('Details', { selector: 'summary' }).closest('details')?.open).toBe(false);
+    fireEvent.click(screen.getByText('Details', { selector: 'summary' }));
     const details = view.container.querySelector('.tb-chat-runtime-notice-details');
     expect(details?.textContent).toContain('Reply ordering: Ordering request failed');
     expect(details?.textContent).toContain('Activity history: Activity request failed');

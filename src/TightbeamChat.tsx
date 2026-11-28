@@ -3470,13 +3470,11 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const terminalNotice = state.status === 'unauthorized' ? 'Chat is no longer authorized. The message was not sent.'
     : state.status === 'unsupported' ? 'This conversation is not supported.'
     : state.sessionNotFound ? 'This conversation no longer exists.' : undefined;
-  const [historyDetailsOpen, setHistoryDetailsOpen] = useState(false);
   const noticeText = terminalNotice ?? (reconnecting ? 'Reconnecting…'
     : state.loadingOlder && historyDetails.length === 0 ? 'Loading earlier messages…'
     : historyDetails.length ? "Some history couldn't load"
     : state.toolCallsEnabled && state.toolCallsLoading ? 'Loading tool history…' : undefined);
   const showRuntimeNotice = Boolean(noticeText);
-  useEffect(() => { if (!showRuntimeNotice) setHistoryDetailsOpen(false); }, [showRuntimeNotice]);
   const runtimeNoticeIsError = Boolean(terminalNotice || (!reconnecting && historyDetails.length));
   const showConfiguredConversationLink = !reconnecting && configuredConversationHref &&
     (needsReconnect || terminalNotice);
@@ -3762,13 +3760,13 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           <button type="button" onClick={retryHistory}>Retry</button>}
       </div>
       {(historyDetails.length > 0 || showConfiguredConversationLink || (reconnecting && state.liveError)) &&
-        <button type="button" aria-expanded={historyDetailsOpen}
-          onClick={() => setHistoryDetailsOpen(open => !open)}>Details</button>}
-      {historyDetailsOpen && <div className="tb-chat-runtime-notice-details">
-        {historyDetails.map(([label, detail]) => <p key={label}>{label}: {formatVisibleIds(detail)}</p>)}
-        {reconnecting && state.liveError && <p>Connection: {formatVisibleIds(state.liveError)}</p>}
-        {showConfiguredConversationLink && <a href={configuredConversationHref}>Open the configured conversation</a>}
-      </div>}
+        <details className="tb-chat-runtime-notice-details">
+          <summary>Details</summary>
+          {historyDetails.map(([label, detail]) => <p key={label}>{label}: {formatVisibleIds(detail)}</p>)}
+          {reconnecting && state.liveError && <p>Connection: {formatVisibleIds(state.liveError)}</p>}
+          {showConfiguredConversationLink && <a href={configuredConversationHref}>Open the configured conversation</a>}
+        </details>}
+    </div>}
     </div>}
     <div className="tb-chat-viewport" data-latest-control-visible={reading.showLatest && !reading.hideLatestControl ? 'true' : undefined}
       ref={viewport} onScroll={handleScroll} role="log" tabIndex={-1}
