@@ -67,7 +67,8 @@ describe('runtime-configured browser entry', () => {
     render(<RuntimeEntry />);
 
     expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toContain('No Gateway access is provisioned for the selected conversation.');
+    expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
+    expect(screen.getByText(/No Gateway access is provisioned for the selected conversation/).closest('details')?.open).toBe(false);
     expect(screen.getByRole('log')).toBeTruthy();
     expect(screen.queryByText('https://other.example')).toBeNull();
     expect(screen.queryByText('agent:other/chat')).toBeNull();
