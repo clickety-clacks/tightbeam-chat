@@ -70,7 +70,7 @@ describe('runtime-configured browser entry', () => {
     expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
     expect(screen.queryByText(/No Gateway access is provisioned for the selected conversation/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Details' }));
-    expect(screen.getByText(/No Gateway access is provisioned for the selected conversation/)).toBeTruthy();
+    expect(screen.getAllByText(/No Gateway access is provisioned for the selected conversation/).length).toBeGreaterThan(0);
     expect(screen.getByRole('log')).toBeTruthy();
     expect(screen.queryByText('https://other.example')).toBeNull();
     expect(screen.queryByText('agent:other/chat')).toBeNull();

@@ -162,6 +162,10 @@ describe('direct browser entry', () => {
       const path = new URL(String(input)).pathname;
       const body = path.includes('/tool-calls')
         ? { schemaVersion: 1, resource: 'tool calls', items: [], page: { hasMoreBefore: false } }
+        : path.endsWith('/record-events')
+        ? { schemaVersion: 1, resource: 'record events', items: [], page: { hasMoreBefore: false } }
+        : path.endsWith('/turn-events')
+        ? { schemaVersion: 1, resource: 'turn events', items: [], page: { hasMoreBefore: false } }
         : path.endsWith('/turns')
         ? { schemaVersion: 1, resource: 'turns', items: [], page: { hasMoreBefore: false } }
         : path.endsWith('/messages')
@@ -230,6 +234,10 @@ describe('direct browser entry', () => {
         ? defaultTarget
         : path.endsWith('/tool-calls')
         ? { schemaVersion: 1, resource: 'tool calls', items: [], page: { hasMoreBefore: false } }
+        : path.endsWith('/record-events')
+        ? { schemaVersion: 1, resource: 'record events', items: [], page: { hasMoreBefore: false } }
+        : path.endsWith('/turn-events')
+        ? { schemaVersion: 1, resource: 'turn events', items: [], page: { hasMoreBefore: false } }
         : path.endsWith('/turns')
         ? { schemaVersion: 1, resource: 'turns', items: [], page: { hasMoreBefore: false } }
         : path.endsWith('/messages') && url.searchParams.has('after')
