@@ -1,5 +1,33 @@
 [
   {
+    "version": "v0.1.128",
+    "items": [
+      {
+        "title": "Paste images and files into Chat",
+        "description": "Paste into the web composer to attach images and files the same way as the attachment picker. Plain text pastes as usual. Native Tuner paste is separate."
+      },
+      {
+        "title": "Attachment controls respond on the first tap",
+        "description": "When the keyboard is open, +, Photo, File and Camera respond on the first tap."
+      },
+      {
+        "title": "Clearer recovery for unconfirmed sends",
+        "description": "If Chat can't confirm a send, it says so. When the Gateway supports duplicate protection, Retry uses the original message key to avoid a duplicate. Otherwise Chat explains how to check before sending again."
+      },
+      {
+        "title": "Clearer send, attachment and paste errors",
+        "description": "Chat uses plain language for send, attachment and paste errors. Where technical diagnostics are available, tap Details to see them. Revised wording for outage and history notices will come in a separate update."
+      },
+      {
+        "title": "Conversation history appears sooner",
+        "description": "When the Gateway is slow, the transcript can appear while the rest of Chat loads. Chat can recover the work item pills after a temporary failure and limits retries for the pill list."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "539138324d172be3b7c21003eda0fd0c3642c33b", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.127",
     "items": [
       {
