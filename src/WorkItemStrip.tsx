@@ -264,7 +264,11 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       if (controller.signal.aborted) return;
       setNow(Date.now());
       setState(data ? { status: 'ready', data } : { status: 'gone' });
-      if (data) pills.acceptRead(data.item, seen);
+      if (data) {
+        const running = data.groups.flatMap(({ steps: [step] }) =>
+          step?.kind === 'running' && step.tied && step.turnSeq !== undefined ? [step.turnSeq] : []);
+        pills.acceptRead(data.item, seen, running);
+      }
     }, () => { if (!controller.signal.aborted) setState({ status: 'failed' }); });
     return () => controller.abort();
   }, [attempt, id, names, pills, transport]);
@@ -308,7 +312,12 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   // Discard those details so a later return to the same state cannot revive them.
   const data = tap && item && tap.item.state === item.state && tap.item.holders.length === item.holders.length
     && tap.item.holders.every(holder => item.holders.includes(holder)) ? tap : undefined;
-  const groups = data?.groups.flatMap(group => {
+  const currentGroups = data?.groups.flatMap(group => {
+    const steps = group.steps.filter(step =>
+      step.kind !== 'running' || step.turnSeq === undefined || !pill?.endedTurns?.has(step.turnSeq));
+    return steps.length ? [{ ...group, steps }] : [];
+  }) ?? [];
+  const groups = currentGroups.flatMap(group => {
     const steps = group.steps.filter(step =>
       !(step.kind === 'wait' && step.target.kind === 'time' && !step.tied) &&
       !(step.kind === 'unreadable' && step.what === 'time'));
@@ -318,7 +327,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     if (tap && !data) setState({ status: 'updated' });
   }, [tap, data]);
   const base = item && item !== summary ? workItemBaseState(item) : pill?.state ?? 'held';
-  const shown: ShownState = (data && foundState(data)) ?? base;
+  const shown: ShownState = (data && foundState({ ...data, groups: currentGroups })) ?? base;
   const ended = base === 'done' ? `${stateText(base, false, item)}.` : item && endings[base];
   const canUseId = state.status !== 'gone' && item && isWorkItemId(id);
   const shortId = formatVisibleIds(id);

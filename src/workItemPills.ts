@@ -38,6 +38,7 @@ export interface WorkItemPill {
   /** Something changed and it has not been read again; show the state as past. */
   readonly stale: boolean;
   readonly summary: WorkItemSummary;
+  readonly endedTurns?: ReadonlySet<number>;
 }
 
 /** One connection accepts this many subscriptions. */
@@ -59,6 +60,9 @@ interface Entry {
   stale: boolean;
   /** Advances with every notice, so a read cannot clear a change it did not see. */
   changes: number;
+  endedTurns?: ReadonlySet<number>;
+  tapRunning?: Set<number>;
+  tapRunningUntil?: number;
   lastChangeAt: number;
   lastRereadAt: number;
   reading: boolean;
@@ -183,10 +187,17 @@ export class WorkItemPills {
   }
 
   /** A tap read this item; use it rather than reading it again. */
-  acceptRead(summary: WorkItemSummary, changes: number): void {
+  acceptRead(summary: WorkItemSummary, seen: number, running: readonly number[]): void {
     const entry = this.entries.get(summary.id);
     if (!entry) return;
-    this.applyRead(entry, summary, changes);
+    const current = entry.changes === seen &&
+      summary.rowVersion >= entry.summary.rowVersion;
+    this.applyRead(entry, summary, seen);
+    if (current) {
+      // Tap evidence can drive the label, but must not seed turn rechecks.
+      entry.tapRunning = new Set(running.filter(seq => !entry.endedTurns?.has(seq)));
+      entry.tapRunningUntil = entry.tapRunning.size ? this.now() + RING_RECHECK_MS : undefined;
+    }
     this.publish();
   }
 
@@ -215,6 +226,11 @@ export class WorkItemPills {
 
   private applyRead(entry: Entry, summary: WorkItemSummary, seen: number): void {
     // A slower answer can be older than one already shown.
+    if (summary.rowVersion > entry.summary.rowVersion &&
+        (summary.state !== entry.summary.state || summary.holders.length !== entry.summary.holders.length ||
+          !summary.holders.every(holder => entry.summary.holders.includes(holder)))) {
+      entry.tapRunningUntil = undefined;
+    }
     if (summary.rowVersion >= entry.summary.rowVersion) entry.summary = summary;
     if (entry.changes === seen) entry.stale = false;
   }
@@ -232,6 +248,7 @@ export class WorkItemPills {
     for (const entry of this.entries.values()) {
       entry.stale = true;
       entry.changes += 1;
+      entry.tapRunningUntil = undefined;
       for (const seq of entry.runningTurns) entry.unreadTurns.add(seq);
       entry.runningTurns.clear();
       entry.turnRetries.clear();
@@ -315,6 +332,10 @@ export class WorkItemPills {
       return;
     }
     const at = this.now();
+    if (change.kind === 'turn' && change.ended) {
+      entry.endedTurns = new Set([...(entry.endedTurns ?? []), change.turnSeq]);
+      entry.tapRunning?.delete(change.turnSeq);
+    }
     if (change.kind === 'item') {
       entry.stale = true;
       entry.changes += 1;
@@ -363,6 +384,9 @@ export class WorkItemPills {
     const due: string[] = [];
     const together: string[] = [];
     for (const [id, entry] of this.entries) {
+      if (entry.tapRunningUntil !== undefined && entry.tapRunningUntil > at) {
+        next = Math.min(next, entry.tapRunningUntil);
+      }
       if (this.connection && this.inView(id)) {
         if (this.ringing(entry)) {
           if (entry.ringReadAt + RING_RECHECK_MS <= at) for (const seq of entry.runningTurns) entry.unreadTurns.add(seq);
@@ -383,7 +407,7 @@ export class WorkItemPills {
       for (const id of together) this.entries.get(id)!.lastRereadAt = at;
       this.refresh();
     } else for (const id of due) this.readItem(id, this.entries.get(id)!);
-    if (next < Infinity) this.timer = setTimeout(() => { this.timer = undefined; this.pump(); }, Math.max(0, next - at));
+    if (next < Infinity) this.timer = setTimeout(() => { this.timer = undefined; this.publish(); }, Math.max(0, next - at));
   }
 
   /**
@@ -480,18 +504,20 @@ export class WorkItemPills {
 
   private publish(): void {
     if (this.lifetime.signal.aborted) return;
+    const at = this.now();
     const next = [...this.entries.values()]
       .sort((a, b) => b.summary.createdAt - a.summary.createdAt || b.summary.id.localeCompare(a.summary.id))
       .map((entry): WorkItemPill => {
-        const ringing = this.ringing(entry);
+        const ringing = this.ringing(entry) ||
+          (entry.summary.state === 'open' && !!entry.tapRunning?.size && (entry.tapRunningUntil ?? 0) > at);
         return Object.freeze({ id: entry.summary.id, title: entry.summary.title, summary: entry.summary,
-          state: ringing ? 'working' : workItemBaseState(entry.summary),
+          endedTurns: entry.endedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary),
           // A confirmed running turn is the newest thing known, so the ring stands.
           stale: entry.stale && !ringing });
       });
     const same = next.length === this.pills.length && next.every((pill, index) => {
       const old = this.pills[index];
-      return old.id === pill.id && old.state === pill.state && old.stale === pill.stale && old.summary === pill.summary;
+      return old.id === pill.id && old.state === pill.state && old.stale === pill.stale && old.summary === pill.summary && old.endedTurns === pill.endedTurns;
     });
     if (!same) {
       this.pills = Object.freeze(next);
