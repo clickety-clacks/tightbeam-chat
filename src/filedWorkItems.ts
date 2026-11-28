@@ -107,9 +107,31 @@ export class FiledWorkItems {
     this.retryWork = undefined;
   }
 
-  private runNewestNow(): void {
+  /**
+   * Run the owed newest read. Standing in for a reconnect resync, it reads deep enough to
+   * return every visible row too, so those pills are current without a read of their own.
+   */
+  private runNewestNow(cover: readonly string[] = []): void {
     this.failedAt = -Infinity;
-    this.enqueue(() => this.load('newest', this.filed, []), true);
+    if (!cover.length) {
+      this.enqueue(() => this.load('newest', this.filed, []), true);
+      return;
+    }
+    this.enqueue(async () => {
+      const newest = this.filed.slice(0, PAGE_LIMIT);
+      const at = (id: string) => newest.findIndex(row => row.id === id);
+      const outside = cover.filter(id => at(id) < 0);
+      const floor = this.floor;
+      const above = this.missing(newest).filter(row => !floor || newer(row, floor));
+      const limit = Math.max(0, ...cover.map(id => at(id) + 1), above.length ? newest.indexOf(above[above.length - 1]) + 1 : 0);
+      if (limit) {
+        await this.watchFirst();
+        const rows = newest.slice(0, limit);
+        const page = await this.page(limit, rows);
+        if (page && !page.partial) for (const row of this.missing(rows)) this.absent.add(row.id);
+      }
+      if (outside.length) await this.readSubset(new Set(outside));
+    }, true);
   }
 
   /** A newest read answered; a pending resync of rows it covered has nothing left to do. */
@@ -136,13 +158,17 @@ export class FiledWorkItems {
     // A newest list retry is already owed: read it now in place of the resync, one read for both.
     if (this.retryWork === 'newest') {
       this.cancelRetry();
-      this.runNewestNow();
+      this.runNewestNow(ids.slice(0, PAGE_LIMIT));
       return;
     }
     // This read replaces a pending resync retry.
     if (this.retryWork) this.cancelRetry();
     if (!this.subsetSupported) return this.refresh(true);
-    const selected = new Set(ids.slice(0, PAGE_LIMIT));
+    return this.readSubset(new Set(ids.slice(0, PAGE_LIMIT)));
+  }
+
+  private async readSubset(selected: ReadonlySet<string>): Promise<void> {
+    if (!this.subsetSupported) return this.refresh(true);
     const signal = this.controller.signal;
     const generation = nextWorkItemActivityGeneration();
     try {

@@ -572,7 +572,9 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       run.state.failList = false;
       run.lose();
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(run.list).toEqual([{ limit: 3, before: undefined }, { limit: 1, before: undefined }, { limit: 1, before: undefined }]);
+      // One newest read, deep enough to return every visible row: no subset read, no per-item reads.
+      expect(run.list).toEqual([{ limit: 3, before: undefined }, { limit: 1, before: undefined }, { limit: 4, before: undefined }]);
+      expect(run.pills.getSnapshot().filter(pill => pill.stale)).toEqual([]);
       await vi.advanceTimersByTimeAsync(120_000);
       expect([run.list.length, run.live.item, run.live.turn]).toEqual([3, 0, 0]);
     } finally { run.stop(); }
