@@ -714,7 +714,8 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       await vi.advanceTimersByTimeAsync(30_000);
       expect(run.kinds().at(-1)).toBe('subset:wi_1');
       expect(run.warnings.at(-1)).toBe(false);
-      await vi.advanceTimersByTimeAsync(125_000);
+      // Until the store's own two-minute resync for the unwatched new filing (wi_4) at 121 s.
+      await vi.advanceTimersByTimeAsync(85_000);
       expect([run.list.length, run.live.item, run.live.turn]).toEqual([4, 0, 0]);
     } finally { run.stop(); }
   });
