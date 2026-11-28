@@ -106,10 +106,10 @@ function deliveryPresentation(value: unknown): { readonly outcome: 'pending' | '
 function AttachmentDeliveryStatus({ value }: { readonly value: unknown }) {
   const presentation = deliveryPresentation(value);
   if (!presentation) return null;
-  return <p className="tb-chat-attachment-delivery" data-outcome={presentation.outcome}>
+  return <div className="tb-chat-attachment-delivery" data-outcome={presentation.outcome}>
     <span>{presentation.label}</span>
-    {presentation.reason && <span className="tb-chat-attachment-delivery-reason">{presentation.reason}</span>}
-  </p>;
+    {presentation.reason && <details className="tb-chat-attachment-delivery-reason"><summary>Details</summary>{presentation.reason}</details>}
+  </div>;
 }
 
 function attachmentName(value: unknown, index: number): string {

@@ -1326,7 +1326,8 @@ describe('host restore-requested for failed turns', () => {
 
     const bubble = failedBubble('Synthetic failed prompt');
     expect(within(bubble).getByText('Message failed.')).toBeTruthy();
-    expect(within(bubble).getByText(failureReason)).toBeTruthy();
+    expect(within(bubble).getByText(failureReason).closest('details')?.open).toBe(false);
+    expect(bubble.getAttribute('aria-label')).toContain('Open Details for the reason.');
     expect(within(bubble).queryByRole('button', { name: 'Edit and resend' })).toBeNull();
     expect(events.some(event => event.event === 'declined')).toBe(false);
     expect(restoreEvents(events)).toEqual([]);
@@ -1343,7 +1344,8 @@ describe('host restore-requested for failed turns', () => {
     await within(bubble).findByRole('button', { name: 'Edit and resend' });
     // The failed bubble and its verbatim reason are unchanged by the action.
     expect(within(bubble).getByText('Message failed.')).toBeTruthy();
-    expect(within(bubble).getByText(failureReason)).toBeTruthy();
+    expect(within(bubble).getByText(failureReason).closest('details')?.open).toBe(false);
+    expect(bubble.getAttribute('aria-label')).toContain('Open Details for the reason.');
 
     // Readiness, connection updates and history refreshes never emit it.
     await waitFor(() => expect(connectionEvents(events).length).toBeGreaterThan(0));
@@ -1365,7 +1367,7 @@ describe('host restore-requested for failed turns', () => {
     expect(transport.submissions).toEqual([]);
     expect(document.querySelector('textarea')).toBeNull();
     expect(events.some(event => ['accepted', 'delivered', 'failed', 'uncertain', 'rejected'].includes(event.event))).toBe(false);
-    expect(failedBubble('Synthetic failed prompt').querySelector('.tb-chat-persisted-failure-reason')?.textContent).toBe(failureReason);
+    expect(failedBubble('Synthetic failed prompt').querySelector('.tb-chat-persisted-failure-reason > span')?.textContent).toBe(failureReason);
   });
 
   it('offers the action only on failed human prompts owned by the viewer', async () => {
