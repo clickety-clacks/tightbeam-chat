@@ -2556,6 +2556,11 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     priorArrivalContext.sessionKey === state.sessionKey && priorArrivalContext.generation === state.generation &&
     priorArrivalContext.recoveryRevision === recoveryRevision;
   const scrollPinnedPromptsHandle = useRef<ScrollPinnedPromptsHandle>(null);
+  // With scroll pinning on, the pinned layer measures each prompt row for its shrink and push-off
+  // and copies the row for its full view, and it shortens long prompts itself. Clipping the row
+  // too would change that geometry and put an inoperable button in the copy, so the ten-line
+  // clamp applies only when pinning is off.
+  const clampOwnPrompts = longPromptClamp === true && !scrollPinnedPrompts;
   const pinnedPromptBottom = useCallback((scrollKey: string) =>
     scrollPinnedPromptsHandle.current?.settledBottom(scrollKey), []);
   const reading = useReadingPosition(state.status === 'ready', readingRevision, box =>
@@ -3638,7 +3643,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             readAttachment={runtime.readAttachment}
             preservePosition={preserveReadingPosition} reconcileLayout={reading.reconcileViewportLayout}
             onRetryRender={retryTranscript} onRestoreFailedMessage={restoreFailedMessage} canEditResend={canEditResend}
-            promptTargetPrefix={promptTargetPrefix} longPromptClamp={longPromptClamp} />;
+            promptTargetPrefix={promptTargetPrefix} longPromptClamp={clampOwnPrompts} />;
         }
         const { send } = item;
         const time = localTimestamp(send.submittedAt);
@@ -3696,7 +3701,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           aria-label={formatVisibleIds(announcement)}
           data-send-state={send.reconciled ? 'solid' : refused ? 'refused' : timedOut ? 'timed-out' : uncertain ? 'uncertain' : 'ghosted'}>
           <div className="tb-chat-bubble-body">
-            {longPromptClamp ? <PromptClamp conversation={send.sessionKey} identity={`send:${sendIdentity(send)}`}
+            {clampOwnPrompts ? <PromptClamp conversation={send.sessionKey} identity={`send:${sendIdentity(send)}`}
               beforeExpand={reading.preserveVisiblePosition}><MarkdownBody content={stripProvenanceMarkup(send.content)} /></PromptClamp>
               : <MarkdownBody content={stripProvenanceMarkup(send.content)} />}
           </div>
@@ -3730,7 +3735,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     revealingActivityItems, finishActivityReveal, reading.registerRow, reading.preserveVisiblePosition,
     reading.reconcileViewportLayout, preserveReadingPosition, expandRun,
     renderMessage, agentName, state.status, runtime, retryTranscript, restoreFailedMessage,
-    pendingSendClock, promptTargetPrefix, sendsByIdentity, longPromptClamp, host.composerHidden, host.restoreRequested, host.ready,
+    pendingSendClock, promptTargetPrefix, sendsByIdentity, clampOwnPrompts, host.composerHidden, host.restoreRequested, host.ready,
     state.sessionKey, projection.compactionsDuringFailedTurn]);
 
   return <ActivitySummaryProvider transport={activitySummaries}
