@@ -5,6 +5,8 @@ const PAGE_LIMIT = 50;
 // A reconnecting feed re-reads history often; a failing list must not follow it. A failed
 // list is still read again after this long on its own, so its pills appear once the Gateway
 // recovers even if no later history load comes (a feed that has settled reloads nothing).
+// This is the one retry for list reads: the newest list and the visible-pill resync after a
+// reconnect share it, and a pending newest retry stands in for a resync.
 const RETRY_AFTER_MS = 30_000;
 const WATCH_WAIT_MS = 1_500;
 type Position = { readonly at: number; readonly id: string };
@@ -45,6 +47,8 @@ export class FiledWorkItems {
   private readonly controller = new AbortController();
   private failedAt = -Infinity;
   private retryTimer?: ReturnType<typeof setTimeout>;
+  /** What the pending retry reads: the newest list, or the visible rows a resync asked for. */
+  private retryWork?: 'newest' | { readonly ids: readonly string[] };
   private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly sessionKey: string,
@@ -71,31 +75,73 @@ export class FiledWorkItems {
 
   /** Only a failed newest read retries on its own: that is the read the pills wait for. */
   private enqueue(run: () => Promise<void>, retry: boolean): void {
-    this.queue = this.queue.then(run).catch(() => this.failed(retry));
+    this.queue = this.queue.then(run).then(() => { if (retry) this.newestRead(); }, () => this.failed(retry));
   }
 
   private failed(retry: boolean): void {
     this.failedAt = Date.now();
-    if (!retry || this.retryTimer || this.controller.signal.aborted) return;
+    if (retry) this.scheduleRetry('newest');
+  }
+
+  /** One timer for every list retry. A newest retry covers a pending resync; a resync never displaces it. */
+  private scheduleRetry(work: 'newest' | { readonly ids: readonly string[] }): void {
+    if (this.controller.signal.aborted) return;
+    if (this.retryTimer) {
+      if (work === 'newest') this.retryWork = 'newest';
+      return;
+    }
+    this.retryWork = work;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
-      if (this.controller.signal.aborted) return;
-      this.failedAt = -Infinity;
-      this.enqueue(() => this.load('newest', this.filed, []), true);
+      const pending = this.retryWork;
+      this.retryWork = undefined;
+      if (this.controller.signal.aborted || !pending) return;
+      if (pending === 'newest') this.runNewestNow();
+      else void this.refreshVisible(pending.ids);
     }, RETRY_AFTER_MS);
   }
 
+  private cancelRetry(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.retryWork = undefined;
+  }
+
+  private runNewestNow(): void {
+    this.failedAt = -Infinity;
+    this.enqueue(() => this.load('newest', this.filed, []), true);
+  }
+
+  /** A newest read answered; a pending resync of rows it covered has nothing left to do. */
+  private newestRead(): void {
+    const work = this.retryWork;
+    if (!work || work === 'newest') return;
+    const covered = new Set(this.filed.slice(0, PAGE_LIMIT).map(row => row.id));
+    if (work.ids.every(id => covered.has(id))) this.cancelRetry();
+  }
+
   /** Re-read the newest loaded filed items, for a caller that needs fresh state. */
-  async refresh(): Promise<void> {
+  async refresh(retryOnFailure = false): Promise<void> {
     const limit = Math.min(PAGE_LIMIT, this.filed.length);
     if (!limit || this.controller.signal.aborted) return;
-    try { await this.page(limit, this.filed.slice(0, limit)); } catch { /* Keep the last known rows. */ }
+    try { await this.page(limit, this.filed.slice(0, limit)); } catch {
+      // Keep the last known rows. A reconnect resync that fails waits for the shared retry.
+      if (retryOnFailure && !this.controller.signal.aborted) this.scheduleRetry('newest');
+    }
   }
 
   /** Refresh just the visible creator-scoped rows without moving history cursors. */
   async refreshVisible(ids: readonly string[]): Promise<void> {
     if (this.controller.signal.aborted || !ids.length) return;
-    if (!this.subsetSupported) return this.refresh();
+    // A newest list retry is already owed: read it now in place of the resync, one read for both.
+    if (this.retryWork === 'newest') {
+      this.cancelRetry();
+      this.runNewestNow();
+      return;
+    }
+    // This read replaces a pending resync retry.
+    if (this.retryWork) this.cancelRetry();
+    if (!this.subsetSupported) return this.refresh(true);
     const selected = new Set(ids.slice(0, PAGE_LIMIT));
     const signal = this.controller.signal;
     const generation = nextWorkItemActivityGeneration();
@@ -104,7 +150,7 @@ export class FiledWorkItems {
       if (signal.aborted) return;
       if (page.subsetUnsupported) {
         this.subsetSupported = false;
-        return this.refresh();
+        return this.refresh(true);
       }
       const items = new Map(this.items);
       const returned = new Set<string>();
@@ -128,6 +174,7 @@ export class FiledWorkItems {
       if (!signal.aborted) {
         for (const id of selected) this.failedSubset.add(id);
         this.onFailureChange?.(true);
+        this.scheduleRetry({ ids: [...selected] });
       }
     }
   }
@@ -379,7 +426,6 @@ export class FiledWorkItems {
 
   stop(): void {
     this.controller.abort();
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = undefined;
+    this.cancelRetry();
   }
 }

@@ -502,3 +502,133 @@ describe('work item titles in event rows', () => {
     expect(() => decodeWorkItemSummary({ id: 'wi_1' })).toThrow();
   });
 });
+
+describe('one list retry shared by first load, reconnect resync and bursts', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** The list, the pills store and the change connection, counting every read. */
+  function wired(active = false) {
+    const list: Array<{ limit: number; before?: string; ids?: readonly string[] }> = [];
+    const live = { item: 0, turn: 0 };
+    const state = { failList: false };
+    const summary = (n: number): WorkItemSummary => ({ ...item(n), started: true, holders: ['agent:a'],
+      ...(active ? { activeTurnSeqs: [] } : {}) });
+    let emit: (change: { kind: 'turn'; workItemId: string; turnSeq: number; ended: boolean; assignmentId: string }) => void = () => {};
+    let lose = () => {};
+    let reader: FiledWorkItems;
+    const pills = new WorkItemPills({
+      transport: {
+        readItem: async (id: string) => { live.item += 1; return { ...summary(Number(id.slice(3))), activeTurnSeqs: [...Array(10).keys()].map(i => i + 1) }; },
+        readTurn: async (seq: number) => { live.turn += 1; return { seq, workItemId: 'wi_1', status: 'running' }; },
+        openChanges: async (onChange: typeof emit, onLost: () => void) => {
+          emit = onChange; lose = onLost;
+          return { watch: async () => {}, unwatch() {}, close() {} };
+        },
+      } as never,
+      refreshItems: ids => { if (ids) void reader.refreshVisible(ids); else void reader.refresh(); },
+    });
+    reader = new FiledWorkItems('selected', async (_key, options) => {
+      list.push(options);
+      if (state.failList) throw new Error('unavailable');
+      const rows = options.ids ? options.ids.map(id => summary(Number(id.slice(3)))) : [3, 2, 1].map(summary);
+      return { items: rows, oldestCursor: null, hasOlder: false };
+    }, items => pills.setItems(items), ids => pills.watch(ids));
+    const stop = () => { reader.stop(); pills.dispose(); };
+    return { list, live, state, pills, reader: () => reader, emit: (...a: Parameters<typeof emit>) => emit(...a), lose: () => lose(), stop };
+  }
+  const shown = (pills: WorkItemPills) => pills.getSnapshot().map(pill => pill.id);
+
+  it('retries a list that fails on first load once after 30 s, however often history reloads', async () => {
+    const run = wired();
+    try {
+      run.state.failList = true;
+      run.reader().sync(range(1, 3), 'newest');
+      await flush();
+      for (let i = 0; i < 5; i++) { run.reader().sync(range(1, 3), 'newest'); await vi.advanceTimersByTimeAsync(5_000); }
+      expect(run.list).toHaveLength(1);
+      expect(shown(run.pills)).toEqual([]);
+      run.state.failList = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(run.list).toHaveLength(2);
+      expect(shown(run.pills)).toEqual(['wi_3', 'wi_2', 'wi_1']);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect([run.list.length, run.live.item, run.live.turn]).toEqual([2, 0, 0]);
+    } finally { run.stop(); }
+  });
+
+  it('lets a reconnect resync run a pending newest retry at once, in place of its subset read', async () => {
+    const run = wired();
+    try {
+      run.reader().sync(range(1, 3), 'newest');
+      await flush();
+      run.pills.setVisible(new Set(['wi_1', 'wi_2', 'wi_3']));
+      run.state.failList = true;
+      run.reader().sync(range(1, 3), 'newest');
+      await flush();
+      expect(run.list).toHaveLength(2);
+      run.state.failList = false;
+      run.lose();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(run.list).toEqual([{ limit: 3, before: undefined }, { limit: 3, before: undefined }, { limit: 3, before: undefined }]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect([run.list.length, run.live.item, run.live.turn]).toEqual([3, 0, 0]);
+    } finally { run.stop(); }
+  });
+
+  it('retries a failed reconnect subset once after 30 s with the same visible IDs', async () => {
+    const run = wired();
+    try {
+      run.reader().sync(range(1, 3), 'newest');
+      await flush();
+      run.pills.setVisible(new Set(['wi_1', 'wi_2']));
+      run.state.failList = true;
+      run.lose();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(run.list.at(-1)).toEqual({ limit: 2, ids: ['wi_1', 'wi_2'] });
+      run.state.failList = false;
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(run.list).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(run.list.at(-1)).toEqual({ limit: 2, ids: ['wi_1', 'wi_2'] });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect([run.list.length, run.live.item, run.live.turn]).toEqual([3, 0, 0]);
+    } finally { run.stop(); }
+  });
+
+  it('drops a pending subset retry once a newest read covers those rows', async () => {
+    const run = wired();
+    try {
+      run.reader().sync(range(1, 3), 'newest');
+      await flush();
+      run.pills.setVisible(new Set(['wi_1']));
+      run.state.failList = true;
+      run.lose();
+      await vi.advanceTimersByTimeAsync(1_000);
+      run.state.failList = false;
+      run.reader().sync(range(1, 4), 'newest');
+      await flush();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(run.list.map(call => call.ids ? 'subset' : 'newest')).toEqual(['newest', 'subset', 'newest']);
+    } finally { run.stop(); }
+  });
+
+  it('keeps a turn burst at one item read per window while a list retry is pending', async () => {
+    const run = wired(true);
+    try {
+      run.reader().sync(range(1, 3), 'newest');
+      await flush();
+      run.pills.setVisible(new Set(['wi_1']));
+      run.state.failList = true;
+      run.reader().sync(range(1, 3), 'newest');
+      await flush();
+      for (let seq = 1; seq <= 10; seq++) run.emit({ kind: 'turn', workItemId: 'wi_1', turnSeq: seq, ended: false, assignmentId: 'asg_1' });
+      await vi.advanceTimersByTimeAsync(250);
+      expect([run.live.item, run.live.turn]).toEqual([1, 0]);
+      expect(run.pills.getSnapshot().find(pill => pill.id === 'wi_1')?.state).toBe('working');
+      run.state.failList = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect([run.list.length, run.live.item, run.live.turn]).toEqual([3, 1, 0]);
+    } finally { run.stop(); }
+  });
+});
