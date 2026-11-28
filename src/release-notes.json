@@ -8,15 +8,15 @@
       },
       {
         "title": "Attachment controls respond on the first tap",
-        "description": "When the keyboard is open, the message box, + and Photo controls respond on the first tap."
+        "description": "When the keyboard is open, +, Photo, File and Camera respond on the first tap."
       },
       {
         "title": "Clearer recovery for unconfirmed sends",
         "description": "If Chat can't confirm a send, it says so. When the Gateway supports duplicate protection, Retry uses the original message key to avoid a duplicate. Otherwise Chat explains how to check before sending again."
       },
       {
-        "title": "Plain-language error messages",
-        "description": "Errors explain what happened in plain language. Tap Details to see the technical information."
+        "title": "Clearer send, attachment and paste errors",
+        "description": "Chat uses plain language for send, attachment and paste errors. Where technical diagnostics are available, tap Details to see them. Revised wording for outage and history notices will come in a separate update."
       },
       {
         "title": "Conversation history appears sooner",
