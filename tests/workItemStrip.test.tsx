@@ -465,11 +465,28 @@ describe('the sheet', () => {
   });
 
   it.each([0, 1])('shows incomplete coverage with %i good rows and no detail reads', async good => {
-    const run = chat([summary(1), summary(2)], { partialList: good });
+    const run = chat([summary(1, { hasActiveTurn: true }), summary(2)], { partialList: good });
     expect((await screen.findByText('Couldn’t load work items')).getAttribute('role')).toBe('status');
     const group = screen.queryByRole('group', { name: 'Work items, newest first' });
     expect(group?.querySelectorAll('.tb-chat-work-pill').length ?? 0).toBe(good);
+    if (good) expect(screen.getByRole('button', { name: 'Product: Item 1. Working now' })).toBeTruthy();
     expect(run.counts).toEqual({ page: 1 });
+  });
+
+  it('shows batch-confirmed activity before opening and retains it after the legacy detail read', async () => {
+    const item = summary(1, { hasActiveTurn: true });
+    const items = [item];
+    const run = chat(items);
+    const [pill] = await pills();
+    expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now');
+    expect(run.counts).toEqual({ page: 1 });
+    items[0] = summary(1);
+    fireEvent.click(pill);
+    const dialog = screen.getByRole('dialog');
+    await within(dialog).findByText('Next check');
+    expect(within(dialog).getByText('Working now', { exact: true })).toBeTruthy();
+    expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now');
+    expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 1, wait: 1, name: 1 });
   });
 
   it('tabs from Close to the scroll region around both the title and details', async () => {

@@ -381,6 +381,7 @@ export function decodeWorkItemSummary(value: unknown): WorkItemSummary {
   const closeReason = row.closeReason;
   return Object.freeze({ id: requiredString(row, 'id'), title: requiredString(row, 'title'),
     state, started: row.started === true,
+    ...(typeof row.hasActiveTurn === 'boolean' ? { hasActiveTurn: row.hasActiveTurn } : {}),
     ...(state === 'closed' && (closeReason === 'completed' || closeReason === 'canceled' || closeReason === 'superseded')
       ? { closeReason } : {}),
     holders: stringList(row.holders ?? [], 'work item holders'),

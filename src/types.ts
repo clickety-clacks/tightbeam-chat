@@ -149,6 +149,7 @@ export interface WorkItemSummary {
   readonly title: string;
   readonly state: string;
   readonly started: boolean;
+  readonly hasActiveTurn?: boolean;
   readonly holders: readonly string[];
   readonly failReason: string | null;
   readonly closeReason?: WorkItemCloseReason;

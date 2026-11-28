@@ -139,10 +139,27 @@ describe('reads per loaded screen', () => {
 });
 
 describe('states from the one read', () => {
+  it('keeps batch activity through an unflagged tap and an individual end until the next batch', async () => {
+    const gateway = await strip(1, { hasActiveTurn: true });
+    const item = summary(1);
+    expect(gateway.pill(1).state).toBe('working');
+    gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [11, 22]);
+    gateway.turn(11, 1, 'delivered');
+    expect(gateway.pill(1).state).toBe('working');
+    gateway.turn(22, 1, 'delivered');
+    expect(gateway.pill(1).state).toBe('working');
+    expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
+    gateway.items.set(item.id, { ...item, hasActiveTurn: false });
+    gateway.readPage();
+    expect(gateway.pill(1).state).toBe('held');
+    expect([gateway.pageReads, gateway.liveReads]).toEqual([2, 0]);
+  });
+
   it('names each state, newest first, without a ring', async () => {
     const gateway = await strip(0);
     gateway.pills.setItems(mapOf([
-      summary(1, { started: false, holders: [] }), summary(2), summary(3, { holders: [] }), summary(4, { state: 'closed' }),
+      summary(1, { started: false, holders: [] }), summary(2, { hasActiveTurn: false }), summary(3, { holders: [] }),
+      summary(4, { state: 'closed', hasActiveTurn: true }),
       summary(5, { state: 'failed' }), summary(6, { state: 'iceboxed' })]));
     expect(gateway.pills.getSnapshot().map((pill) => [pill.id, pill.state])).toEqual([
       ['wi_6', 'shelved'], ['wi_5', 'failed'], ['wi_4', 'done'], ['wi_3', 'between-hands'], ['wi_2', 'held'], ['wi_1', 'not-started']]);

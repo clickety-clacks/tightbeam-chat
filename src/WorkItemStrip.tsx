@@ -327,7 +327,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     if (tap && !data) setState({ status: 'updated' });
   }, [tap, data]);
   const base = item && item !== summary ? workItemBaseState(item) : pill?.state ?? 'held';
-  const shown: ShownState = (data && foundState({ ...data, groups: currentGroups })) ?? base;
+  const shown: ShownState = item?.state === 'open' && pill?.batchActive
+    ? 'working' : (data && foundState({ ...data, groups: currentGroups })) ?? base;
   const ended = base === 'done' ? `${stateText(base, false, item)}.` : item && endings[base];
   const canUseId = state.status !== 'gone' && item && isWorkItemId(id);
   const shortId = formatVisibleIds(id);

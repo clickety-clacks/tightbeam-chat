@@ -38,6 +38,7 @@ export interface WorkItemPill {
   /** Something changed and it has not been read again; show the state as past. */
   readonly stale: boolean;
   readonly summary: WorkItemSummary;
+  readonly batchActive: boolean;
   readonly endedTurns?: ReadonlySet<number>;
 }
 
@@ -57,6 +58,7 @@ const RECONNECT_MAX_MS = 60_000;
 
 interface Entry {
   summary: WorkItemSummary;
+  batchActive: boolean;
   stale: boolean;
   /** Advances with every notice, so a read cannot clear a change it did not see. */
   changes: number;
@@ -169,7 +171,10 @@ export class WorkItemPills {
       this.filedLive.delete(summary.id);
       const entry = this.entries.get(summary.id);
       if (entry) {
-        if (previous?.get(summary.id) !== summary) this.applyRead(entry, summary, this.changesAtRefresh.get(summary.id) ?? 0);
+        if (previous?.get(summary.id) !== summary) {
+          if (summary.rowVersion >= entry.summary.rowVersion) entry.batchActive = summary.hasActiveTurn === true;
+          this.applyRead(entry, summary, this.changesAtRefresh.get(summary.id) ?? 0);
+        }
       } else if (this.want(summary.id)) {
         this.add(summary);
         if (!this.ready.has(summary.id)) this.gap = true;
@@ -220,7 +225,8 @@ export class WorkItemPills {
   private add(summary: WorkItemSummary): void {
     const turns = this.early.get(summary.id)?.turns;
     this.early.delete(summary.id);
-    this.entries.set(summary.id, { summary, stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
+    this.entries.set(summary.id, { summary, batchActive: summary.hasActiveTurn === true,
+      stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
       unreadTurns: new Set(turns), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(), ringReadAt: 0 });
   }
 
@@ -508,16 +514,18 @@ export class WorkItemPills {
     const next = [...this.entries.values()]
       .sort((a, b) => b.summary.createdAt - a.summary.createdAt || b.summary.id.localeCompare(a.summary.id))
       .map((entry): WorkItemPill => {
-        const ringing = this.ringing(entry) ||
+        const batchActive = entry.summary.state === 'open' && entry.batchActive;
+        const ringing = batchActive || this.ringing(entry) ||
           (entry.summary.state === 'open' && !!entry.tapRunning?.size && (entry.tapRunningUntil ?? 0) > at);
         return Object.freeze({ id: entry.summary.id, title: entry.summary.title, summary: entry.summary,
-          endedTurns: entry.endedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary),
+          batchActive, endedTurns: entry.endedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary),
           // A confirmed running turn is the newest thing known, so the ring stands.
           stale: entry.stale && !ringing });
       });
     const same = next.length === this.pills.length && next.every((pill, index) => {
       const old = this.pills[index];
-      return old.id === pill.id && old.state === pill.state && old.stale === pill.stale && old.summary === pill.summary && old.endedTurns === pill.endedTurns;
+      return old.id === pill.id && old.state === pill.state && old.stale === pill.stale && old.summary === pill.summary &&
+        old.batchActive === pill.batchActive && old.endedTurns === pill.endedTurns;
     });
     if (!same) {
       this.pills = Object.freeze(next);
