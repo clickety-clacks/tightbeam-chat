@@ -3864,7 +3864,7 @@ describe('conversation surface', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
 
     expect(composer).toHaveProperty('value', 'Keep this draft');
-    expect(screen.getByRole('alert').textContent).toBe('Could not submit the message. Your draft is still here.');
+    expect(screen.getByRole('alert').textContent).toBe("Couldn't submit the message. Your draft is still here.");
     const summary = screen.getByText('Details', { selector: 'summary' });
     const disclosure = summary.closest('details')!;
     expect(disclosure.open).toBe(false);
@@ -3898,7 +3898,7 @@ describe('conversation surface', () => {
     });
     expect(unreadablePaste.defaultPrevented).toBe(true);
     expect(composer.value).toBe('hello world!');
-    expect(screen.getByRole('alert').textContent).toMatch(/Could not read the pasted image/);
+    expect(screen.getByRole('alert').textContent).toMatch(/Couldn't read the pasted image/);
     expect(screen.getByRole('button', { name: 'Remove clipboard.png' })).toBeTruthy();
 
     const plainTextPaste = dispatchClipboardPaste(composer, {
@@ -5510,7 +5510,7 @@ describe('composer submit failures and insecure contexts', () => {
     const box = screen.getByRole('textbox', { name: 'Message to Research assistant' }) as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: 'keep this draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    expect(screen.getByRole('alert').textContent).toBe('Could not submit the message. Your draft is still here.');
+    expect(screen.getByRole('alert').textContent).toBe("Couldn't submit the message. Your draft is still here.");
     expect(screen.getByText('crypto.randomUUID is not a function').closest('details')?.open).toBe(false);
     expect(screen.getByRole('alert').textContent).toContain('Your draft is still here.');
     expect(box.value).toBe('keep this draft');

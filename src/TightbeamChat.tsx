@@ -1177,7 +1177,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
   return <article ref={rowRef} id={`${promptTargetPrefix}-${encodeURIComponent(bubble.key)}`}
     className={`tb-chat-bubble tb-chat-bubble-${bubble.side}`} data-record-key={bubble.key} data-scroll-key={scrollKey}
     data-message-state={failureReason ? 'failed' : undefined}
-    aria-label={`Message from ${formatVisibleIds(bubble.sender || sourceLabel(bubble.side, agentName))}${failureReason ? '. Message failed.' : ''}`}>
+    aria-label={`Message from ${formatVisibleIds(bubble.sender || sourceLabel(bubble.side, agentName))}${failureReason ? '. Message failed. Open Details for the reason.' : ''}`}>
     <div className="tb-chat-bubble-body">
       <TranscriptRenderBoundary resetKey={record.rowVersion} onRecovered={reconcileLayout}
         onRetry={onRetryRender} fallback={retry => <TranscriptRenderFailure scope="message"
@@ -1382,7 +1382,7 @@ function cameraFailureMessage(error: unknown): ComposerIssue {
   if (name === 'NotReadableError' || name === 'TrackStartError') {
     return 'The camera could not be opened. It may be in use by another app; close that app and try again.';
   }
-  return { message: 'Could not open the camera. Try again or choose a photo.', detail: errorReason(error) };
+  return { message: "Couldn't open the camera. Try again or choose a photo.", detail: errorReason(error) };
 }
 
 interface ComposerHandle {
@@ -1553,7 +1553,7 @@ const Composer = forwardRef<ComposerHandle, {
       const errorIndex = error instanceof AttachmentPreparationError ? error.attachmentIndex : -1;
       const failedIndex = Number.isInteger(errorIndex) && errorIndex >= 0 && errorIndex < pending.length ? errorIndex : -1;
       const reason = error instanceof AttachmentPreparationError
-        ? error.message : { message: 'Could not prepare the attachment. Try again or choose another file.', detail: errorReason(error) };
+        ? error.message : { message: "Couldn't prepare the attachment. Try again or choose another file.", detail: errorReason(error) };
       publishAttachments(Object.freeze(pending.map((item, index) => Object.freeze({ ...item,
         preparationState: failedIndex === index ? 'failed' as const : failedIndex >= 0 ? 'blocked' as const : 'failed' as const,
         preparationError: failedIndex === index ? reason : failedIndex >= 0
@@ -1693,7 +1693,7 @@ const Composer = forwardRef<ComposerHandle, {
         closeCamera();
       }, 'image/jpeg');
     } catch (error) {
-      setCameraError({ message: `Could not take the photo. Try again.`, detail: errorReason(error) });
+      setCameraError({ message: `Couldn't take the photo. Try again.`, detail: errorReason(error) });
     }
   };
 
@@ -1705,12 +1705,12 @@ const Composer = forwardRef<ComposerHandle, {
     try {
       void Promise.resolve(video.play()).catch(error => {
         if (cancelled) return;
-        setCameraError({ message: `Could not start the camera preview. Try again or choose a photo.`, detail: errorReason(error) });
+        setCameraError({ message: `Couldn't start the camera preview. Try again or choose a photo.`, detail: errorReason(error) });
         setCameraState('failed');
         stopCameraStream();
       });
     } catch (error) {
-      setCameraError({ message: `Could not start the camera preview. Try again or choose a photo.`, detail: errorReason(error) });
+      setCameraError({ message: `Couldn't start the camera preview. Try again or choose a photo.`, detail: errorReason(error) });
       setCameraState('failed');
       stopCameraStream();
     }
@@ -1864,7 +1864,7 @@ const Composer = forwardRef<ComposerHandle, {
       try {
         sendId = sendAttachments.call(runtime, draft, snapshot);
       } catch (error) {
-        setAcquisitionError({ message: `Could not submit the attachments. Your draft is still here.`, detail: errorReason(error) });
+        setAcquisitionError({ message: `Couldn't submit the attachments. Your draft is still here.`, detail: errorReason(error) });
         return;
       }
       if (!sendId) {
@@ -1884,7 +1884,7 @@ const Composer = forwardRef<ComposerHandle, {
       try {
         sendId = runtime.send(draft);
       } catch (error) {
-        setAcquisitionError({ message: `Could not submit the message. Your draft is still here.`, detail: errorReason(error) });
+        setAcquisitionError({ message: `Couldn't submit the message. Your draft is still here.`, detail: errorReason(error) });
         return;
       }
       if (sendId) {
@@ -1934,8 +1934,8 @@ const Composer = forwardRef<ComposerHandle, {
     addAttachments(pasted);
     if (unreadable || textReadError) {
       const message = [
-        unreadable ? (unreadable === 1 ? 'Could not read the pasted image.' : `Could not read ${unreadable} pasted images.`) : '',
-        textReadError ? 'Could not read the pasted text.' : '',
+        unreadable ? (unreadable === 1 ? "Couldn't read the pasted image." : `Couldn't read ${unreadable} pasted images.`) : '',
+        textReadError ? "Couldn't read the pasted text." : '',
         'Any readable content was kept. Try pasting again or use Photo/File selection.',
       ].filter(Boolean).join(' ');
       const detail = [...clipboardFileErrors, textReadError].filter(Boolean).join('\n');
@@ -1978,7 +1978,7 @@ const Composer = forwardRef<ComposerHandle, {
               {send.attachmentAssessment?.attachments.filter(item => item.assessment !== 'will-deliver').map(item => {
                 const filename = attachmentItems.find(file => file.reference?.assetId === item.assetId)?.filename ?? 'Attachment';
                 const status = item.assessment === 'will-not-deliver'
-                  ? 'This file will not reach the agent.' : 'Chat could not tell whether this file will reach the agent.';
+                  ? 'This file will not reach the agent.' : "Couldn't tell whether this file will reach the agent.";
                 return <li key={item.assetId}>
                   <strong>{formatVisibleIds(filename)}</strong>: {formatVisibleIds(status)}
                   {item.reason?.message && <ErrorDetails detail={item.reason.message} />}
@@ -2019,13 +2019,13 @@ const Composer = forwardRef<ComposerHandle, {
                 {image ? item.preparationState === 'preparing' ? 'Preparing…' : 'Image' : type.split(' ')[0]}
               </span>}
           </div>
-          <span className="tb-chat-draft-attachment-details">
+          <div className="tb-chat-draft-attachment-details">
             <span className="tb-chat-draft-attachment-name">{formatVisibleIds(item.input.filename)}</span>
             <span className="tb-chat-draft-attachment-type">{type}</span>
             {item.preparationState === 'preparing' && <span className="tb-chat-draft-attachment-type" role="status">Preparing attachment…</span>}
             {item.preparationError && <IssueMessage issue={item.preparationError} className="tb-chat-draft-attachment-error" />}
             {item.previewError && <IssueMessage issue={item.previewError} className="tb-chat-draft-attachment-error" />}
-          </span>
+          </div>
           <button type="button" className="tb-chat-draft-attachment-remove"
             aria-label={`Remove ${formatVisibleIds(item.input.filename)}`} onClick={() => removeAttachment(item.input.id)}>×</button>
         </li>;

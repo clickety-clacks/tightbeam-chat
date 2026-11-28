@@ -62,7 +62,7 @@ export function HostPage({ defaultTarget, configurationError }: {
     </div>}
     {selected && !adapter && !error && <p role="status">Connecting…</p>}
     {error && <div role="alert">
-      <p>Could not open the conversation.</p>
+      <p>Couldn't open the conversation.</p>
       <details><summary>Details</summary><p>{error}</p></details>
       {configuredConversationHref &&
         <a href={configuredConversationHref}>Open the configured conversation</a>}
