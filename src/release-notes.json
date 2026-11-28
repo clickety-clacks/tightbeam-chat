@@ -1,5 +1,25 @@
 [
   {
+    "version": "v0.1.129",
+    "items": [
+      {
+        "title": "Steadier work item pill loading",
+        "description": "On today's Gateway releases, pills load more steadily by combining reads and limiting retries."
+      },
+      {
+        "title": "Working now before tap requires a Gateway update",
+        "description": "Today, Working now still appears after you open a pill. It will appear before a tap only after both Gateway updates for active turns and targeted work item reads ship, after Tightbeam 0.1.17."
+      },
+      {
+        "title": "Known limits when refreshing pills",
+        "description": "If a targeted read fails at certain times or the work item page shifts, Chat may make a few extra reads or show an outdated pill or warning until the next refresh. A follow-up is planned."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "bcee0cb799f38ef6b4bf4cf310310390f25f4334", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.128",
     "items": [
       {
