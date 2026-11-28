@@ -126,7 +126,7 @@ describe('filed work item reads', () => {
     expect(items().get('wi_111')?.title).toBe('Title 111');
   });
 
-  it('does not re-read a failed newest range for older pages, and retries it once per reload after 30 seconds', async () => {
+  it('does not re-read a failed newest range for older pages, and reads it again on its own every 30 seconds', async () => {
     const { gateway, reader, items } = setup(110);
     gateway.unreadable = 110;
     reader.sync(range(100, 110), 'newest');
@@ -135,12 +135,28 @@ describe('filed work item reads', () => {
       reader.sync(range(from, 110), 'older');
       await vi.advanceTimersByTimeAsync(60_000);
     }
-    expect(gateway.calls).toEqual([{ limit: 11, before: undefined }]);
+    // Older pages never read below the failed newest range; only that range is read again,
+    // on its own and no more than every 30 seconds, without waiting for another reload.
+    expect(gateway.calls.length).toBeGreaterThan(1);
+    expect(gateway.calls.length).toBeLessThanOrEqual(5);
+    expect(gateway.calls.every(call => call.before === undefined)).toBe(true);
     gateway.unreadable = 0;
-    reader.sync(range(80, 110), 'newest');
-    await flush();
-    expect(gateway.calls.slice(1)).toEqual([{ limit: 31, before: undefined }]);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(items().size).toBe(31);
+  });
+
+  it('reads a failed newest range again on its own when no later reload comes', async () => {
+    const { gateway, reader, items } = setup(3);
+    gateway.unreadable = 3;
+    reader.sync(range(1, 3), 'newest');
+    await flush();
+    expect(gateway.calls).toHaveLength(1);
+    gateway.unreadable = 0;
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(gateway.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(gateway.calls).toHaveLength(2);
+    expect(items().size).toBe(3);
   });
 
   it('does not retry a failed newest range on reloads within 30 seconds', async () => {

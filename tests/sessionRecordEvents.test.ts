@@ -11,6 +11,31 @@ const page = (items: readonly SessionRecordEvent[], oldestCursor: string | null 
   ({ items, oldestCursor, hasOlder });
 
 describe('session record-event history', () => {
+  it('lets a newest read in flight finish when asked again, then reads once more after it', async () => {
+    let state: Partial<RuntimeState> = {};
+    const loads: string[] = [];
+    const pending: Array<{ resolve: (page: RecordEventPage) => void; signal: AbortSignal }> = [];
+    const history = new SessionRecordEvents('selected', (_session, _before, signal) =>
+      new Promise<RecordEventPage>(resolve => { pending.push({ resolve, signal }); }),
+    (patch, load) => { state = { ...state, ...patch }; if (patch.recordEventsLoading === false) loads.push(load); });
+    const first = history.refresh(0);
+    // A Gateway restarting in a loop asks again and again while the first read is slow.
+    const again = [history.refresh(0), history.refresh(0), history.refresh(0)];
+    expect(pending).toHaveLength(1);
+    expect(pending[0].signal.aborted).toBe(false);
+    pending[0].resolve(page([event('w1', 10)]));
+    await first;
+    expect(state.recordEvents?.map(row => row.record.id)).toEqual(['w1']);
+    // One follow-up read covers everything asked for while the first was in flight.
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    pending[1].resolve(page([event('w1', 10), event('w2', 20)]));
+    await Promise.all(again);
+    expect(pending).toHaveLength(2);
+    expect(state.recordEvents?.map(row => row.record.id)).toEqual(['w1', 'w2']);
+    expect(loads).toEqual(['newest', 'newest']);
+    history.stop();
+  });
+
   it('unions overlapping live and newest/older history by occurrence, then repairs a missed event on reconnect', async () => {
     let state: Partial<RuntimeState> = {};
     let newest = page([event('w3', 30)], 'p3', true);

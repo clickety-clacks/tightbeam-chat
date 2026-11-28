@@ -1630,8 +1630,17 @@ class SessionRuntime implements ChatRuntime {
         });
       }
 
-      const [sessionResult] = await Promise.allSettled([
+      const feedReadyWhenHistoryRequestStarted = Boolean(this.connection);
+      const catchingUp = this.preserveRowsOnReconnect && !!priorNewestCursor &&
+        !!this.transport.readAfter;
+      // The session and the history are independent reads. Asked together, the transcript
+      // waits for the slower of the two rather than for both in turn, which matters most
+      // when the Gateway is slow or failing.
+      const [sessionResult, tailResult] = await Promise.allSettled([
         this.transport.readSession(this.sessionKey, controller.signal),
+        catchingUp
+          ? this.readAfterPages(priorNewestCursor!, controller.signal, generation)
+          : this.transport.readTail(this.sessionKey, controller.signal),
       ] as const);
       if (!this.isCurrent(generation) || !this.checkIdentity()) return;
       const sessionFailure = sessionResult.status === 'rejected' ? sessionResult.reason : undefined;
@@ -1648,15 +1657,6 @@ class SessionRuntime implements ChatRuntime {
         sessionError = sessionNotFound ? 'This conversation no longer exists.' : errorText(sessionFailure);
       }
 
-      const feedReadyWhenHistoryRequestStarted = Boolean(this.connection);
-      const catchingUp = this.preserveRowsOnReconnect && !!priorNewestCursor &&
-        !!this.transport.readAfter;
-      const [tailResult] = await Promise.allSettled([
-        catchingUp
-          ? this.readAfterPages(priorNewestCursor!, controller.signal, generation)
-          : this.transport.readTail(this.sessionKey, controller.signal),
-      ] as const);
-      if (!this.isCurrent(generation) || !this.checkIdentity()) return;
       // A snapshot can share coverage with the feed when readiness completes
       // before that history response. A later-ready feed has no replay cursor.
       const feedReadyWhenHistoryReadFinished = Boolean(this.connection);
