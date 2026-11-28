@@ -2607,7 +2607,6 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   }, [state.sends]);
   const root = useRef<HTMLElement>(null);
   const runtimeNotice = useRef<HTMLDivElement>(null);
-  const toolHistoryStatus = useRef<HTMLDivElement>(null);
   const stickyPromptOverlay = useRef<HTMLDivElement>(null);
   const stickyPromptMeasurement = useRef<HTMLDivElement>(null);
   const promptHandoffAnimation = useRef<Animation | null>(null);
@@ -2961,13 +2960,6 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const updateStickyPrompt = useCallback(() => {
     const element = root.current;
     const notice = runtimeNotice.current;
-    const content = reading.content.current;
-    if (content) {
-      const noticeHeight = `${notice?.getBoundingClientRect().height ?? 0}px`;
-      if (content.style.getPropertyValue('--tb-chat-runtime-notice-height') !== noticeHeight) {
-        content.style.setProperty('--tb-chat-runtime-notice-height', noticeHeight);
-      }
-    }
     if (element) {
       const rootTop = element.getBoundingClientRect().top;
       const safeAreaTop = Number.parseFloat(getComputedStyle(element).getPropertyValue('--tb-chat-safe-area-top')) || 0;
@@ -2977,10 +2969,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       const rootPageTop = scrollPinnedPrompts ? pageOffsetTop(element) : rootTop;
       const safeTop = Math.max(10, safeAreaTop - rootPageTop + 10);
       const noticeBottom = notice?.getBoundingClientRect().bottom;
-      const toolStatusBottom = toolHistoryStatus.current?.getBoundingClientRect().bottom;
-      const blockingBottom = Math.max(noticeBottom ?? Number.NEGATIVE_INFINITY,
-        toolStatusBottom ?? Number.NEGATIVE_INFINITY);
-      const top = Number.isFinite(blockingBottom) ? Math.max(safeTop, blockingBottom - rootTop + 8) : safeTop;
+      const top = noticeBottom === undefined ? safeTop : Math.max(safeTop, noticeBottom - rootTop + 8);
       const topValue = `${top}px`;
       if (element.style.getPropertyValue('--tb-chat-floating-prompt-top') !== topValue) {
         element.style.setProperty('--tb-chat-floating-prompt-top', topValue);
@@ -3433,34 +3422,45 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     if (state.historyError || current < olderHistoryPrefetchDistance(box)) loadOlder();
   };
 
-  const retryingConversationSnapshot = isRetryingConversationSnapshot(state);
-  const localNotice = retryingConversationSnapshot ? 'Reconnecting…'
-    : state.sessionNotFound ? 'This conversation no longer exists.'
-    : state.status === 'unauthorized' ? 'Chat is no longer authorized. The message was not sent.'
-      : state.status === 'unsupported' ? 'This conversation is not supported.'
-    : state.conversationError ? `Conversation history could not be loaded: ${state.conversationError}`
-      : state.sessionError ? `Some conversation details are unavailable: ${state.sessionError}`
-        : undefined;
-  const showRuntimeNotice = state.loadingOlder || !!state.historyError || !!localNotice;
-  const showConfiguredConversationLink = !retryingConversationSnapshot && !!configuredConversationHref &&
-    (state.sessionNotFound || state.sessionError || state.conversationError ||
-      state.status === 'unauthorized' || state.status === 'unsupported');
-  const showReconnect = !retryingConversationSnapshot &&
-    (state.sessionNotFound || state.sessionError || state.conversationError);
-  const runtimeNoticeIsError = Boolean(state.historyError || state.status === 'unauthorized' || state.status === 'unsupported' ||
-    (!retryingConversationSnapshot && (state.sessionNotFound || state.sessionError || state.conversationError)));
-  const hasToolHistoryStatus = state.toolCallsEnabled === true &&
-    (state.toolCallsLoading || visibleToolCallsError !== undefined);
-  const showToolHistoryStatusInNotice = hasToolHistoryStatus && !state.loadingOlder && !!(state.historyError || localNotice);
-  const reserveRuntimeNotice = showRuntimeNotice && !state.loadingOlder;
+  const retryingSnapshot = isRetryingConversationSnapshot(state);
+  const historyDetails = [
+    ['Conversation history', state.conversationError],
+    ['Session details', state.sessionError],
+    ['Earlier messages', state.historyError],
+    ['Tool history', state.toolCallsEnabled ? visibleToolCallsError : undefined],
+    ['Activity history', state.recordEventsError],
+    ['Reply ordering', state.turnEventsError],
+  ].filter((entry): entry is [string, string] => Boolean(entry[1]));
+  const reconnecting = retryingSnapshot || (historyDetails.length > 0 && statusText(state) === 'Reconnecting');
+  const terminalNotice = state.status === 'unauthorized' ? 'Chat is no longer authorized. The message was not sent.'
+    : state.status === 'unsupported' ? 'This conversation is not supported.'
+    : state.sessionNotFound ? 'This conversation no longer exists.' : undefined;
+  const needsReconnect = state.sessionNotFound || state.sessionError || state.conversationError;
+  const noticeText = terminalNotice ?? (reconnecting ? 'Reconnecting…'
+    : state.loadingOlder && historyDetails.length === 0 ? 'Loading earlier messages…'
+    : historyDetails.length ? "Some history couldn't load"
+    : state.toolCallsEnabled && state.toolCallsLoading ? 'Loading tool history…' : undefined);
+  const showRuntimeNotice = Boolean(noticeText);
+  const runtimeNoticeIsError = Boolean(terminalNotice || (!reconnecting && historyDetails.length));
+  const showConfiguredConversationLink = !reconnecting && configuredConversationHref &&
+    (needsReconnect || terminalNotice);
+  const retryHistory = () => {
+    if (needsReconnect) {
+      void runtime.rebuild({ restart: true });
+      return;
+    }
+    if (state.historyError && !state.loadingOlder) loadOlder();
+    if (visibleToolCallsError && state.toolCallsEnabled) runtime.retryToolCalls?.();
+    if (state.recordEventsError) runtime.retryRecordEvents?.();
+    if (state.turnEventsError) runtime.retryTurnEvents?.();
+  };
   useLayoutEffect(() => {
     const box = viewport.current;
     const content = reading.content.current;
     const notice = runtimeNotice.current;
-    const toolStatus = toolHistoryStatus.current;
     const observer = typeof ResizeObserver === 'undefined'
       ? undefined : new ResizeObserver(updateStickyPrompt);
-    for (const element of [root.current, box, content, notice, toolStatus,
+    for (const element of [root.current, box, content, notice,
       stickyPromptOverlay.current, stickyPromptMeasurement.current]) {
       if (element) observer?.observe(element);
     }
@@ -3476,7 +3476,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       window.visualViewport?.removeEventListener('resize', updateStickyPrompt);
       window.visualViewport?.removeEventListener('scroll', updateStickyPrompt);
     };
-  }, [promptCandidates, showRuntimeNotice, showToolHistoryStatusInNotice, state.loadingOlder, state.historyError, localNotice,
+  }, [promptCandidates, showRuntimeNotice, noticeText,
     updateStickyPrompt, reading.content, stickyPromptIdentity, overlappingPromptIdentity, visibleOriginalPromptIdentities,
     promptHandoff?.identity, promptHandoff?.phase, latestPromptDismissed, suppressOlderStickyPrompt]);
   const handoffPrompt = promptHandoff ? promptsByIdentity.get(promptHandoff.identity) : undefined;
@@ -3545,20 +3545,6 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         prompt.scrollKey === next.scrollKey && prompt.targetId === next.targetId;
     }) ? previousList : nextScrollPinnedPromptList;
   stableScrollPinnedPromptList.current = scrollPinnedPromptList;
-  const renderToolHistoryStatus = (placeholder = false) => <div
-    ref={placeholder ? undefined : toolHistoryStatus}
-    className={`tb-chat-tool-history-status${placeholder ? ' tb-chat-tool-history-status-placeholder' : ''}`}
-    aria-hidden={placeholder || undefined}>
-    {state.toolCallsLoading && <span className="tb-chat-caption tb-chat-caption-neutral" role="status">Loading tool history…</span>}
-    {visibleToolCallsError && <span className="tb-chat-caption tb-chat-caption-danger" role="status">
-      <span className="tb-chat-caption-body">
-        <span>Tool history is not current: {formatVisibleIds(visibleToolCallsError)}{' '}</span>
-          <button type="button" disabled={placeholder || undefined} tabIndex={placeholder ? -1 : undefined}
-            onClick={() => runtime.retryToolCalls?.()}>Retry tool history</button>
-      </span>
-    </span>}
-  </div>;
-
   const renderItem = useCallback((item: TimelineItem) => {
         if (item.kind === 'record-event') {
           const key = 'record-event:' + item.event.eventId;
@@ -3728,20 +3714,19 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     <section ref={root} className={`tb-chat ${host.composerHidden ? 'tb-chat-host-composer-hidden' : ''} ${workItemsShown ? 'tb-chat-has-work-items' : ''} ${className || ''}`}
     aria-label={agentName ? `${agentName} conversation` : 'Conversation'}>
     {/* Outside the scrolling transcript so the notice stays in view wherever the reader is scrolled. */}
-    {showRuntimeNotice && <div ref={runtimeNotice} className={`tb-chat-runtime-notice ${showToolHistoryStatusInNotice ? 'tb-chat-runtime-notice-with-tool-history ' : ''}${state.loadingOlder ? 'tb-chat-history-loading ' : ''} tb-chat-caption ${runtimeNoticeIsError
-      ? 'tb-chat-caption-danger' : 'tb-chat-caption-neutral'}`} role={runtimeNoticeIsError ? 'alert' : 'status'}>
-      <span className="tb-chat-caption-body">
-        {(state.loadingOlder || state.historyError || localNotice) && <span>{state.loadingOlder ? 'Loading earlier messages…'
-          : state.historyError ? `Earlier messages could not be loaded: ${formatVisibleIds(state.historyError)}`
-            : localNotice ? formatVisibleIds(localNotice) : undefined}</span>}
-        {state.historyError && <button type="button" onClick={loadOlder}>Retry loading messages</button>}
-        {showReconnect &&
-          <button type="button" onClick={() => void runtime.rebuild({ restart: true })}>Reconnect</button>}
-        {showConfiguredConversationLink && <a href={configuredConversationHref}>Open the configured conversation</a>}
-      </span>
-      {showToolHistoryStatusInNotice && <div className="tb-chat-runtime-tool-history">
-        {renderToolHistoryStatus()}
-      </div>}
+    {showRuntimeNotice && <div ref={runtimeNotice} className="tb-chat-runtime-notice">
+      <div className="tb-chat-runtime-notice-summary">
+        <span className={runtimeNoticeIsError ? 'tb-chat-caption-danger' : 'tb-chat-caption-neutral'}
+          role={runtimeNoticeIsError ? 'alert' : 'status'}>{noticeText}</span>
+        {!reconnecting && (state.sessionNotFound || (!terminalNotice && historyDetails.length > 0)) &&
+          <button type="button" onClick={retryHistory}>Retry</button>}
+      </div>
+      {!reconnecting && (historyDetails.length > 0 || showConfiguredConversationLink) &&
+        <details className="tb-chat-runtime-notice-details">
+          <summary>Details</summary>
+          {historyDetails.map(([label, detail]) => <p key={label}>{label}: {formatVisibleIds(detail)}</p>)}
+          {showConfiguredConversationLink && <a href={configuredConversationHref}>Open the configured conversation</a>}
+        </details>}
     </div>}
     <div className="tb-chat-viewport" data-latest-control-visible={reading.showLatest && !reading.hideLatestControl ? 'true' : undefined}
       ref={viewport} onScroll={handleScroll} role="log" tabIndex={-1}
@@ -3758,7 +3743,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         }
       }}
       aria-label={`${agentName || 'Conversation'} messages`} aria-live="polite" aria-relevant="additions text">
-      <div className={`tb-chat-message-content${reserveRuntimeNotice ? ' tb-chat-runtime-notice-reserved' : ''}`} ref={reading.content}>
+      <div className="tb-chat-message-content" ref={reading.content}>
       <TranscriptRenderBoundary resetKey={state.generation} onRetry={retryTranscript}
         onRecovered={reading.reconcileViewportLayout} fallback={retry => <div
           className="tb-chat-render-failure tb-chat-render-failure-transcript tb-chat-caption tb-chat-caption-danger"
@@ -3766,15 +3751,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           <span>The conversation could not be displayed. Its history is still available.</span>
           <button type="button" onClick={retry}>Reconnect and try again</button>
         </div>}>
-        {hasToolHistoryStatus && renderToolHistoryStatus(showToolHistoryStatusInNotice)}
         {projection.issues.length > 0 && <div className="tb-chat-history-error tb-chat-caption tb-chat-caption-danger" role="alert">
           Some message sources could not be interpreted. Conversation filtering is incomplete.
-        </div>}
-        {state.recordEventsError && <div role="status" className="tb-chat-caption">
-          Activity history is unavailable. <button type="button" onClick={() => runtime.retryRecordEvents?.()}>Retry activity history</button>
-        </div>}
-        {state.turnEventsError && <div role="status" className="tb-chat-caption">
-          Reply ordering is not current. <button type="button" onClick={() => runtime.retryTurnEvents?.()}>Retry reply order</button>
         </div>}
         <IndexedTimeline messages={transcript.index} tools={tools} pending={pending.index}
           skipToolCallIds={turnTimeline.toolCallIds} render={renderItem} />

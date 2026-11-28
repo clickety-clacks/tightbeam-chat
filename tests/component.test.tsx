@@ -3196,18 +3196,16 @@ describe('conversation surface', () => {
 
     const log = screen.getByRole('log');
     const chat = log.closest<HTMLElement>('.tb-chat')!;
-    const content = log.querySelector<HTMLElement>('.tb-chat-message-content')!;
     const layout = installViewportLayout(log);
     try {
       const notice = screen.getByRole('status');
       expect(notice.textContent).toContain('Reconnecting…');
       // The notice belongs to the non-scrolling Chat surface, not the scrolling
       // transcript, so scrolling the transcript cannot carry it out of view.
-      expect(notice.parentElement).toBe(chat);
+      expect(notice.closest('.tb-chat-runtime-notice')?.parentElement).toBe(chat);
       expect(log.contains(notice)).toBe(false);
       expect(chat.querySelector('.tb-chat-composer')?.contains(notice)).toBe(false);
-      // The transcript reserves the notice's height, so the notice does not cover its first rows.
-      expect(content.classList.contains('tb-chat-runtime-notice-reserved')).toBe(true);
+      expect(notice.closest('.tb-chat-runtime-notice')?.nextElementSibling).toBe(log);
 
       for (const position of [0, 400, 120]) {
         fireEvent.wheel(log, { deltaY: position ? 1 : -1 });
@@ -3216,7 +3214,7 @@ describe('conversation surface', () => {
         const current = screen.getByRole('status');
         expect(current).toBe(notice);
         expect(current.textContent).toContain('Reconnecting…');
-        expect(current.parentElement).toBe(chat);
+        expect(current.closest('.tb-chat-runtime-notice')?.parentElement).toBe(chat);
       }
       expect(screen.getByRole('button', { name: 'Connection status: Reconnecting. Show details' })).toBeTruthy();
 
@@ -3233,165 +3231,68 @@ describe('conversation surface', () => {
 
     const viewport = screen.getByRole('log');
     const chat = viewport.closest<HTMLElement>('.tb-chat')!;
-    const status = chat.querySelector<HTMLElement>('.tb-chat-history-loading');
-    expect(status?.getAttribute('role')).toBe('status');
-    expect(status?.classList.contains('tb-chat-caption-neutral')).toBe(true);
-    expect(status?.classList.contains('tb-chat-runtime-notice')).toBe(true);
-    expect(status?.textContent).toBe('Loading earlier messages…');
-    expect(status?.parentElement).toBe(chat);
+    const status = screen.getByRole('status');
+    expect(status.textContent).toBe('Loading earlier messages…');
+    expect(status.closest('.tb-chat-runtime-notice')?.parentElement).toBe(chat);
     expect(viewport.contains(status)).toBe(false);
   });
 
-  it('keeps Retry loading messages on the history error caption', async () => {
+  it('retries older messages without rebuilding the conversation', async () => {
     const runtime = new FakeRuntime('history-retry', { hasOlder: true, historyError: 'The request failed' });
     runtime.olderPages = [{ records: [], provenance: [], hasOlder: false }];
     render(<TightbeamChat sessionKey="history-retry" adapter={adapterFor(runtime)} />);
 
-    const alert = screen.getByRole('alert');
-    expect(alert.classList.contains('tb-chat-caption-danger')).toBe(true);
-    expect(alert.classList.contains('tb-chat-runtime-notice')).toBe(true);
-    fireEvent.click(within(alert).getByRole('button', { name: 'Retry loading messages' }));
+    expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
+    fireEvent.click(screen.getByRole('button', { name: 'Retry', exact: true }));
     await waitFor(() => expect(runtime.loadOlderCalls).toBe(1));
+    expect(runtime.rebuildCalls).toBe(0);
   });
 
-  it('keeps linked-target recovery reachable without a Tool calls control or shifting history', () => {
-    const sessionKey = 'linked-target-error-controls';
-    const records = Array.from({ length: 6 }, (_, index) => row(sessionKey, `message-${index + 1}`,
-      `History message ${index + 1}`, { seq: index + 1 }));
-    const runtime = new FakeRuntime(sessionKey, {
-      records,
-      toolCallsEnabled: true,
-      toolCallsLoading: true,
-    });
-    render(<TightbeamChat sessionKey={sessionKey} adapter={adapterFor(runtime)}
-      configuredConversationHref="/" />);
-
-    const viewport = screen.getByRole('log');
-    act(() => runtime.update({ loadingOlder: true }));
-    expect(viewport.closest('.tb-chat')?.querySelector('.tb-chat-history-loading')?.textContent)
-      .toBe('Loading earlier messages…');
-    expect(viewport.querySelector('.tb-chat-tool-history-status-placeholder')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Tool calls' })).toBeNull();
-    act(() => runtime.update({ loadingOlder: false }));
-
-    const layout = installViewportLayout(viewport);
-    try {
-      const anchor = screen.getByText('History message 4').closest<HTMLElement>('[data-scroll-key]')!;
-      fireEvent.wheel(viewport, { deltaY: -1 });
-      layout.setScrollTop(250);
-      fireEvent.scroll(viewport);
-      const before = layout.offset(anchor);
-
-      act(() => runtime.update({ conversationError: 'The linked target is unavailable.' }));
-
-      expect(layout.offset(anchor)).toBeCloseTo(before, 0);
-      const alert = screen.getByRole('alert');
-      const reconnect = within(alert).getByRole('button', { name: 'Reconnect' });
-      const recovery = within(alert).getByRole('link', { name: 'Open the configured conversation' });
-      expect(alert.classList.contains('tb-chat-runtime-notice-with-tool-history')).toBe(true);
-      expect(recovery.getAttribute('href')).toBe('/');
-      expect(screen.queryByRole('button', { name: 'Tool calls' })).toBeNull();
-      expect(screen.queryByText('Tool calls')).toBeNull();
-      expect(within(alert).getByText('Loading tool history…')).toBeTruthy();
-      expect(viewport.querySelector('.tb-chat-tool-history-status-placeholder')?.getAttribute('aria-hidden')).toBe('true');
-      expect(screen.getByText('History message 4')).toBeTruthy();
-
-      fireEvent.click(reconnect);
-      expect(runtime.rebuildCalls).toBe(1);
-
-      act(() => runtime.update({ conversationError: undefined }));
-
-      expect(layout.offset(anchor)).toBeCloseTo(before, 0);
-      expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.queryByRole('link', { name: 'Open the configured conversation' })).toBeNull();
-      expect(screen.queryByRole('button', { name: 'Tool calls' })).toBeNull();
-    } finally {
-      layout.restore();
-    }
-  });
-
-  it('keeps recovery controls in the initial notice before tool history arrives', () => {
-    const runtime = new FakeRuntime('initial-phone-recovery', {
+  it('keeps linked-target recovery behind the compact notice', () => {
+    const runtime = new FakeRuntime('linked-target-error-controls', {
       conversationError: 'The linked target is unavailable.',
-      recordEventsError: 'Activity history request failed',
+      recordEventsError: 'Activity request failed',
     });
-    render(<TightbeamChat sessionKey="initial-phone-recovery" adapter={adapterFor(runtime)}
+    render(<TightbeamChat sessionKey="linked-target-error-controls" adapter={adapterFor(runtime)}
       configuredConversationHref="/" />);
-
-    const alert = screen.getByRole('alert');
-    const content = screen.getByRole('log').querySelector('.tb-chat-message-content');
-    expect(alert.classList.contains('tb-chat-runtime-notice-with-tool-history')).toBe(false);
-    expect(content?.classList.contains('tb-chat-runtime-notice-reserved')).toBe(true);
-    expect(content?.querySelector('[role="status"]')?.textContent).toContain('Activity history is unavailable.');
-    const reconnect = within(alert).getByRole('button', { name: 'Reconnect' });
-    const recovery = within(alert).getByRole('link', { name: 'Open the configured conversation' });
-    expect(recovery.getAttribute('href')).toBe('/');
-    expect(screen.queryByText('Loading tool history…')).toBeNull();
-
-    act(() => runtime.update({ toolCallsEnabled: true, toolCallsLoading: true }));
-
-    expect(alert.classList.contains('tb-chat-runtime-notice-with-tool-history')).toBe(true);
-    expect(content?.classList.contains('tb-chat-runtime-notice-reserved')).toBe(true);
-    expect(within(alert).getByRole('button', { name: 'Reconnect' })).toBe(reconnect);
-    expect(within(alert).getByRole('link', { name: 'Open the configured conversation' })).toBe(recovery);
-    expect(within(alert).getByText('Loading tool history…')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
+    expect(screen.queryByRole('link', { name: 'Open the configured conversation' })).toBeNull();
+    fireEvent.click(screen.getByText('Details', { exact: true }));
+    expect(screen.getByRole('link', { name: 'Open the configured conversation' }).getAttribute('href')).toBe('/');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry', exact: true }));
+    expect(runtime.rebuildCalls).toBe(1);
   });
 
-  it('reserves the full phone recovery notice above activity-history retry', () => {
+  it('coalesces parallel history errors during and after reconnect', () => {
     vi.useFakeTimers();
-    const runtime = new FakeRuntime('phone-recovery-notice', {
-      conversationError: 'The linked target is unavailable.',
+    const retryToolCalls = vi.fn();
+    const retryRecordEvents = vi.fn();
+    const retryTurnEvents = vi.fn();
+    const runtime = Object.assign(new FakeRuntime('history-failures', {
+      liveConnectionState: 'reconnecting',
       toolCallsEnabled: true,
-      toolCallsError: 'Connection unavailable',
-      recordEventsError: 'Activity history request failed',
-    });
-    render(<TightbeamChat sessionKey="phone-recovery-notice" adapter={adapterFor(runtime)}
-      configuredConversationHref="/" />);
-
+      toolCallsError: 'Tool request failed',
+      recordEventsError: 'Activity request failed',
+      turnEventsError: 'Ordering request failed',
+    }), { retryToolCalls, retryRecordEvents, retryTurnEvents });
+    const view = render(<TightbeamChat sessionKey="history-failures" adapter={adapterFor(runtime)} />);
     act(() => { vi.advanceTimersByTime(1000); });
 
-    const viewport = screen.getByRole('log');
-    const alert = screen.getByRole('alert');
-    expect(alert.classList.contains('tb-chat-runtime-notice-with-tool-history')).toBe(true);
-    expect(within(alert).getByRole('button', { name: 'Reconnect' })).toBeTruthy();
-    expect(within(alert).getByRole('link', { name: 'Open the configured conversation' })).toBeTruthy();
-    expect(within(alert).getByRole('button', { name: 'Retry tool history' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Retry activity history' })).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('Reconnecting…');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry', exact: true })).toBeNull();
 
-    const content = viewport.querySelector<HTMLElement>('.tb-chat-message-content');
-    expect(content?.classList.contains('tb-chat-runtime-notice-reserved')).toBe(true);
-    const noticeBounds = vi.spyOn(alert, 'getBoundingClientRect').mockReturnValue({
-      x: 0, y: 10, top: 10, right: 368, bottom: 172, left: 22, width: 346, height: 162,
-      toJSON: () => ({}),
-    } as DOMRect);
-    try {
-      fireEvent(window, new Event('resize'));
-      expect(content?.style.getPropertyValue('--tb-chat-runtime-notice-height')).toBe('162px');
-    } finally {
-      noticeBounds.mockRestore();
-    }
-  });
-
-  it('keeps tool history loading and retry notices without a Tool calls control', () => {
-    vi.useFakeTimers();
-    const runtime = new FakeRuntime('tool-history-caption', { toolCallsEnabled: true, toolCallsLoading: true });
-    const view = render(<TightbeamChat sessionKey="tool-history-caption" adapter={adapterFor(runtime)} />);
-
-    expect(screen.queryByRole('button', { name: 'Tool calls' })).toBeNull();
-    expect(screen.queryByText('Tool calls')).toBeNull();
-    const loading = screen.getByText('Loading tool history…');
-    expect(loading.getAttribute('role')).toBe('status');
-    expect(loading.classList.contains('tb-chat-caption-neutral')).toBe(true);
-
-    act(() => runtime.update({ toolCallsLoading: false, toolCallsError: 'Connection unavailable' }));
-    expect(view.container.querySelector('.tb-chat-tool-history-status > .tb-chat-caption-danger')).toBeNull();
-    act(() => { vi.advanceTimersByTime(1000); });
-    const status = view.container.querySelector<HTMLElement>('.tb-chat-tool-history-status > .tb-chat-caption-danger');
-    expect(status?.getAttribute('role')).toBe('status');
-    expect(status?.textContent).toBe('Tool history is not current: Connection unavailable Retry tool history');
-    const retry = within(status!).getByRole('button', { name: 'Retry tool history' });
-    expect(retry).toBeTruthy();
-    expect(retry.closest('.tb-chat-caption-body')).toBeTruthy();
+    act(() => runtime.update({ liveConnectionState: 'connected' }));
+    expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
+    const details = view.container.querySelector('.tb-chat-runtime-notice details');
+    expect(details?.hasAttribute('open')).toBe(false);
+    expect(details?.textContent).toContain('Reply ordering: Ordering request failed');
+    expect(details?.textContent).toContain('Activity history: Activity request failed');
+    expect(details?.textContent).toContain('Tool history: Tool request failed');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry', exact: true }));
+    expect(retryToolCalls).toHaveBeenCalledTimes(1);
+    expect(retryRecordEvents).toHaveBeenCalledTimes(1);
+    expect(retryTurnEvents).toHaveBeenCalledTimes(1);
   });
 
   it('does not render a tool-history warning for a subsecond feed blip that recovers', () => {
@@ -3400,12 +3301,12 @@ describe('conversation surface', () => {
     const view = render(<TightbeamChat sessionKey="tool-history-blip" adapter={adapterFor(runtime)} />);
 
     act(() => runtime.update({ toolCallsError: 'Firehose disconnected (close code 1000).' }));
-    expect(view.container.querySelector('.tb-chat-tool-history-status > .tb-chat-caption-danger')).toBeNull();
+    expect(view.container.querySelector('.tb-chat-runtime-notice [role=alert]')).toBeNull();
     act(() => { vi.advanceTimersByTime(350); });
     act(() => runtime.update({ toolCallsError: undefined }));
     act(() => { vi.advanceTimersByTime(1000); });
 
-    expect(view.container.querySelector('.tb-chat-tool-history-status > .tb-chat-caption-danger')).toBeNull();
+    expect(view.container.querySelector('.tb-chat-runtime-notice [role=alert]')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry tool history' })).toBeNull();
   });
 

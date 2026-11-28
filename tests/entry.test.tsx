@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { HostPage } from '../examples/HostPage';
 import { RuntimeEntry } from '../examples/RuntimeEntry';
 import { loadConfiguredChatTarget, resolveEntrySelection } from '../examples/entry';
@@ -274,7 +274,7 @@ describe('direct browser entry', () => {
     render(<HostPage defaultTarget={defaultTarget} />);
 
     expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
-    expect(screen.getByText(/Conversation history could not be loaded: fixture/)).toBeTruthy();
+    expect(screen.getByText("Some history couldn't load")).toBeTruthy();
     expect(screen.queryByText(linkedSession)).toBeNull();
     expect(screen.queryByText(defaultTarget.sessionKey)).toBeNull();
     const request = new URL(String(fetchSpy.mock.calls[0][0]));
@@ -294,9 +294,10 @@ describe('direct browser entry', () => {
 
     expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
     expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.getByText(/Conversation history could not be loaded/)).toBeTruthy();
+    expect(screen.getByText("Some history couldn't load")).toBeTruthy();
+    fireEvent.click(screen.getByText('Details', { exact: true }));
     expect((await screen.findByRole('link', { name: 'Open the configured conversation' })).getAttribute('href')).toBe('/');
-    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry', exact: true })).toBeTruthy();
     expect(screen.queryByText('https://other.example')).toBeNull();
     expect(screen.queryByText('agent:other/chat')).toBeNull();
     const request = new URL(String(fetchSpy.mock.calls[0][0]));
