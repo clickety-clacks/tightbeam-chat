@@ -13,7 +13,7 @@ export type HostComposerEvent =
   | { readonly event: 'declined'; readonly reason: 'malformed-declaration' | 'unsupported-version' }
   | { readonly event: 'ready'; readonly version: 1; readonly lifetimeId: string; readonly sessionKey: string;
       readonly gatewayOrigin: string; readonly agentDisplayName: string;
-      readonly capabilities: { readonly text: true; readonly reconnect: true; readonly attachments?: AttachmentCapabilities } }
+      readonly capabilities: { readonly text: true; readonly reconnect: true; readonly attachments?: AttachmentCapabilities; readonly fileAttachments?: 1 } }
   | { readonly event: 'connection'; readonly version: 1; readonly lifetimeId: string; readonly state: HostConnectionState }
   | { readonly event: 'unavailable'; readonly version: 1; readonly lifetimeId: string; readonly reason: string }
   | { readonly event: 'overlay'; readonly version: 1; readonly lifetimeId: string; readonly open: boolean }
@@ -85,13 +85,14 @@ export interface HostRestoreRequest {
 
 export interface HostComposerDeclaration {
   readonly versions: readonly number[];
+  readonly capabilities?: { readonly fileAttachments?: readonly number[] };
   readonly onEvent: (event: HostComposerEvent) => void;
   /** Optional events the host handles, by name, each with the event versions it accepts. */
   readonly events?: { readonly 'restore-requested'?: readonly number[]; readonly 'agent-model'?: readonly number[];
     readonly 'draft-insert-requested'?: readonly number[] };
 }
 
-/** JSON-safe native photo input; bytes follow the web attachment preparation path. */
+/** JSON-safe native attachment input; bytes follow the web preparation path. */
 export interface HostComposerAttachment {
   readonly filename: string;
   readonly mimeType: string;
@@ -143,6 +144,7 @@ interface Lifetime {
   readonly attempts: Map<string, Attempt>;
   ready: boolean;
   hasBeenReady: boolean;
+  advertisedFileAttachments: boolean;
   /** Last agent-model value sent; undefined until the first send for this lifetime. */
   lastModel?: string | null;
   connectionState?: HostConnectionState;
@@ -225,8 +227,10 @@ export class HostComposerBridge {
       }
       return null;
     }
+    const fileVersions = isObject(raw.capabilities) ? raw.capabilities.fileAttachments : undefined;
+    const fileAttachments = Array.isArray(fileVersions) && fileVersions.includes(1);
     return new HostComposerBridge(target, handler, declaresEvent(raw, HOST_RESTORE_REQUESTED_EVENT),
-      declaresEvent(raw, HOST_AGENT_MODEL_EVENT), declaresEvent(raw, HOST_DRAFT_INSERT_REQUESTED_EVENT));
+      declaresEvent(raw, HOST_AGENT_MODEL_EVENT), declaresEvent(raw, HOST_DRAFT_INSERT_REQUESTED_EVENT), fileAttachments);
   }
 
   private readonly listeners = new Set<() => void>();
@@ -244,7 +248,7 @@ export class HostComposerBridge {
 
   private constructor(private readonly target: Window, private readonly onEvent: (event: HostComposerEvent) => void,
     private readonly restoreRequested: boolean, private readonly agentModel: boolean,
-    private readonly draftInsertRequested: boolean) {
+    private readonly draftInsertRequested: boolean, private readonly fileAttachments: boolean) {
     this.snapshot = Object.freeze({ ...emptySnapshot, optedIn: true, restoreRequested, draftInsertRequested });
     this.priorCommand = Object.getOwnPropertyDescriptor(target, HOST_COMMAND_NAME);
     this.command = (command) => this.receive(command);
@@ -320,6 +324,7 @@ export class HostComposerBridge {
       attempts: new Map(),
       ready: false,
       hasBeenReady: false,
+      advertisedFileAttachments: false,
       unavailableReason: undefined,
       unsubscribe: () => {},
     };
@@ -368,11 +373,16 @@ export class HostComposerBridge {
         const gatewayOrigin = this.gatewayOrigin(state.targetGateway);
         if (!gatewayOrigin) return;
         lifetime.ready = true;
+        const files = this.fileCapabilities(lifetime.runtime);
+        lifetime.advertisedFileAttachments = files !== undefined;
+        const attachments = this.photoCapabilities(lifetime.runtime) ??
+          (files ? Object.freeze({ ...files, mediaTypes: Object.freeze([]) }) : undefined);
         this.emit({
           event: 'ready', version: 1, lifetimeId: lifetime.lifetimeId, sessionKey: lifetime.sessionKey,
           gatewayOrigin, agentDisplayName: state.agentDisplayName ?? state.session?.displayName ?? '',
           capabilities: Object.freeze({ text: true, reconnect: true,
-            ...(this.photoCapabilities(lifetime.runtime) ? { attachments: this.photoCapabilities(lifetime.runtime) } : {}) }),
+            ...(attachments ? { attachments } : {}),
+            ...(files ? { fileAttachments: 1 as const } : {}) }),
         });
         lifetime.hasBeenReady = true;
         this.emitModel(lifetime, state, true);
@@ -432,22 +442,38 @@ export class HostComposerBridge {
     } catch { return undefined; }
   }
 
-  private photoCapabilities(runtime: ChatRuntime): AttachmentCapabilities | undefined {
+  private attachmentCapabilities(runtime: ChatRuntime): AttachmentCapabilities | undefined {
     if (!runtime.sendAttachments || !runtime.retryAttachmentSend || !runtime.recoverAttachmentSend) return undefined;
-    const capabilities = runtime.getAttachmentCapabilities?.();
+    return runtime.getAttachmentCapabilities?.();
+  }
+
+  private fileCapabilities(runtime: ChatRuntime): AttachmentCapabilities | undefined {
+    if (!this.fileAttachments) return undefined;
+    return this.attachmentCapabilities(runtime);
+  }
+
+  private photoCapabilities(runtime: ChatRuntime): AttachmentCapabilities | undefined {
+    const capabilities = this.attachmentCapabilities(runtime);
     if (!capabilities) return undefined;
     const mediaTypes = ['image/jpeg', 'image/png'].filter(type => !capabilities.mediaTypes || capabilities.mediaTypes.includes(type));
     return mediaTypes.length ? Object.freeze({ ...capabilities, mediaTypes: Object.freeze(mediaTypes) }) : undefined;
   }
 
-  private decodeAttachments(raw: unknown, correlationId: string, runtime: ChatRuntime): readonly AttachmentInput[] {
+  private canUseFileAttachments(lifetime: Lifetime): boolean {
+    return lifetime.advertisedFileAttachments && this.fileCapabilities(lifetime.runtime) !== undefined;
+  }
+
+  private decodeAttachments(raw: unknown, correlationId: string, lifetime: Lifetime): readonly AttachmentInput[] {
     if (raw === undefined) return [];
     if (!Array.isArray(raw)) throw new Error('Invalid attachment list.');
     if (!raw.length) return [];
-    const capabilities = this.photoCapabilities(runtime);
+    const files = this.canUseFileAttachments(lifetime);
+    const photos = this.photoCapabilities(lifetime.runtime);
     return Object.freeze(raw.map((item, index) => {
       if (!isObject(item) || typeof item.filename !== 'string' || !item.filename.trim() ||
-          typeof item.mimeType !== 'string' || !capabilities?.mediaTypes?.includes(item.mimeType) ||
+          typeof item.mimeType !== 'string' || (files
+            ? !/^[a-z0-9!#$&^_.+%-]+\/[a-z0-9!#$&^_.+%-]+$/i.test(item.mimeType)
+            : !photos?.mediaTypes?.includes(item.mimeType)) ||
           typeof item.data !== 'string' || !item.data.length ||
           !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.data)) throw new Error('Invalid attachment.');
       const binary = atob(item.data);
@@ -495,7 +521,7 @@ export class HostComposerBridge {
     if (typeof correlationId !== 'string' || !correlationPattern.test(correlationId)) return reject('invalid-correlation');
     if (typeof command.content !== 'string' || (!command.content.trim() && !hasAttachments)) return reject('empty');
     let inputs: readonly AttachmentInput[];
-    try { inputs = this.decodeAttachments(command.attachments, correlationId, lifetime.runtime); }
+    try { inputs = this.decodeAttachments(command.attachments, correlationId, lifetime); }
     catch { return reject('invalid-attachments'); }
     const manifest = JSON.stringify(inputs.map((input, index) => ({ filename: input.filename,
       mimeType: input.bytes.type, data: (command.attachments as HostComposerAttachment[])[index].data })));
@@ -638,7 +664,9 @@ export class HostComposerBridge {
       this.emit(base);
       return true;
     }
-    if (!items.length) {
+    const needsFileCapability = items.some(item => item.bytes.type !== 'image/jpeg' && item.bytes.type !== 'image/png');
+    if (items.length !== request.attachmentCount ||
+        (needsFileCapability && !this.canUseFileAttachments(lifetime))) {
       this.emit({ ...base, attachmentsUnavailable: true });
       return true;
     }
@@ -650,8 +678,9 @@ export class HostComposerBridge {
     ).then(attachments => {
       // The event names the lifetime current at the tap. If it ended while the
       // photos were read, the host could not apply it, so nothing is emitted.
-      if (this.disposed || this.current !== lifetime) return;
-      this.emit(attachments?.length ? { ...base, attachments: Object.freeze(attachments) }
+      if (this.disposed || this.current !== lifetime || !lifetime.ready) return;
+      this.emit(attachments?.length && (!needsFileCapability || this.canUseFileAttachments(lifetime))
+        ? { ...base, attachments: Object.freeze(attachments) }
         : { ...base, attachmentsUnavailable: true });
     });
     return true;
