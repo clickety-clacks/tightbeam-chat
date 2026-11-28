@@ -3908,6 +3908,32 @@ describe('conversation surface', () => {
     expect(runtime.attachmentSubmissions).toEqual([]);
   });
 
+  it.each(['A\r\nB\r\nC', 'A\rB\rC'])('keeps draft and selection aligned across two mixed file pastes (%j)', async multiline => {
+    const runtime = new FakeRuntime('paste-multiline');
+    render(<TightbeamChat sessionKey="paste-multiline" adapter={adapterFor(runtime)} />);
+    const composer = screen.getByRole('textbox', { name: 'Message to Research assistant' }) as HTMLTextAreaElement;
+    const pdf = new File(['first'], 'first.pdf', { type: 'application/pdf' });
+    const note = new File(['second'], 'second.txt', { type: 'text/plain' });
+    fireEvent.change(composer, { target: { value: 'left REPLACE right' } });
+    composer.focus();
+    composer.setSelectionRange(5, 12);
+    dispatchClipboardPaste(composer, { files: [pdf], getData: () => multiline });
+    expect(composer.value).toBe('left A\nB\nC right');
+    expect([composer.selectionStart, composer.selectionEnd]).toEqual([10, 10]);
+
+    composer.setSelectionRange(11, 16);
+    dispatchClipboardPaste(composer, { files: [note], getData: () => 'tail' });
+    expect(composer.value).toBe('left A\nB\nC tail');
+    expect([composer.selectionStart, composer.selectionEnd]).toEqual([15, 15]);
+
+    const send = screen.getByRole('button', { name: 'Send message' });
+    await waitFor(() => expect(send).toHaveProperty('disabled', false));
+    fireEvent.click(send);
+    expect(runtime.attachmentSubmissions).toHaveLength(1);
+    expect(runtime.attachmentSubmissions[0].content).toBe('left A\nB\nC tail');
+    expect(runtime.attachmentSubmissions[0].inputs.map(input => input.bytes)).toEqual([pdf, note]);
+  });
+
   it.each(['items', 'files', 'both'])('pastes and sends several clipboard attachments from %s', async source => {
     mockObjectUrls(() => 'blob:clipboard-preview');
     const runtime = new FakeRuntime('paste-files');

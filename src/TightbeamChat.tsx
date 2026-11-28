@@ -1904,11 +1904,14 @@ const Composer = forwardRef<ComposerHandle, {
   const pasteIntoDraft = (text: string) => {
     if (!text) return;
     const element = input.current;
-    const start = element?.selectionStart ?? draft.length;
-    const end = element?.selectionEnd ?? draft.length;
-    pendingCaret.current = start + text.length;
+    // The textarea normalizes line endings before reporting selection offsets.
+    const current = element?.value ?? draft.replace(/\r\n?/g, '\n');
+    const pasted = text.replace(/\r\n?/g, '\n');
+    const start = element?.selectionStart ?? current.length;
+    const end = element?.selectionEnd ?? current.length;
+    pendingCaret.current = start + pasted.length;
     recoverySnapshot.editRevision++;
-    updateDraft(`${draft.slice(0, start)}${text}${draft.slice(end)}`);
+    updateDraft(`${current.slice(0, start)}${pasted}${current.slice(end)}`);
   };
 
   const pasteClipboard = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
