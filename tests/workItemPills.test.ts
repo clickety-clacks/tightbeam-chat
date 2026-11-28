@@ -139,6 +139,27 @@ describe('reads per loaded screen', () => {
 });
 
 describe('states from the one read', () => {
+  it('preserves tap and notice evidence when the batch reports no recorded assignment tie', async () => {
+    const gateway = await strip(1, { hasActiveTurn: true });
+    const item = summary(1);
+    gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [11]);
+    gateway.see(1);
+    gateway.turn(22, 1, 'running');
+    await settle();
+    gateway.items.set(item.id, { ...item, hasActiveTurn: false });
+    gateway.readPage();
+    expect(gateway.pill(1).state).toBe('working');
+    gateway.turn(11, 1, 'delivered');
+    await settle();
+    expect(gateway.pill(1).state).toBe('working');
+    gateway.turn(22, 1, 'delivered');
+    await settle();
+    expect(gateway.pill(1).state).toBe('held');
+    expect(gateway.pageReads).toBe(2);
+    expect(gateway.itemReads).toEqual([]);
+    expect(gateway.turnReads).toEqual([22, 11, 22]);
+  });
+
   it('keeps batch activity through an unflagged tap and an individual end until the next batch', async () => {
     const gateway = await strip(1, { hasActiveTurn: true });
     const item = summary(1);
