@@ -7,8 +7,8 @@
         "description": "On today's Gateway releases, pills load more steadily by combining reads and limiting retries."
       },
       {
-        "title": "Working now before you open a pill",
-        "description": "This will appear only after both Gateway updates for active turns and targeted work item reads ship, after Tightbeam 0.1.17."
+        "title": "Working now before tap requires a Gateway update",
+        "description": "Today, Working now still appears after you open a pill. It will appear before a tap only after both Gateway updates for active turns and targeted work item reads ship, after Tightbeam 0.1.17."
       },
       {
         "title": "Known limits when refreshing pills",
