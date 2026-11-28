@@ -1469,6 +1469,64 @@ describe('native photo host commands', () => {
     expect(events.some(e => e.event === 'rejected')).toBe(false);
   });
 
+  it('negotiates files, sends a mixed attachment manifest and restores it in order', async () => {
+    stubImagePreparation();
+    const file = { filename: 'document.txt', mimeType: 'text/plain', data: 'aGVsbG8=' };
+    const transport = new PhotoTransport();
+    transport.attachmentCapabilities = () => ({ maxAttachments: 2, maxAttachmentBytes: 8, maxTotalBytes: 13 });
+    transport.nextSend = async submission => {
+      const row = transport.addCanonical(submission);
+      return { outcome: 'accepted', messageId: row.id };
+    };
+    const events: HostComposerEvent[] = [];
+    installDeclaration(events, [1], { ...restoreDeclaration, capabilities: { fileAttachments: [1] } });
+    openChat(transport, 'photo-session');
+    const ready = await waitForReady(events, 'photo-session');
+    expect(ready.capabilities).toMatchObject({ fileAttachments: 1,
+      attachments: { mediaTypes: ['image/jpeg', 'image/png'], maxAttachments: 2, maxTotalBytes: 13 } });
+    act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'Mixed prompt',
+      attachments: [file, photo] }));
+    await waitFor(() => expect(events.some(e => e.event === 'delivered')).toBe(true));
+    expect(transport.submissions[0].attachments?.map(item => [item.filename, item.size]))
+      .toEqual([['document.txt', 5], ['photo.png', 8]]);
+
+    const prompt = transport.records.get('photo-session')!.at(-1)!;
+    act(() => transport.emit(turnFailure('photo-session', prompt.id, 100)));
+    fireEvent.click(await within(await waitFor(() => failedBubble('Mixed prompt')))
+      .findByRole('button', { name: 'Edit and resend' }));
+    await waitFor(() => expect(restoreEvents(events)[0]?.attachments).toEqual([file, photo]));
+    expect(transport.submissions).toHaveLength(1);
+  });
+
+  it('keeps legacy hosts photo-only and enforces limits for negotiated files', async () => {
+    const transport = new PhotoTransport();
+    transport.attachmentCapabilities = () => ({ maxAttachmentBytes: 4 });
+    const events: HostComposerEvent[] = [];
+    installDeclaration(events, [1], { capabilities: { fileAttachments: [2] } });
+    openChat(transport, 'photo-session');
+    const ready = await waitForReady(events, 'photo-session');
+    const file = { filename: 'document.txt', mimeType: 'text/plain', data: 'aGVsbG8=' };
+    expect(ready.capabilities.fileAttachments).toBeUndefined();
+    act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'Keep draft',
+      attachments: [file] }));
+    expect(events.at(-1)).toMatchObject({ event: 'rejected', reason: 'invalid-attachments' });
+
+    cleanup();
+    events.length = 0;
+    installDeclaration(events, [1], { capabilities: { fileAttachments: [1] } });
+    openChat(transport, 'photo-session');
+    const fileReady = await waitForReady(events, 'photo-session');
+    act(() => commandEntry()({ type: 'send', ...fileReady, correlationId: correlation, content: 'Keep draft',
+      attachments: [{ ...file, mimeType: 'not a MIME type' }] }));
+    expect(events.at(-1)).toMatchObject({ event: 'rejected', reason: 'invalid-attachments' });
+    act(() => commandEntry()({ type: 'send', ...fileReady, correlationId: correlation, content: 'Keep draft',
+      attachments: [file] }));
+    await waitFor(() => expect(events.some(e => e.event === 'failed' &&
+      e.reason === 'upload-failed' && e.detail === 'attachment-too-large')).toBe(true));
+    expect(transport.uploads).toEqual([]);
+    expect(transport.submissions).toEqual([]);
+  });
+
   it('prepares JPEG input through the shared image path and reports decode failures by index', async () => {
     stubImagePreparation();
     const transport = new PhotoTransport();

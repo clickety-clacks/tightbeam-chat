@@ -1,6 +1,6 @@
 # Host-supplied composer protocol
 
-Version 1 lets an embedding host provide the message composer while Chat renders one selected conversation. The API is page-local and accepts text plus advertised JPEG/PNG attachments. The host owns the draft and all host-side retry decisions; Chat keeps send state in the current page lifetime only.
+Version 1 lets an embedding host provide the message composer while Chat renders one selected conversation. The API is page-local and accepts text plus advertised attachments. The host owns the draft and all host-side retry decisions; Chat keeps send state in the current page lifetime only.
 
 The public names are fixed in V1:
 
@@ -215,7 +215,16 @@ A user retry repeats the exact content and ordered filename/MIME/byte manifest w
 
 Photo attempts use the same accepted/delivered/failed/uncertain events as text. Preparation and upload failures add `failed` reasons `image-unreadable` and `upload-failed`, with `detail` and optional zero-based `attachmentIndex`. Accepted means Gateway acknowledgement; delivered means canonical reconciliation, not agent reading.
 
-This version does not implement other file types or native attach-time assessment commands. Without the Gateway assessment verb, or when a host-send assessment is unknown or fails, photos post normally with no new assessment warning or confirmation. Native sends never enter the hidden web-composer confirmation step.
+Without the file attachment extension below, this version accepts JPEG/PNG only. There is no native attach-time assessment command. Without the Gateway assessment verb, or when a host-send assessment is unknown or fails, photos post normally with no new assessment warning or confirmation. Native sends never enter the hidden web-composer confirmation step.
+
+### Optional file attachment extension
+
+Host composer version stays 1. The host declares `capabilities: { fileAttachments: [1] }`. Chat adds `ready.capabilities.fileAttachments: 1` only when the host opted in and the current lifetime supports attachments. Keep using the existing ordered `send.attachments` array. Each item has a nonblank filename, a MIME type without parameters (use `application/octet-stream` if unknown), and nonempty canonical standard base64 bytes. Pass actual pasted data. A string, URL or filesystem path is not a file reference.
+
+`ready.capabilities.attachments` continues to describe legacy photo media types and supplied limits. Its count, per-item and total limits apply across the entire selection, including mixed files and photos. The existing preparation and upload path applies target constraints. Files use the same format handling as web selection, with non-image bytes preserved. No extra bridge-specific size limit is advertised. Mixed paste retains normal text and stages attachments in order for explicit send. Rejecting an attachment must leave the host draft intact.
+
+With old Chat, the file capability is absent. Keep the normal text and JPEG/PNG paths and keep any unsupported file draft available to edit, without silently sending only its text. With old hosts, Chat retains the old photo-only behavior. Restore sends the complete ordered manifest only when Chat holds it and the current host supports those attachment types. Otherwise Chat restores text with `attachmentsUnavailable: true`. A restore does not send. Existing target, lifetime, correlation and retry rules apply to files.
+
 
 ## Agent model
 
