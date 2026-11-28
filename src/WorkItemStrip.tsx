@@ -269,7 +269,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       if (data) {
         const running = data.groups.flatMap(({ steps: [step] }) =>
           step?.kind === 'running' && step.tied && step.turnSeq !== undefined ? [step.turnSeq] : []);
-        pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation, data.holderActivity);
+        pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation, data.holderActivity, data.assignmentTurns);
       }
     }, () => { if (!controller.signal.aborted) setState({ status: 'failed' }); });
     return () => controller.abort();

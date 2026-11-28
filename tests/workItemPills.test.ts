@@ -10,7 +10,7 @@ const mapOf = (items: readonly WorkItemSummary[]) => new Map(items.map((item) =>
 /** Counts every Gateway read a strip makes, and plays the change connection. */
 class FakeGateway {
   items = new Map<string, WorkItemSummary>();
-  turns = new Map<number, { workItemId: string; status: string }>();
+  turns = new Map<number, { workItemId: string | null; status: string }>();
   pageReads = 0;
   readonly refreshScopes: Array<readonly string[] | undefined> = [];
   itemReads: string[] = [];
@@ -323,6 +323,100 @@ describe('states from the one read', () => {
     tap([], [{ holder: 'b', running: [], complete: true }]);
     expect(gateway.pill(1).state).toBe('held');
     expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
+  });
+
+  describe('per-turn tap evidence', () => {
+    const holders = (...rows: [string, number[], boolean][]) => rows.map(([holder, running, complete]) => ({ holder, running, complete }));
+
+    it.each([
+      ['an unreadable retap', holders(['agent:b', [], false])],
+      ['a readable idle holder beside an unreadable one', holders(['agent:a', [], true], ['agent:b', [], false])],
+    ])('ages a positive from its own observation through %s', async (_, retap) => {
+      const gateway = await strip(1, { holders: ['agent:a', 'agent:b'], activeTurnSeqs: [] });
+      const item = gateway.items.get('wi_1')!;
+      gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [22], [], undefined, holders(['agent:b', [22], true]), [22]);
+      expect(gateway.pill(1).state).toBe('working');
+      await pass(540_000);
+      gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [], undefined, undefined, retap);
+      expect(gateway.pill(1).state).toBe('working');
+      await pass(60_001);
+      expect(gateway.pill(1).state).toBe('held');
+      expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
+    });
+
+    it.each([
+      ['a holder joins', ['agent:a', 'agent:b'], 'working'],
+      ['the holder it was read through leaves', ['agent:a'], 'held'],
+    ] as const)('keeps a retained holder’s positive when %s', async (_, after, state) => {
+      const gateway = await strip(1, { holders: ['agent:b'], activeTurnSeqs: [] });
+      const item = gateway.items.get('wi_1')!;
+      gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [22], [22], undefined, holders(['agent:b', [22], true]), [22]);
+      gateway.items.set(item.id, { ...item, holders: [...after], rowVersion: 2 });
+      gateway.readPage();
+      expect(gateway.pill(1).state).toBe(state);
+      expect([gateway.pageReads, gateway.liveReads]).toEqual([2, 0]);
+    });
+  });
+
+  describe('reconnect with a turn first confirmed by a tap', () => {
+    const tapAndDrop = async (jobRef: string | null, status: string) => {
+      const gateway = await strip(1, { activeTurnSeqs: [] });
+      gateway.see(1);
+      const item = gateway.items.get('wi_1')!;
+      gateway.turns.set(22, { workItemId: jobRef, status: 'running' });
+      gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [22], [22], undefined,
+        [{ holder: 'agent:a', running: [22], complete: true }], [22]);
+      expect(gateway.pill(1).state).toBe('working');
+      gateway.disconnect();
+      gateway.turns.set(22, { workItemId: jobRef, status });
+      await pass(1_000);
+      expect(gateway.refreshScopes).toEqual([['wi_1']]);
+      expect(gateway.turnReads).toEqual([22]);
+      expect(gateway.itemReads).toEqual([]);
+      expect(gateway.pageReads).toBe(2);
+      return gateway;
+    };
+
+    it('keeps the open-card tie when the running turn carries no job reference', async () => {
+      const gateway = await tapAndDrop(null, 'running');
+      expect(gateway.pill(1).state).toBe('working');
+      expect(gateway.pill(1).endedTurns?.has(22)).not.toBe(true);
+      // No item-linked end will arrive for it, so the ring is checked every ten minutes.
+      gateway.turns.set(22, { workItemId: null, status: 'delivered' });
+      await pass(600_001);
+      expect(gateway.turnReads).toEqual([22, 22]);
+      expect(gateway.pill(1).state).toBe('held');
+      expect(gateway.pill(1).endedTurns?.has(22)).toBe(true);
+    });
+
+    it('does not make a job-reference-less turn this item’s without a tap tie', async () => {
+      const gateway = await strip(1, { activeTurnSeqs: [] });
+      gateway.see(1);
+      gateway.turns.set(33, { workItemId: null, status: 'running' });
+      gateway.notice('turn.started', { workItemId: 'wi_1', turnSeq: 33 });
+      await pass(500);
+      expect(gateway.pill(1).state).toBe('held');
+      expect(gateway.itemReads).toEqual([]);
+      expect(gateway.turnReads).toEqual([33]);
+    });
+
+    it.each(['delivered', 'failed', 'canceled'])('records a turn read as %s during the gap as ended', async status => {
+      const gateway = await tapAndDrop('wi_1', status);
+      expect(gateway.pill(1).state).toBe('held');
+      expect(gateway.pill(1).endedTurns?.has(22)).toBe(true);
+    });
+
+    it('does not end a turn whose lookup reports no status', async () => {
+      const gateway = await strip(1, { activeTurnSeqs: [] });
+      gateway.see(1);
+      gateway.turn(44, 1, 'running');
+      await pass(500);
+      gateway.turns.delete(44);
+      gateway.disconnect();
+      await pass(1_000);
+      expect(gateway.turnReads).toEqual([44, 44]);
+      expect(gateway.pill(1).endedTurns?.has(44)).not.toBe(true);
+    });
   });
 
   it('honors ends received after watch but before the first page resolves', async () => {

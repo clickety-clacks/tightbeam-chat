@@ -97,6 +97,8 @@ export interface WorkItemSheetData {
   readonly moreHolders: number;
   readonly assignmentRunning?: readonly number[];
   readonly holderActivity?: readonly HolderActivity[];
+  /** Running turns read through an open card of this item, so tied to it even without a job reference. */
+  readonly assignmentTurns?: readonly number[];
   readonly reads: number;
 }
 
@@ -275,21 +277,32 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
   const groups = onePerChain(followed);
   const seen = new Set(shown.map((card) => card.holderKey ?? card.id));
   const moreHolders = new Set(open.map((card) => card.holderKey ?? card.id).filter((key) => !seen.has(key))).size;
+  // What an agent is doing for this item is its first step. Later steps follow a
+  // wait downstream; an unreadable notice or linked item there says nothing about
+  // whether this agent is running a turn for this item.
   const holderActivity = [...new Set(open.flatMap(card => card.holderKey ?? []))].map(holder => {
     const observed = followed.filter(row => row.holder === holder);
     return {
       holder,
       complete: observed.length === open.filter(card => card.holderKey === holder).length &&
-        observed.every(({ group }) => group.steps.length > 0 &&
-          group.steps.every(step => (step.kind !== 'unreadable' || step.what === 'time') && step.kind !== 'limit' &&
-            step.kind !== 'loop' && !(step.kind === 'running' && step.tied && step.turnSeq === undefined))),
+        observed.every(({ group: { steps: [first] } }) => first !== undefined && directlyRead(first)),
       running: observed.flatMap(({ group: { steps: [first] } }) =>
         first?.kind === 'running' && first.tied && first.turnSeq !== undefined ? [first.turnSeq] : []),
     };
   });
-  const assignmentRunning = assignmentActivity.size === open.length && holderActivity.every(row => row.complete)
+  // Every open card's own state was read, so the open-card population is covered
+  // however far its waits could be followed.
+  const assignmentRunning = assignmentActivity.size === open.length
     ? [...assignmentActivity.values()].filter((seq): seq is number => seq !== null) : undefined;
-  return { item, questions, groups, moreHolders, reads, holderActivity, ...(assignmentRunning && { assignmentRunning }) };
+  const assignmentTurns = [...new Set([...assignmentActivity.values()].filter((seq): seq is number => seq !== null))];
+  return { item, questions, groups, moreHolders, reads, holderActivity, assignmentTurns,
+    ...(assignmentRunning && { assignmentRunning }) };
+}
+
+/** A first step that answers what the agent is doing, rather than where reading stopped. */
+function directlyRead(step: ChainStep): boolean {
+  if (step.kind === 'unreadable' || step.kind === 'limit' || step.kind === 'loop') return false;
+  return !(step.kind === 'running' && step.tied && step.turnSeq === undefined);
 }
 
 /** An agent's several cards repeat what it is doing. Show each chain once, and what it did not tie to this item only if nothing is tied. */

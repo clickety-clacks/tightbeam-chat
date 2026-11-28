@@ -30,11 +30,13 @@ class Visible {
 function chat(items: readonly WorkItemSummary[], options: {
   pills?: boolean; failList?: boolean | 'network'; partialList?: number; message?: string;
   emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean; idleOnTap?: boolean; questionOnTap?: boolean;
+  waitOnNotice?: boolean; turnJobRef?: null;
 } = {}) {
   const counts: Record<string, number> = {};
   const endedTurns = new Set<number>();
   const count = (name: string) => { counts[name] = (counts[name] ?? 0) + 1; };
   let emit: (change: WorkItemChange) => void = () => {};
+  let lose: () => void = () => {};
   const order: string[] = [];
   let notices: ChangeCallbacks | undefined;
   const fixture = new LocalFixtureTransport();
@@ -44,11 +46,11 @@ function chat(items: readonly WorkItemSummary[], options: {
     kind: 'work_item.filed', at: item.createdAt, record: { type: 'work-item', id: item.id, workItemId: item.id, detail: '' },
     actorSessionKey: sessionKey, tiedAs: ['creator'], cause: null, noticeMessageIds: [] });
   const pills: WorkItemPillsTransport = {
-    openChanges: async (onChange) => { emit = onChange; return { watch: async () => { order.push('watch'); }, unwatch() {}, close() {} }; },
+    openChanges: async (onChange, onLost) => { emit = onChange; lose = onLost; return { watch: async () => { order.push('watch'); }, unwatch() {}, close() {} }; },
     readItem: async (id) => { count('item'); return items.find((item) => item.id === id); },
     readTurn: async (seq) => {
       count('turn');
-      return { seq, workItemId: uuid(1), status: endedTurns.has(seq) ? 'delivered' : 'running' };
+      return { seq, workItemId: options.turnJobRef === null ? null : uuid(1), status: endedTurns.has(seq) ? 'delivered' : 'running' };
     },
     readCards: async (id) => {
       count('cards');
@@ -73,7 +75,8 @@ function chat(items: readonly WorkItemSummary[], options: {
       const agent = id === 'packaging' ? 'agent:b' : 'agent:a';
       const target = id === 'w1' ? options.waitOnItem : undefined;
       return { id, sessionKey: agent, creatorSessionKey: agent, state: 'pending', recurring: false,
-        conditionKind: target ? 'work_item.closed' : null, conditionScope: target ?? null,
+        conditionKind: target ? 'work_item.closed' : options.waitOnNotice && id === 'w1' ? 'review.done' : null,
+        conditionScope: target ?? (options.waitOnNotice && id === 'w1' ? 'release-7' : null),
         dueAt: wakeDueAt, createdAt: Date.now() - 60_000,
         reason: id === 'packaging' ? 'Packaging reminder for other work.' : options.waitReason ?? null };
     },
@@ -118,7 +121,10 @@ function chat(items: readonly WorkItemSummary[], options: {
     (items as WorkItemSummary[]).push(item);
     notices!.onNotice({ operation: 'record-event', event: filed(item, 'fixture-session') });
   });
-  return { view, counts, order, file, send, switchSession, wakeDueAt, emit: (change: WorkItemChange) => act(async () => {
+  return { view, counts, order, file, send, switchSession, wakeDueAt,
+    finish: (seq: number) => { endedTurns.add(seq); },
+    lose: () => act(async () => { lose(); }),
+    emit: (change: WorkItemChange) => act(async () => {
     if (change.kind === 'turn' && change.ended) endedTurns.add(change.turnSeq);
     emit(change);
   }) };
@@ -474,18 +480,49 @@ describe('the sheet', () => {
     expect(run.counts).toEqual({ page: 1 });
   });
 
-  it('shows batch activity before opening and uses the tied wait from the detail', async () => {
-    const run = chat([summary(1, { activeTurnSeqs: [11, 22] })]);
+  it.each([
+    ['a timer', {}, {}],
+    ['a named notice', { waitOnNotice: true }, {}],
+    ['an unreadable linked item', { waitOnItem: uuid(9) }, { item: 1 }],
+  ])('shows batch activity before opening and clears it on a direct wait on %s', async (_, options, extra) => {
+    const run = chat([summary(1, { activeTurnSeqs: [11, 22] })], options);
     const [pill] = await pills();
     expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now');
     expect(run.counts).toEqual({ page: 1 });
     fireEvent.click(pill);
     const dialog = screen.getByRole('dialog');
-    await within(dialog).findByText('Next check');
-    expect(within(dialog).getByText('Waiting', { exact: true })).toBeTruthy();
-    expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Assigned');
-    expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 1, wait: 1, name: 1 });
+    await within(dialog).findByText('Waiting', { exact: true });
+    await waitFor(() => expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Assigned'));
+    expect(pill.querySelector('.tb-chat-work-ring')).toBeNull();
+    expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 1, wait: 1, name: 1, ...extra });
   });
+
+  it.each([
+    ['ends during a gap', 'wi', true],
+    ['keeps running without a job reference', null, false],
+  ] as const)('keeps the open sheet and pill together when a tap-confirmed turn %s', async (_, jobRef, finished) => {
+    const items = [summary(1)];
+    const run = chat(items, { runningOnTap: true, ...(jobRef === null ? { turnJobRef: null } : {}) });
+    const [pill] = await pills();
+    await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
+    fireEvent.click(pill);
+    const dialog = screen.getByRole('dialog');
+    expect(await within(dialog).findByText('Working now', { exact: true })).toBeTruthy();
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(1);
+    expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now');
+    const tapped = { cards: 1, questions: 1, 'agent questions': 1, breathing: 1, name: 1 };
+    expect(run.counts).toEqual({ page: 1, ...tapped });
+    if (finished) run.finish(11);
+    // The reconnect read decodes a fresh row, as the Gateway's would.
+    items[0] = { ...items[0] };
+    await run.lose();
+    await waitFor(() => expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 }), { timeout: 5_000 });
+    const label = finished ? 'Assigned' : 'Working now';
+    await waitFor(() => expect(pill.getAttribute('aria-label')).toBe(`Product: Item 1. ${label}`));
+    expect(within(dialog).getByText(label, { exact: true })).toBeTruthy();
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(finished ? 0 : 1);
+    expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 });
+  }, 12_000);
 
   it('keeps the question status when a different assignment is running', async () => {
     const run = chat([summary(1, { holders: ['agent:a', 'agent:b'], activeTurnSeqs: [11, 22] })],
