@@ -1966,9 +1966,10 @@ describe('conversation surface', () => {
     const reconnectingButton = screen.getByRole('button', { name: 'Connection status: Reconnecting. Show details' });
     expect(reconnectingButton.querySelector('.tb-chat-status-dot')?.classList.contains('tb-chat-status-stale')).toBe(true);
     expect(screen.queryByText(/Reconnecting|Live updates are reconnecting|conversation may be out of date/)).toBeNull();
+    expect(screen.queryByText(/Changes socket closed/)).toBeNull();
     fireEvent.click(reconnectingButton);
     const details = screen.getByRole('dialog', { name: 'Connection details' });
-    expect(within(details).queryByText(/Changes socket closed|Live updates:/)).toBeNull();
+    expect(within(details).getByText('Connection: Changes socket closed')).toBeTruthy();
     expect(within(details).getByRole('button', { name: 'Reconnect' })).toBeTruthy();
 
     act(() => runtime.update({ liveError: undefined, liveConnectionState: 'disconnected' }));
