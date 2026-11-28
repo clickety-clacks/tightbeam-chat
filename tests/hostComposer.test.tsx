@@ -1498,6 +1498,46 @@ describe('native photo host commands', () => {
     expect(transport.submissions).toHaveLength(1);
   });
 
+  it.each([false, true])('refuses files when current upload support differs from ready (initially %s)', async initiallyAvailable => {
+    const transport = new PhotoTransport();
+    const upload = transport.uploadAttachment;
+    const setUploadAvailable = (available: boolean) => {
+      if (available) transport.uploadAttachment = upload;
+      else Reflect.deleteProperty(transport, 'uploadAttachment');
+    };
+    setUploadAvailable(initiallyAvailable);
+    const events: HostComposerEvent[] = [];
+    installDeclaration(events, [1], { ...restoreDeclaration, capabilities: { fileAttachments: [1] } });
+    const runtime = createTightbeamAdapter(transport, profile).open('file-session');
+    const bridge = HostComposerBridge.create(window)!;
+    bridge.attach(runtime);
+
+    try {
+      const ready = await waitForReady(events, 'file-session');
+      expect(ready.capabilities.fileAttachments).toBe(initiallyAvailable ? 1 : undefined);
+      setUploadAvailable(!initiallyAvailable);
+      const file = { filename: 'note.txt', mimeType: 'text/plain', data: 'aGVsbG8=' };
+      commandEntry()({ type: 'send', lifetimeId: ready.lifetimeId, sessionKey: ready.sessionKey,
+        correlationId: correlation, content: 'Keep draft', attachments: [file] });
+      expect(events.at(-1)).toMatchObject({ event: 'rejected', reason: 'invalid-attachments' });
+
+      expect(bridge.requestRestore({ sessionKey: ready.sessionKey, messageId: 'fixture-message',
+        content: 'Keep draft', attachmentCount: 1,
+        attachments: [{ id: 'fixture-file', filename: file.filename, bytes: new Blob(['hello'], { type: file.mimeType }) }],
+      })).toBe(true);
+      expect(restoreEvents(events)).toEqual([expect.objectContaining({
+        content: 'Keep draft', attachmentsUnavailable: true,
+      })]);
+      expect(restoreEvents(events)[0]).not.toHaveProperty('attachments');
+      expect(events.filter(event => event.event === 'ready')).toHaveLength(1);
+      expect(transport.uploads).toEqual([]);
+      expect(transport.submissions).toEqual([]);
+    } finally {
+      bridge.dispose();
+      runtime.dispose();
+    }
+  });
+
   it('keeps legacy hosts photo-only and enforces limits for negotiated files', async () => {
     const transport = new PhotoTransport();
     transport.attachmentCapabilities = () => ({ maxAttachmentBytes: 4 });

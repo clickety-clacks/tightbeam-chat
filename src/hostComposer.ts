@@ -144,6 +144,7 @@ interface Lifetime {
   readonly attempts: Map<string, Attempt>;
   ready: boolean;
   hasBeenReady: boolean;
+  advertisedFileAttachments: boolean;
   /** Last agent-model value sent; undefined until the first send for this lifetime. */
   lastModel?: string | null;
   connectionState?: HostConnectionState;
@@ -323,6 +324,7 @@ export class HostComposerBridge {
       attempts: new Map(),
       ready: false,
       hasBeenReady: false,
+      advertisedFileAttachments: false,
       unavailableReason: undefined,
       unsubscribe: () => {},
     };
@@ -372,6 +374,7 @@ export class HostComposerBridge {
         if (!gatewayOrigin) return;
         lifetime.ready = true;
         const files = this.fileCapabilities(lifetime.runtime);
+        lifetime.advertisedFileAttachments = files !== undefined;
         const attachments = this.photoCapabilities(lifetime.runtime) ??
           (files ? Object.freeze({ ...files, mediaTypes: Object.freeze([]) }) : undefined);
         this.emit({
@@ -456,12 +459,16 @@ export class HostComposerBridge {
     return mediaTypes.length ? Object.freeze({ ...capabilities, mediaTypes: Object.freeze(mediaTypes) }) : undefined;
   }
 
-  private decodeAttachments(raw: unknown, correlationId: string, runtime: ChatRuntime): readonly AttachmentInput[] {
+  private canUseFileAttachments(lifetime: Lifetime): boolean {
+    return lifetime.advertisedFileAttachments && this.fileCapabilities(lifetime.runtime) !== undefined;
+  }
+
+  private decodeAttachments(raw: unknown, correlationId: string, lifetime: Lifetime): readonly AttachmentInput[] {
     if (raw === undefined) return [];
     if (!Array.isArray(raw)) throw new Error('Invalid attachment list.');
     if (!raw.length) return [];
-    const files = this.fileCapabilities(runtime);
-    const photos = this.photoCapabilities(runtime);
+    const files = this.canUseFileAttachments(lifetime);
+    const photos = this.photoCapabilities(lifetime.runtime);
     return Object.freeze(raw.map((item, index) => {
       if (!isObject(item) || typeof item.filename !== 'string' || !item.filename.trim() ||
           typeof item.mimeType !== 'string' || (files
@@ -514,7 +521,7 @@ export class HostComposerBridge {
     if (typeof correlationId !== 'string' || !correlationPattern.test(correlationId)) return reject('invalid-correlation');
     if (typeof command.content !== 'string' || (!command.content.trim() && !hasAttachments)) return reject('empty');
     let inputs: readonly AttachmentInput[];
-    try { inputs = this.decodeAttachments(command.attachments, correlationId, lifetime.runtime); }
+    try { inputs = this.decodeAttachments(command.attachments, correlationId, lifetime); }
     catch { return reject('invalid-attachments'); }
     const manifest = JSON.stringify(inputs.map((input, index) => ({ filename: input.filename,
       mimeType: input.bytes.type, data: (command.attachments as HostComposerAttachment[])[index].data })));
@@ -657,9 +664,9 @@ export class HostComposerBridge {
       this.emit(base);
       return true;
     }
+    const needsFileCapability = items.some(item => item.bytes.type !== 'image/jpeg' && item.bytes.type !== 'image/png');
     if (items.length !== request.attachmentCount ||
-        (!this.fileCapabilities(lifetime.runtime) && items.some(item =>
-          item.bytes.type !== 'image/jpeg' && item.bytes.type !== 'image/png'))) {
+        (needsFileCapability && !this.canUseFileAttachments(lifetime))) {
       this.emit({ ...base, attachmentsUnavailable: true });
       return true;
     }
@@ -671,8 +678,9 @@ export class HostComposerBridge {
     ).then(attachments => {
       // The event names the lifetime current at the tap. If it ended while the
       // photos were read, the host could not apply it, so nothing is emitted.
-      if (this.disposed || this.current !== lifetime) return;
-      this.emit(attachments?.length ? { ...base, attachments: Object.freeze(attachments) }
+      if (this.disposed || this.current !== lifetime || !lifetime.ready) return;
+      this.emit(attachments?.length && (!needsFileCapability || this.canUseFileAttachments(lifetime))
+        ? { ...base, attachments: Object.freeze(attachments) }
         : { ...base, attachmentsUnavailable: true });
     });
     return true;
