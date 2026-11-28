@@ -687,7 +687,7 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
     try {
       await failedResync(run);
       run.state.failList = true;
-      if (kind === 'the pills leave view') run.pills.setVisible(ids(3));
+      if (kind === 'the pills leave view') run.pills.setVisible(ids());
       else run.pills.setVisible(ids(1, 2), false);
       await vi.advanceTimersByTimeAsync(91_000);
       expect(run.kinds()).toEqual(['list:3', 'subset:wi_1,wi_2']);
@@ -765,7 +765,7 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
     const run = wired();
     try {
       await failedResync(run);
-      run.pills.setVisible(ids(3));
+      run.pills.setVisible(ids());
       await vi.advanceTimersByTimeAsync(at - 2_000);
       const before = run.list.length;
       run.pills.setVisible(ids(1, 2));
