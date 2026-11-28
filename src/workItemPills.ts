@@ -225,8 +225,9 @@ export class WorkItemPills {
   setVisible(ids: ReadonlySet<string>, pageVisible = true): void {
     this.visible = ids;
     this.pageVisible = pageVisible;
-    this.pump();
+    // First, so a list retry covering returning rows is armed before any single-item read.
     this.options.onVisibleChange?.();
+    this.pump();
   }
 
   /** What is in view now, for a list retry that must fetch only visible rows. */

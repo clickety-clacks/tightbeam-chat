@@ -537,8 +537,8 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
     reader = new FiledWorkItems('selected', async (_key, options) => {
       list.push(options);
       if (!options.ids && state.hold) await state.hold;
-      if (state.failList) throw new Error('unavailable');
       if (options.ids && !state.subset) return { items: [], oldestCursor: null, hasOlder: false, subsetUnsupported: true };
+      if (state.failList) throw new Error('unavailable');
       if (options.ids && state.partialIds) {
         return { items: options.ids.filter(id => state.partialIds!.includes(id)).map(id => summary(Number(id.slice(3)))), oldestCursor: null, hasOlder: false, partial: true as const };
       }

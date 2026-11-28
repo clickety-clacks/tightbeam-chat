@@ -166,6 +166,8 @@ export class FiledWorkItems {
         const slice = newest.slice(0, depth);
         const page = await this.page(depth, slice);
         if (page && !page.partial) for (const row of this.missing(slice)) this.absent.add(row.id);
+        // The newest read answered, even partially; rows it left out stay owed on their own.
+        if (page) this.owedNewest = false;
       }
       const outside = rows.filter(id => at(id) < 0);
       if (outside.length) await this.readSubset(new Set(outside));
