@@ -683,7 +683,7 @@ describe('versioned host composer seam on the real adapter and surface', () => {
       event: 'unavailable', reason: 'send-refused', lifetimeId: ready.lifetimeId,
     });
     expect(screen.getByRole('alert').textContent).toContain('Your message was not sent.');
-    expect(screen.getByRole('alert').textContent).toContain('client_message_id_conflict');
+    expect(screen.getByRole('alert').textContent).toBe('Your message was not sent.');
     expect(screen.queryByText('Delivery is uncertain')).toBeNull();
     expect(screen.getByText('refuse').closest('[data-send-state]')?.getAttribute('data-send-state')).toBe('refused');
     const uncertain = screen.getByText('uncertain').closest('[data-send-state]');

@@ -1928,7 +1928,7 @@ const Composer = forwardRef<ComposerHandle, {
       {attachmentSendStates.map(send => {
         const attachmentItems = send.attachmentItems ?? [];
         const itemErrors = new Set(attachmentItems.flatMap(item => item.error ? [item.error] : []));
-        const submissionReason = isKnownAttachmentOverLimit(send) ? attachmentLimitRefusalText(send)
+        const submissionReason = isKnownAttachmentOverLimit(send) ? undefined
           : send.reason && !itemErrors.has(send.reason) ? send.reason : undefined;
         const failed = send.status === 'failed' || send.status === 'uncertain';
         const retryUnavailable = send.reason === 'retry-unavailable';
