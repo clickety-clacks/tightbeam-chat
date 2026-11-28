@@ -689,9 +689,9 @@ describe('versioned host composer seam on the real adapter and surface', () => {
     const uncertain = screen.getByText('uncertain').closest('[data-send-state]');
     expect(uncertain?.getAttribute('data-send-state')).toBe('uncertain');
     expect(uncertain?.getAttribute('aria-label'))
-      .toBe("We couldn't confirm whether this message was sent. Check the conversation before trying again.");
+      .toBe("Couldn't confirm this was sent.");
     expect(uncertain?.querySelector('.tb-chat-send-uncertainty')?.textContent)
-      .toBe("We couldn't confirm whether this message was sent. Check the conversation before trying again.");
+      .toBe("Couldn't confirm this was sent.");
     expect(screen.queryByText(/Message could not be sent|Delivery could not be confirmed|This message was refused/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry message' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Restore text to the composer' })).toBeNull();
