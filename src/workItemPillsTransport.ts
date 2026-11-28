@@ -52,7 +52,7 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
   };
 
   return {
-    async readItem(id, signal, includeActivity) {
+    async readItem(id, signal, includeActivity = false) {
       const path = one('work-item', id) + (includeActivity ? '?activeTurnSeqs=true' : '');
       const body = await read(path, signal, includeActivity);
       return body && decodeWorkItemSummary(body.item);
