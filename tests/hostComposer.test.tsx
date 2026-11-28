@@ -1365,7 +1365,7 @@ describe('host restore-requested for failed turns', () => {
     expect(transport.submissions).toEqual([]);
     expect(document.querySelector('textarea')).toBeNull();
     expect(events.some(event => ['accepted', 'delivered', 'failed', 'uncertain', 'rejected'].includes(event.event))).toBe(false);
-    expect(failedBubble('Synthetic failed prompt').querySelector('.tb-chat-persisted-failure-reason')?.textContent).toBe(failureReason);
+    expect(failedBubble('Synthetic failed prompt').querySelector('.tb-chat-persisted-failure-reason > span')?.textContent).toBe(failureReason);
   });
 
   it('offers the action only on failed human prompts owned by the viewer', async () => {

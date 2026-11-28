@@ -3473,6 +3473,36 @@ describe('conversation surface', () => {
       .toBe(true);
   });
 
+  it.each(['mouse', 'touch'])('keeps the first attachment activation in place with %s input', pointerType => {
+    const runtime = new FakeRuntime('picker-reconnecting', {
+      liveConnectionState: 'reconnecting',
+      conversationError: 'Tightbeam REST request failed with HTTP 502.',
+      liveError: 'Live updates are unavailable.',
+    });
+    const view = render(<TightbeamChat sessionKey="picker-reconnecting" adapter={adapterFor(runtime)} />);
+    const composer = screen.getByRole('textbox');
+    const picker = view.container.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')!;
+    const openPicker = vi.spyOn(picker, 'click');
+    fireEvent.change(composer, { target: { value: 'Keep this draft' } });
+    composer.focus();
+
+    const activate = (button: HTMLElement) => {
+      const down = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+      Object.defineProperties(down, { pointerType: { value: pointerType }, isPrimary: { value: true } });
+      fireEvent(button, down);
+      // The browser can blur the textarea on pointer activation, letting the
+      // keyboard move the composer before click. Prevent that default.
+      expect(down.defaultPrevented).toBe(true);
+      fireEvent.click(button);
+    };
+
+    activate(screen.getByRole('button', { name: 'Add attachment' }));
+    activate(screen.getByRole('button', { name: 'Photo' }));
+    expect(openPicker).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(composer);
+    expect(composer).toHaveProperty('value', 'Keep this draft');
+  });
+
   it('offers photo and file selection, shows previews and named file tiles, and retains the selected bytes', async () => {
     mockObjectUrls(() => 'blob:photo-preview');
     const runtime = new FakeRuntime('composer-attachments');
@@ -3971,7 +4001,7 @@ describe('conversation surface', () => {
       target: { files: [source] },
     });
 
-    expect(await screen.findByText(/Preview unavailable: Preview blocked by browser\. The converted image remains attached\./)).toBeTruthy();
+    expect(await screen.findByText(/Preview unavailable\. The converted image remains attached\./)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     expect(runtime.attachmentSubmissions[0].inputs[0].bytes).toBe(source);
   });
@@ -5480,7 +5510,8 @@ describe('composer submit failures and insecure contexts', () => {
     const box = screen.getByRole('textbox', { name: 'Message to Research assistant' }) as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: 'keep this draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    expect(screen.getByRole('alert').textContent).toContain('crypto.randomUUID is not a function');
+    expect(screen.getByRole('alert').textContent).toBe('Could not submit the message. Your draft is still here.');
+    expect(screen.getByText('crypto.randomUUID is not a function').closest('details')?.open).toBe(false);
     expect(screen.getByRole('alert').textContent).toContain('Your draft is still here.');
     expect(box.value).toBe('keep this draft');
   });
