@@ -217,7 +217,7 @@ describe('the strip', () => {
     expect(pill.querySelector('.tb-chat-work-ring')).toBeNull();
     expect(pill.getAttribute('aria-label')).toBe('Product: Renamed. Assigned');
     expect(screen.getByRole('button', { name: 'Product: Item 2. No direct assignment' })).toBeTruthy();
-    expect(run.counts).toEqual({ ...counts, item: 1, ...(visible ? { turn: 2 } : {}) });
+    await waitFor(() => expect(run.counts).toEqual({ ...counts, item: 1, ...(visible ? { turn: 2 } : {}) }));
     expect(run.send).not.toHaveBeenCalled();
   }, 12_000);
 

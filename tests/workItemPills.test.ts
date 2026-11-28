@@ -125,11 +125,13 @@ describe('reads per loaded screen', () => {
     gateway.notice('turn.started', { workItemId: 'wi_1', turnSeq: 22 });
     gateway.items.set('wi_1', summary(1, { activeTurnSeqs: [11] }));
     await pass(249);
-    expect(gateway.liveReads).toBe(1);
+    expect(gateway.liveReads).toBe(0);
     await pass(1);
-    expect(gateway.itemReads).toEqual([]);
-    await pass(249);
     expect(gateway.itemReads).toEqual(['wi_1']);
+    expect(gateway.turnReads).toEqual([]);
+    await pass(249);
+    expect(gateway.turnReads).toEqual([]);
+    await pass(1);
     expect(gateway.turnReads).toEqual([22]);
   });
 
@@ -317,6 +319,8 @@ describe('states from the one read', () => {
     expect(gateway.pill(1).state).toBe('working');
     gateway.turn(22, 1, 'delivered');
     await pass(250);
+    expect(gateway.pill(1).state).toBe('working');
+    await pass(250);
     expect(gateway.pill(1).state).toBe('held');
     expect(gateway.pageReads).toBe(2);
     expect(gateway.itemReads).toEqual(['wi_1']);
@@ -459,12 +463,12 @@ describe('the ring', () => {
     await settle();
     expect(gateway.pill(1).state).toBe('working');
     gateway.turn(8, 1, 'running');
-    await settle();
+    await pass(250);
     gateway.turn(7, 1, 'delivered');
-    await settle();
+    await pass(250);
     expect(gateway.pill(1).state).toBe('working');
     gateway.turn(8, 1, 'delivered');
-    await settle();
+    await pass(250);
     expect(gateway.pill(1).state).toBe('held');
     expect(gateway.turnReads).toEqual([7, 8, 7, 8]);
   });
@@ -539,6 +543,8 @@ describe('a turn read that fails', () => {
     gateway.failReads = false;
     expect(gateway.pill(1).state).toBe('working');
     await pass(60_000);
+    expect(gateway.pill(1).state).toBe('working');
+    await pass(250);
     expect(gateway.pill(1).state).toBe('held');
   });
 
@@ -618,7 +624,7 @@ describe('the loaded items', () => {
     expect(gateway.turnReads).toEqual([7]);
     expect(gateway.pill(9).state).toBe('working');
     gateway.turn(7, 9, 'delivered');
-    await settle();
+    await pass(250);
     expect(gateway.pill(9).state).toBe('held');
   });
 
