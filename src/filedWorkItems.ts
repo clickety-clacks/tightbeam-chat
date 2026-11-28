@@ -49,6 +49,10 @@ export class FiledWorkItems {
   private retryTimer?: ReturnType<typeof setTimeout>;
   /** A failed newest list read is owed (#367). */
   private owedNewest = false;
+  /** When the last list retry was sent; retries stay 30 s apart. */
+  private lastRetryAt = -Infinity;
+  /** When a list read last failed. */
+  private lastFailureAt = -Infinity;
   /** Visible rows a resync or refresh could not read; settled only by a response that answers for them. */
   private readonly owedRows = new Set<string>();
   private queue: Promise<void> = Promise.resolve();
@@ -87,20 +91,21 @@ export class FiledWorkItems {
 
   private failed(retry: boolean): void {
     this.failedAt = Date.now();
+    this.lastFailureAt = this.failedAt;
     if (retry) { this.owedNewest = true; this.scheduleRetry(); }
   }
 
   /** One timer for every owed list read: the newest list, and visible rows a resync could not read. */
   private scheduleRetry(): void {
     if (this.controller.signal.aborted || this.retryTimer || (!this.owedNewest && !this.owedRows.size)) return;
+    // Thirty seconds after the last failure or retry; at once for rows shown again after longer.
+    const delay = Math.max(0, Math.max(this.lastFailureAt, this.lastRetryAt) + RETRY_AFTER_MS - Date.now());
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
       if (this.controller.signal.aborted) return;
-      // Rows are fetched only if still in view on a visible page; others wait until shown again.
-      const rows = this.visibleOwed();
-      if (!this.owedNewest && !rows.length) return;
-      this.runOwed(rows);
-    }, RETRY_AFTER_MS);
+      if (!this.owedNewest && !this.visibleOwed().length) return;
+      this.runOwed();
+    }, delay);
   }
 
   private cancelRetry(): void {
@@ -118,15 +123,25 @@ export class FiledWorkItems {
     if (this.visibleOwed().length) this.scheduleRetry();
   }
 
+  /** The pills store asks: a pending list retry will read this row, so it should not read it alone. */
+  covers(id: string): boolean {
+    return this.owedRows.has(id);
+  }
+
   /**
    * Read what is owed in one pass: newest rows down to the deepest owed row (and the newest
    * filings if that read is owed), then any owed row beyond the newest page as a subset. A
    * failure keeps the same scope owed for the next retry.
    */
-  private runOwed(rows: readonly string[]): void {
+  private runOwed(): void {
     this.failedAt = -Infinity;
-    const owedNewest = this.owedNewest;
     this.enqueue(async () => {
+      // Decide the scope when the request is about to start: a read queued ahead may have
+      // answered rows, and rows may have left view meanwhile.
+      const owedNewest = this.owedNewest;
+      const rows = this.visibleOwed();
+      if (!owedNewest && !rows.length) return;
+      this.lastRetryAt = Date.now();
       // Only visible rows are owed: a capable Gateway reads exactly those again.
       if (!owedNewest && this.subsetSupported) { await this.readSubset(new Set(rows)); return; }
       // Only the newest read is owed: #367's newest load, unchanged.
@@ -148,10 +163,10 @@ export class FiledWorkItems {
   }
 
   /** A successful read settles exactly the rows it answered for: returned, or absent from a complete scan. */
-  private settle(requested: Iterable<string>, returned: ReadonlySet<string>, complete: boolean): void {
+  private settle(requested: Iterable<string>, returned: ReadonlySet<string>, covered: (id: string) => boolean): void {
     const before = this.hasFailedCoverage || this.failedSubset.size > 0;
     for (const id of requested) {
-      if (!returned.has(id) && !complete) continue;
+      if (!returned.has(id) && !covered(id)) continue;
       this.owedRows.delete(id);
       this.failedSubset.delete(id);
     }
@@ -165,6 +180,7 @@ export class FiledWorkItems {
     const before = this.hasFailedCoverage || this.failedSubset.size > 0;
     for (const id of ids) { this.owedRows.add(id); this.failedSubset.add(id); }
     if (!before) this.onFailureChange?.(true);
+    this.lastFailureAt = Math.max(this.lastFailureAt, Date.now());
     this.scheduleRetry();
   }
 
@@ -186,7 +202,7 @@ export class FiledWorkItems {
     if (this.owedNewest) {
       this.cancelRetry();
       for (const id of selected) this.owedRows.add(id);
-      this.runOwed(this.visibleOwed());
+      this.runOwed();
       return;
     }
     // This read stands in for a pending retry; anything still owed afterwards waits for a new one.
@@ -218,13 +234,10 @@ export class FiledWorkItems {
       if (!page.partial) for (const id of selected) if (!returned.has(id)) items.delete(id);
       this.items = items;
       this.publish(items, generation);
+      // A complete answer names every requested row; a partial one owes the rest again.
       const missing = page.partial ? [...selected].filter(id => !returned.has(id)) : [];
-      this.settle(selected, returned, !page.partial);
-      if (missing.length) {
-        const before = this.hasFailedCoverage || this.failedSubset.size > 0;
-        for (const id of missing) this.failedSubset.add(id);
-        if (!before) this.onFailureChange?.(true);
-      }
+      this.settle(selected, returned, () => !page.partial);
+      if (missing.length) this.owe(missing);
     } catch {
       if (!signal.aborted) this.owe(selected);
     }
@@ -370,7 +383,12 @@ export class FiledWorkItems {
       this.items = items;
       this.publish(items, generation);
     }
-    this.settle(rows.map(row => row.id), new Set(page.items.map(item => item.id)), !page.partial);
+    // A limited page proves absence only above its oldest returned row, or everywhere when
+    // nothing older exists; a new filing can push an expected row below its boundary.
+    const scanned = (row: Position) => !page.partial && (!page.hasOlder || (oldest !== undefined && (newer(row, oldest) ||
+      (row.at === oldest.at && row.id === oldest.id))));
+    const positions = new Map(rows.map(row => [row.id, row]));
+    this.settle(positions.keys(), new Set(page.items.map(item => item.id)), id => scanned(positions.get(id)!));
     return page;
   }
 
