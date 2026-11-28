@@ -29,12 +29,15 @@ class Visible {
 
 function chat(items: readonly WorkItemSummary[], options: {
   pills?: boolean; failList?: boolean | 'network'; partialList?: number; message?: string;
-  emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean;
+  emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean; idleOnTap?: boolean; questionOnTap?: boolean;
+  waitOnNotice?: boolean; turnJobRef?: null; waitMissing?: boolean; assignmentMissing?: boolean; agentQuestion?: boolean;
+  turnAnswer?: 'no status' | 'no row' | 'other item';
 } = {}) {
   const counts: Record<string, number> = {};
   const endedTurns = new Set<number>();
   const count = (name: string) => { counts[name] = (counts[name] ?? 0) + 1; };
   let emit: (change: WorkItemChange) => void = () => {};
+  let lose: () => void = () => {};
   const order: string[] = [];
   let notices: ChangeCallbacks | undefined;
   const fixture = new LocalFixtureTransport();
@@ -44,11 +47,14 @@ function chat(items: readonly WorkItemSummary[], options: {
     kind: 'work_item.filed', at: item.createdAt, record: { type: 'work-item', id: item.id, workItemId: item.id, detail: '' },
     actorSessionKey: sessionKey, tiedAs: ['creator'], cause: null, noticeMessageIds: [] });
   const pills: WorkItemPillsTransport = {
-    openChanges: async (onChange) => { emit = onChange; return { watch: async () => { order.push('watch'); }, unwatch() {}, close() {} }; },
+    openChanges: async (onChange, onLost) => { emit = onChange; lose = onLost; return { watch: async () => { order.push('watch'); }, unwatch() {}, close() {} }; },
     readItem: async (id) => { count('item'); return items.find((item) => item.id === id); },
     readTurn: async (seq) => {
       count('turn');
-      return { seq, workItemId: uuid(1), status: endedTurns.has(seq) ? 'delivered' : 'running' };
+      if (options.turnAnswer === 'no row') return undefined;
+      if (options.turnAnswer === 'no status') return { seq, workItemId: null, status: null };
+      if (options.turnAnswer === 'other item') return { seq, workItemId: uuid(7), status: 'running' };
+      return { seq, workItemId: options.turnJobRef === null ? null : uuid(1), status: endedTurns.has(seq) ? 'delivered' : 'running' };
     },
     readCards: async (id) => {
       count('cards');
@@ -59,6 +65,8 @@ function chat(items: readonly WorkItemSummary[], options: {
       return { item, cards }; },
     readBreathing: async (kind, target) => {
       count('breathing');
+      if (options.assignmentMissing && kind === 'assignment') return undefined;
+      if (options.idleOnTap) return { reason: 'no_current_path', holders: [] };
       if (options.runningOnTap) return { reason: 'running_turn', holders: [],
         turn: { seq: target === 'asg_1' ? 11 : 22, sessionKey: null, workItemId: null, startedAt: null, endedAt: null } };
       if (options.waitOnItem && kind === 'work-item') return { reason: 'idle', holders: ['agent:b'] };
@@ -69,16 +77,19 @@ function chat(items: readonly WorkItemSummary[], options: {
     },
     readWait: async (id) => {
       count('wait');
+      if (options.waitMissing) return undefined;
       const agent = id === 'packaging' ? 'agent:b' : 'agent:a';
       const target = id === 'w1' ? options.waitOnItem : undefined;
       return { id, sessionKey: agent, creatorSessionKey: agent, state: 'pending', recurring: false,
-        conditionKind: target ? 'work_item.closed' : null, conditionScope: target ?? null,
+        conditionKind: target ? 'work_item.closed' : options.waitOnNotice && id === 'w1' ? 'review.done' : null,
+        conditionScope: target ?? (options.waitOnNotice && id === 'w1' ? 'release-7' : null),
         dueAt: wakeDueAt, createdAt: Date.now() - 60_000,
         reason: id === 'packaging' ? 'Packaging reminder for other work.' : options.waitReason ?? null };
     },
-    readMyQuestions: async () => { count('questions'); return items.some((row) => row.started && !row.holders.length) ? [{ id: 'dr_1', question: 'Go ahead?', options: ['Yes'],
+    readMyQuestions: async () => { count('questions'); return (options.questionOnTap || items.some((row) => row.started && !row.holders.length)) ? [{ id: 'dr_1', question: 'Go ahead?', options: ['Yes'],
       assignmentId: 'asg_1', raiserId: null, raisedAt: 1, deadlineAt: null }] : []; },
-    readAgentQuestions: async () => { count('agent questions'); return []; },
+    readAgentQuestions: async () => { count('agent questions'); return options.agentQuestion ? [{ question: 'Ready?', assignmentId: 'asg_1',
+      raiserSessionKey: 'agent:a', expecterSessionKey: 'agent:z', raisedAt: 1 }] : []; },
     readAgentName: async () => { count('name'); return 'Coder'; },
   };
   const { openChanges, readTail, readOlder } = fixture;
@@ -117,7 +128,10 @@ function chat(items: readonly WorkItemSummary[], options: {
     (items as WorkItemSummary[]).push(item);
     notices!.onNotice({ operation: 'record-event', event: filed(item, 'fixture-session') });
   });
-  return { view, counts, order, file, send, switchSession, wakeDueAt, emit: (change: WorkItemChange) => act(async () => {
+  return { view, counts, order, file, send, switchSession, wakeDueAt,
+    finish: (seq: number) => { endedTurns.add(seq); },
+    lose: () => act(async () => { lose(); }),
+    emit: (change: WorkItemChange) => act(async () => {
     if (change.kind === 'turn' && change.ended) endedTurns.add(change.turnSeq);
     emit(change);
   }) };
@@ -216,7 +230,7 @@ describe('the strip', () => {
     expect(pill.querySelector('.tb-chat-work-ring')).toBeNull();
     expect(pill.getAttribute('aria-label')).toBe('Product: Renamed. Assigned');
     expect(screen.getByRole('button', { name: 'Product: Item 2. No direct assignment' })).toBeTruthy();
-    expect(run.counts).toEqual({ ...counts, item: 1, ...(visible ? { turn: 2 } : {}) });
+    await waitFor(() => expect(run.counts).toEqual({ ...counts, item: 1, ...(visible ? { turn: 2 } : {}) }));
     expect(run.send).not.toHaveBeenCalled();
   }, 12_000);
 
@@ -465,11 +479,131 @@ describe('the sheet', () => {
   });
 
   it.each([0, 1])('shows incomplete coverage with %i good rows and no detail reads', async good => {
-    const run = chat([summary(1), summary(2)], { partialList: good });
+    const run = chat([summary(1, { activeTurnSeqs: [11, 22] }), summary(2)], { partialList: good });
     expect((await screen.findByText('Couldn’t load work items')).getAttribute('role')).toBe('status');
     const group = screen.queryByRole('group', { name: 'Work items, newest first' });
     expect(group?.querySelectorAll('.tb-chat-work-pill').length ?? 0).toBe(good);
+    if (good) expect(screen.getByRole('button', { name: 'Product: Item 1. Working now' })).toBeTruthy();
     expect(run.counts).toEqual({ page: 1 });
+  });
+
+  it.each([
+    ['a timer', {}, {}],
+    ['a named notice', { waitOnNotice: true }, {}],
+    ['an unreadable linked item', { waitOnItem: uuid(9) }, { item: 1 }],
+  ])('shows batch activity before opening and clears it on a direct wait on %s', async (_, options, extra) => {
+    const run = chat([summary(1, { activeTurnSeqs: [11, 22] })], options);
+    const [pill] = await pills();
+    expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now');
+    expect(run.counts).toEqual({ page: 1 });
+    fireEvent.click(pill);
+    const dialog = screen.getByRole('dialog');
+    await within(dialog).findByText('Waiting', { exact: true });
+    await waitFor(() => expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Assigned'));
+    expect(pill.querySelector('.tb-chat-work-ring')).toBeNull();
+    expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 1, wait: 1, name: 1, ...extra });
+  });
+
+  it.each(['no status', 'no row'] as const)('keeps a known running turn on the pill and sheet through a lookup with %s', async answer => {
+    const options: Parameters<typeof chat>[1] = { runningOnTap: true, turnJobRef: null };
+    const items = [summary(1)];
+    const run = chat(items, options);
+    const [pill] = await pills();
+    await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
+    fireEvent.click(pill);
+    const dialog = screen.getByRole('dialog');
+    await within(dialog).findByText('Working now', { exact: true });
+    options.turnAnswer = answer;
+    items[0] = { ...items[0] };
+    await run.lose();
+    const tapped = { cards: 1, questions: 1, 'agent questions': 1, breathing: 1, name: 1 };
+    await waitFor(() => expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 }), { timeout: 5_000 });
+    await waitFor(() => expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now'));
+    expect(within(dialog).getByText('Working now', { exact: true })).toBeTruthy();
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(1);
+    expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 });
+  }, 12_000);
+
+  it('withdraws the open sheet’s running claim when the tap’s evidence lapses without an end', async () => {
+    const options: Parameters<typeof chat>[1] = { runningOnTap: true, turnJobRef: null };
+    const items = [summary(1)];
+    const run = chat(items, options);
+    const [pill] = await pills();
+    await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
+    fireEvent.click(pill);
+    const dialog = screen.getByRole('dialog');
+    await within(dialog).findByText('Working now', { exact: true });
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(1);
+    options.turnAnswer = 'other item';
+    items[0] = { ...items[0] };
+    await run.lose();
+    const tapped = { cards: 1, questions: 1, 'agent questions': 1, breathing: 1, name: 1 };
+    await waitFor(() => expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 }), { timeout: 5_000 });
+    await waitFor(() => expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Assigned'));
+    expect(within(dialog).getByText('Assigned', { exact: true })).toBeTruthy();
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(0);
+    expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 });
+  }, 12_000);
+
+  it.each([
+    ['a direct wait whose record cannot be read', { waitMissing: true }, 'Assigned', { breathing: 2, wait: 1 }],
+    ['a readable question while the card state cannot be read', { assignmentMissing: true, agentQuestion: true }, 'Working now',
+      { breathing: 3, wait: 1, name: 2 }],
+  ] as const)('reads holder coverage from the card, not the shown step, on a retap with %s', async (_, retap, label, extra) => {
+    const options: Parameters<typeof chat>[1] = { runningOnTap: true };
+    const run = chat([summary(1)], options);
+    const [pill] = await pills();
+    fireEvent.click(pill);
+    let dialog = screen.getByRole('dialog');
+    await within(dialog).findByText('Working now', { exact: true });
+    expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 1, name: 1 });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close work item' }));
+    Object.assign(options, { runningOnTap: false }, retap);
+    fireEvent.click(pill);
+    dialog = screen.getByRole('dialog');
+    await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 2, questions: 2, 'agent questions': 2, name: 1, ...extra }));
+    await waitFor(() => expect(pill.getAttribute('aria-label')).toBe(`Product: Item 1. ${label}`));
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(0);
+    if (label === 'Assigned') expect(within(dialog).getByText('Assigned', { exact: true })).toBeTruthy();
+  }, 12_000);
+
+  it.each([
+    ['ends during a gap', 'wi', true],
+    ['keeps running without a job reference', null, false],
+  ] as const)('keeps the open sheet and pill together when a tap-confirmed turn %s', async (_, jobRef, finished) => {
+    const items = [summary(1)];
+    const run = chat(items, { runningOnTap: true, ...(jobRef === null ? { turnJobRef: null } : {}) });
+    const [pill] = await pills();
+    await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
+    fireEvent.click(pill);
+    const dialog = screen.getByRole('dialog');
+    expect(await within(dialog).findByText('Working now', { exact: true })).toBeTruthy();
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(1);
+    expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now');
+    const tapped = { cards: 1, questions: 1, 'agent questions': 1, breathing: 1, name: 1 };
+    expect(run.counts).toEqual({ page: 1, ...tapped });
+    if (finished) run.finish(11);
+    // The reconnect read decodes a fresh row, as the Gateway's would.
+    items[0] = { ...items[0] };
+    await run.lose();
+    await waitFor(() => expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 }), { timeout: 5_000 });
+    const label = finished ? 'Assigned' : 'Working now';
+    await waitFor(() => expect(pill.getAttribute('aria-label')).toBe(`Product: Item 1. ${label}`));
+    expect(within(dialog).getByText(label, { exact: true })).toBeTruthy();
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(finished ? 0 : 1);
+    expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 });
+  }, 12_000);
+
+  it('keeps the question status when a different assignment is running', async () => {
+    const run = chat([summary(1, { holders: ['agent:a', 'agent:b'], activeTurnSeqs: [11, 22] })],
+      { runningOnTap: true, questionOnTap: true });
+    const [pill] = await pills();
+    fireEvent.click(pill);
+    const dialog = screen.getByRole('dialog');
+    await within(dialog).findByText('Go ahead?');
+    expect(within(dialog).getAllByText('Waiting on you')).toHaveLength(2);
+    expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now');
+    expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 2, name: 2 });
   });
 
   it('tabs from Close to the scroll region around both the title and details', async () => {

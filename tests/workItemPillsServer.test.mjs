@@ -121,13 +121,13 @@ describe('work item pill routes', () => {
   it('passes partial coverage and scanned cursors through the normal scoped list, even when no rows project', async () => {
     const chat = await service((request) => {
       const before = new URL(request.url, gatewayOrigin).searchParams.get('before');
-      if (!before) return { body: { items: [item], page: { oldestCursor: 'scanned-a', hasMoreBefore: true, partial: true } } };
+      if (!before) return { body: { items: [{ ...item, activeTurnSeqs: [11, 22] }], page: { oldestCursor: 'scanned-a', hasMoreBefore: true, partial: true } } };
       if (before === 'scanned-a') return { body: { items: [], page: { oldestCursor: 'scanned-b', hasMoreBefore: true, partial: true } } };
       return { body: { items: [{ ...item, id: 'wi_2' }], page: { hasMoreBefore: false, partial: false } } };
     });
     const route = '/__chat/api/sessions/agent%3Aexample/filed-work-items?limit=2';
     expect(await chat.get(route)).toEqual({ status: 200,
-      body: { items: [projected], oldestCursor: 'scanned-a', hasOlder: true, partial: true } });
+      body: { items: [{ ...projected, activeTurnSeqs: [11, 22] }], oldestCursor: 'scanned-a', hasOlder: true, partial: true } });
     expect(await chat.get(route + '&before=scanned-a')).toEqual({ status: 200,
       body: { items: [], oldestCursor: 'scanned-b', hasOlder: true, partial: true } });
     expect(await chat.get(route + '&before=scanned-b')).toEqual({ status: 200,

@@ -381,6 +381,9 @@ export function decodeWorkItemSummary(value: unknown): WorkItemSummary {
   const closeReason = row.closeReason;
   return Object.freeze({ id: requiredString(row, 'id'), title: requiredString(row, 'title'),
     state, started: row.started === true,
+    ...(Array.isArray(row.activeTurnSeqs) && row.activeTurnSeqs.length <= 32 &&
+      row.activeTurnSeqs.every((seq, index, all) => Number.isSafeInteger(seq) && seq > 0 && (index === 0 || all[index - 1] < seq))
+      ? { activeTurnSeqs: row.activeTurnSeqs } : {}),
     ...(state === 'closed' && (closeReason === 'completed' || closeReason === 'canceled' || closeReason === 'superseded')
       ? { closeReason } : {}),
     holders: stringList(row.holders ?? [], 'work item holders'),
@@ -832,7 +835,7 @@ export function createPublic019Transport(config: Public019Config): { transport: 
     capabilities: gatewayCapabilities,
   });
 
-  async function get(path: string, signal: AbortSignal): Promise<Record<string, unknown>> {
+  async function get(path: string, signal: AbortSignal, allowLegacySubset = false): Promise<Record<string, unknown>> {
     const response = await config.host.fetch(`${baseUrl}${path}`, { method: 'GET', signal, cache: 'no-store' });
     if (response.status === 401 || response.status === 403) throw new AuthorizationError('Human REST principal is not authorized.');
     if (response.status === 404 && isSessionDetailPath(path)) {
@@ -850,6 +853,7 @@ export function createPublic019Transport(config: Public019Config): { transport: 
       } catch {
         // Keep the HTTP status when the service does not return a JSON error.
       }
+      if (allowLegacySubset && response.status === 400 && code === 'invalid_filter') return { subsetUnsupported: true };
       if (code === 'chat_gateway_unavailable') {
         throw new Error('No Gateway access is provisioned for the selected conversation. The selected target was not changed.');
       }
@@ -1373,10 +1377,15 @@ export function createPublic019Transport(config: Public019Config): { transport: 
       }
       return Object.freeze({ items: Object.freeze(items), oldestCursor, hasOlder: page.hasMoreBefore });
     },
-    async readFiledWorkItems(sessionKey, { limit, before }, signal): Promise<FiledWorkItemPage> {
-      const query = new URLSearchParams({ limit: String(limit) });
-      if (before) query.set('before', before);
-      const body = await get('/api/sessions/' + encodeURIComponent(sessionKey) + '/filed-work-items?' + query, signal);
+    async readFiledWorkItems(sessionKey, { limit, before, ids }, signal): Promise<FiledWorkItemPage> {
+      const query = new URLSearchParams();
+      if (ids) for (const id of ids) query.append('ids', id);
+      else {
+        query.set('limit', String(limit));
+        if (before) query.set('before', before);
+      }
+      const body = await get('/api/sessions/' + encodeURIComponent(sessionKey) + '/filed-work-items?' + query, signal, ids !== undefined);
+      if (ids && body.subsetUnsupported === true) return { items: [], oldestCursor: null, hasOlder: false, subsetUnsupported: true };
       if (!Array.isArray(body.items)) throw new Error('Unexpected filed work item envelope.');
       const items: WorkItemSummary[] = [];
       for (const item of body.items) {

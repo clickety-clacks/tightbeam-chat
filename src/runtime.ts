@@ -385,21 +385,25 @@ class SessionRuntime implements ChatRuntime {
         }
       });
     const pills = transport.readFiledWorkItems && transport.workItemPills ? new WorkItemPills({
-      transport: transport.workItemPills, refreshItems: () => { void this.refreshWorkItems(); },
+      transport: transport.workItemPills, refreshItems: ids => {
+        if (ids) void this.filedWorkItems?.refreshVisible(ids);
+        else void this.refreshWorkItems();
+      },
       onFiledRead: item => this.filedWorkItems?.adopt(item),
+      onVisibleChange: () => this.filedWorkItems?.visibleChanged(),
     }) : undefined;
     if (pills) this.workItemPills = { pills, transport: transport.workItemPills! };
     if (transport.readFiledWorkItems) this.filedWorkItems = new FiledWorkItems(sessionKey,
-      transport.readFiledWorkItems.bind(transport), workItems => {
+      transport.readFiledWorkItems.bind(transport), (workItems, generation) => {
         if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') {
-          pills?.setItems(workItems);
+          pills?.setItems(workItems, generation);
           this.publish({ workItems });
         }
       }, pills && (ids => pills.watch(ids)), pills && (workItemPillsFetchFailed => {
         if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') {
           this.publish({ workItemPillsFetchFailed });
         }
-      }));
+      }), pills && (() => pills.visibility()));
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibilityChange);
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', this.onPageHide);

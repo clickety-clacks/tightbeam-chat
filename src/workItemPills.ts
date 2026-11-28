@@ -1,3 +1,5 @@
+import type { HolderActivity } from './workItemChain';
+import { nextWorkItemActivityGeneration } from './workItemActivity';
 import type { WorkItemSummary } from './types';
 
 export type { WorkItemSummary };
@@ -11,7 +13,7 @@ export interface WorkItemTurn {
 /** A change notice. It only says what to read again; it is never current state. */
 export type WorkItemChange =
   | { readonly kind: 'item'; readonly workItemId: string }
-  | { readonly kind: 'turn'; readonly workItemId: string; readonly turnSeq: number; readonly ended: boolean };
+  | { readonly kind: 'turn'; readonly workItemId: string; readonly turnSeq: number; readonly ended: boolean; readonly assignmentId?: string | null };
 
 export interface WorkItemChangeConnection {
   /** Resolves once the Gateway confirms the subscription for this one work item. */
@@ -21,9 +23,11 @@ export interface WorkItemChangeConnection {
 }
 
 /** Live reads. Each call makes exactly one Gateway read, for one item or one turn. */
+export class WorkItemActivityUnsupported extends Error {}
+
 export interface WorkItemLiveTransport {
   /** Undefined when the Gateway has no such item for this reader. */
-  readItem(id: string, signal: AbortSignal): Promise<WorkItemSummary | undefined>;
+  readItem(id: string, signal: AbortSignal, includeActivity?: boolean): Promise<WorkItemSummary | undefined>;
   readTurn(seq: number, signal: AbortSignal): Promise<WorkItemTurn | undefined>;
   openChanges(onChange: (change: WorkItemChange) => void, onLost: () => void,
     signal: AbortSignal): Promise<WorkItemChangeConnection>;
@@ -38,12 +42,16 @@ export interface WorkItemPill {
   /** Something changed and it has not been read again; show the state as past. */
   readonly stale: boolean;
   readonly summary: WorkItemSummary;
+  readonly batchActive: boolean;
   readonly endedTurns?: ReadonlySet<number>;
+  /** Turns a tap saw running whose evidence has lapsed without an end; the sheet stops claiming them. */
+  readonly lapsedTurns?: ReadonlySet<number>;
 }
 
 /** One connection accepts this many subscriptions. */
 export const MAX_WORK_ITEM_PILLS = 100;
 const SETTLE_MS = 5_000;
+const TURN_BURST_MS = 250;
 const REREAD_INTERVAL_MS = 120_000;
 const RING_RECHECK_MS = 600_000;
 /** A turn read that failed is tried again, ever less often, while its pill is in view. */
@@ -54,15 +62,26 @@ const SINGLE_REREAD_LIMIT = 3;
 const TOGETHER_MS = 1_000;
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 60_000;
+/** Turn states that cannot run again. */
+const TERMINAL_TURN = new Set(['delivered', 'canceled', 'failed', 'failed_unknown']);
 
 interface Entry {
   summary: WorkItemSummary;
+  batchTurns: Set<number>;
+  activityGeneration: number;
+  aggregateTurns: boolean;
+  turnConfirmAt?: number;
+  nextConfirmAt?: number;
+  independentTurns: Set<number>;
+  tapGeneration?: number;
+  /** Turns a tap saw running, each with the holder it was read through and when that observation lapses. */
+  tapTurns: Map<number, { readonly holder: string | undefined; readonly until: number; readonly held?: boolean }>;
+  /** Turns a tap read through one of this item's open cards; a turn lookup without a job reference keeps that tie. */
+  assignmentTies: Set<number>;
   stale: boolean;
   /** Advances with every notice, so a read cannot clear a change it did not see. */
   changes: number;
   endedTurns?: ReadonlySet<number>;
-  tapRunning?: Set<number>;
-  tapRunningUntil?: number;
   lastChangeAt: number;
   lastRereadAt: number;
   reading: boolean;
@@ -73,15 +92,29 @@ interface Entry {
   readingTurns: Set<number>;
   /** When a turn whose read failed may be tried again. */
   turnRetries: Map<number, { readonly at: number; readonly delay: number }>;
-  ringReadAt: number;
+  /** When each confirmed turn was last looked up; a periodic recheck is due ten minutes after its own read. */
+  turnReadAt: Map<number, number>;
+  /** Confirmed turns whose lookup carried no job reference, so no item-linked end will announce them. */
+  noJobRef: Set<number>;
+  /** Turns a turn lookup read as running and no lookup has since read otherwise. */
+  readConfirmed: Set<number>;
+  /** Every turn a tap has reported running, until it ends. */
+  tapSeen: Set<number>;
+  /** Pending lookups whose only support is a tap observation; voiding that observation cancels them. */
+  tapRetry: Set<number>;
+  lapsedTurns?: ReadonlySet<number>;
+  /** Turns a notice asked to have looked up; that request stands until a lookup answers. */
+  noticePending: Set<number>;
 }
 
 export interface WorkItemPillsOptions {
   readonly transport: WorkItemLiveTransport;
   /** Repeat the one read of the loaded items; its result comes back through setItems. */
-  readonly refreshItems: () => void;
+  readonly refreshItems: (visibleIds?: readonly string[]) => void;
   /** An item filed while watching was read; the page can use its title too. */
   readonly onFiledRead?: (summary: WorkItemSummary) => void;
+  /** The pills in view changed. */
+  readonly onVisibleChange?: () => void;
   readonly now?: () => number;
 }
 
@@ -124,7 +157,7 @@ export class WorkItemPills {
   /** Every wanted item is watched on this connection. */
   private caughtUp = false;
   /** Turns announced for a watched item before its first read answered; they are read, never shown, from here. */
-  private readonly early = new Map<string, { changes: number; readonly turns: Set<number> }>();
+  private readonly early = new Map<string, { changes: number; readonly turns: Map<number, string | null | undefined>; readonly ended: Set<number> }>();
   /** Items filed while this page watched; the list read has not covered them yet. */
   private readonly filedLive = new Map<string, { readonly from: number; state: 'waiting' | 'reading' | 'read' }>();
 
@@ -160,7 +193,7 @@ export class WorkItemPills {
   }
 
   /** The result of the one read of the loaded items. */
-  setItems(items: ReadonlyMap<string, WorkItemSummary>): void {
+  setItems(items: ReadonlyMap<string, WorkItemSummary>, generation = nextWorkItemActivityGeneration()): void {
     if (this.lifetime.signal.aborted || items === this.lastItems) return;
     const previous = this.lastItems;
     this.lastItems = items;
@@ -169,9 +202,16 @@ export class WorkItemPills {
       this.filedLive.delete(summary.id);
       const entry = this.entries.get(summary.id);
       if (entry) {
-        if (previous?.get(summary.id) !== summary) this.applyRead(entry, summary, this.changesAtRefresh.get(summary.id) ?? 0);
+        if (previous?.get(summary.id) !== summary) {
+          if (generation >= entry.activityGeneration && summary.rowVersion >= entry.summary.rowVersion) {
+            entry.activityGeneration = generation;
+            entry.aggregateTurns = summary.activeTurnSeqs !== undefined;
+            entry.batchTurns = new Set(summary.activeTurnSeqs?.filter(seq => !entry.endedTurns?.has(seq)));
+          }
+          this.applyRead(entry, summary, this.changesAtRefresh.get(summary.id) ?? 0);
+        }
       } else if (this.want(summary.id)) {
-        this.add(summary);
+        this.add(summary, generation);
         if (!this.ready.has(summary.id)) this.gap = true;
       }
     }
@@ -184,19 +224,56 @@ export class WorkItemPills {
     this.visible = ids;
     this.pageVisible = pageVisible;
     this.pump();
+    this.options.onVisibleChange?.();
+  }
+
+  /** What is in view now, for a list retry that must fetch only visible rows. */
+  visibility(): { readonly ids: ReadonlySet<string>; readonly pageVisible: boolean } {
+    return { ids: this.visible, pageVisible: this.pageVisible };
   }
 
   /** A tap read this item; use it rather than reading it again. */
-  acceptRead(summary: WorkItemSummary, seen: number, running: readonly number[]): void {
+  acceptRead(summary: WorkItemSummary, seen: number, running: readonly number[], assignmentRunning?: readonly number[],
+    generation = nextWorkItemActivityGeneration(), holders?: readonly HolderActivity[], assignmentTurns?: readonly number[]): void {
     const entry = this.entries.get(summary.id);
     if (!entry) return;
     const current = entry.changes === seen &&
       summary.rowVersion >= entry.summary.rowVersion;
     this.applyRead(entry, summary, seen);
     if (current) {
-      // Tap evidence can drive the label, but must not seed turn rechecks.
-      entry.tapRunning = new Set(running.filter(seq => !entry.endedTurns?.has(seq)));
-      entry.tapRunningUntil = entry.tapRunning.size ? this.now() + RING_RECHECK_MS : undefined;
+      if (assignmentRunning && generation >= entry.activityGeneration) {
+        entry.activityGeneration = generation;
+        const confirmed = new Set(assignmentRunning);
+        for (const seq of entry.batchTurns) if (!confirmed.has(seq)) entry.batchTurns.delete(seq);
+      }
+      for (const seq of assignmentTurns ?? []) if (!entry.endedTurns?.has(seq)) entry.assignmentTies.add(seq);
+      // Tap evidence can drive the label, but must not seed turn rechecks. Each
+      // turn ages from its own observation, and only a complete observation of a
+      // holder removes that holder's turns.
+      if (generation >= (entry.tapGeneration ?? 0)) {
+        entry.tapGeneration = generation;
+        const at = this.now();
+        const until = at + RING_RECHECK_MS;
+        const turns = entry.tapTurns;
+        for (const [seq, turn] of turns) if (turn.until <= at) turns.delete(seq);
+        if (!holders) for (const seq of [...turns.keys()]) this.voidTap(entry, seq);
+        for (const observation of holders ?? []) {
+          if (!observation.complete) continue;
+          for (const [seq, turn] of turns) if (turn.holder === observation.holder) this.voidTap(entry, seq);
+        }
+        const observed = new Set<number>();
+        for (const observation of holders ?? []) {
+          for (const seq of observation.running) {
+            if (entry.endedTurns?.has(seq)) continue;
+            turns.set(seq, { holder: observation.holder, until });
+            observed.add(seq);
+          }
+        }
+        for (const seq of running) {
+          if (!entry.endedTurns?.has(seq) && !observed.has(seq)) turns.set(seq, { holder: undefined, until });
+        }
+        for (const seq of turns.keys()) entry.tapSeen.add(seq);
+      }
     }
     this.publish();
   }
@@ -217,29 +294,39 @@ export class WorkItemPills {
     return true;
   }
 
-  private add(summary: WorkItemSummary): void {
-    const turns = this.early.get(summary.id)?.turns;
+  private add(summary: WorkItemSummary, generation = 0): void {
+    const early = this.early.get(summary.id);
     this.early.delete(summary.id);
-    this.entries.set(summary.id, { summary, stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
-      unreadTurns: new Set(turns), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(), ringReadAt: 0 });
+    this.entries.set(summary.id, { summary, activityGeneration: generation, aggregateTurns: summary.activeTurnSeqs !== undefined, endedTurns: early?.ended,
+      batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !early?.ended.has(seq))), tapTurns: new Map(), assignmentTies: new Set(), independentTurns: new Set([...(early?.turns ?? [])].filter(([, assignment]) => assignment === null).map(([seq]) => seq)),
+      stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
+      unreadTurns: new Set(early?.turns.keys()), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(),
+      turnReadAt: new Map(), noJobRef: new Set(), readConfirmed: new Set(), tapSeen: new Set(), tapRetry: new Set(),
+      noticePending: new Set(early?.turns.keys()) });
   }
 
   private applyRead(entry: Entry, summary: WorkItemSummary, seen: number): void {
-    // A slower answer can be older than one already shown.
-    if (summary.rowVersion > entry.summary.rowVersion &&
-        (summary.state !== entry.summary.state || summary.holders.length !== entry.summary.holders.length ||
-          !summary.holders.every(holder => entry.summary.holders.includes(holder)))) {
-      entry.tapRunningUntil = undefined;
+    // A slower answer can be older than one already shown. A newer one that
+    // changes the state voids every tap observation; one that changes holders
+    // voids only what was read through a holder who left.
+    if (summary.rowVersion > entry.summary.rowVersion) {
+      if (summary.state !== entry.summary.state) for (const seq of [...entry.tapTurns.keys()]) this.voidTap(entry, seq);
+      else if (summary.holders.length !== entry.summary.holders.length ||
+          !summary.holders.every(holder => entry.summary.holders.includes(holder))) {
+        for (const [seq, turn] of entry.tapTurns) {
+          if (turn.holder === undefined || !summary.holders.includes(turn.holder)) this.voidTap(entry, seq);
+        }
+      }
     }
     if (summary.rowVersion >= entry.summary.rowVersion) entry.summary = summary;
     if (entry.changes === seen) entry.stale = false;
   }
 
-  private refresh(): void {
+  private refresh(visibleIds?: readonly string[]): void {
     this.gap = false;
     this.lastRefreshAt = this.now();
     this.changesAtRefresh = new Map([...this.entries].map(([id, entry]) => [id, entry.changes]));
-    this.options.refreshItems();
+    this.options.refreshItems(visibleIds);
   }
 
   /** What changed while not listening is unknown, for items and for running turns. */
@@ -248,8 +335,18 @@ export class WorkItemPills {
     for (const entry of this.entries.values()) {
       entry.stale = true;
       entry.changes += 1;
-      entry.tapRunningUntil = undefined;
-      for (const seq of entry.runningTurns) entry.unreadTurns.add(seq);
+      const at = this.now();
+      // Tap observations stop showing across the gap but keep their holder and
+      // deadline, so a later complete observation or holder change still voids them.
+      for (const [seq, turn] of entry.tapTurns) {
+        if (turn.until <= at) { entry.tapTurns.delete(seq); continue; }
+        entry.tapTurns.set(seq, { ...turn, held: true });
+      }
+      for (const seq of [...entry.runningTurns, ...entry.tapTurns.keys()]) {
+        if (!entry.runningTurns.has(seq) && !entry.readConfirmed.has(seq) && !entry.unreadTurns.has(seq)) entry.tapRetry.add(seq);
+        entry.independentTurns.add(seq);
+        entry.unreadTurns.add(seq);
+      }
       entry.runningTurns.clear();
       entry.turnRetries.clear();
     }
@@ -323,31 +420,39 @@ export class WorkItemPills {
     const entry = this.entries.get(change.workItemId);
     if (!entry) {
       if (!this.wanted.has(change.workItemId)) return;
-      const early = this.early.get(change.workItemId) ?? { changes: 0, turns: new Set<number>() };
+      const early = this.early.get(change.workItemId) ?? { changes: 0, turns: new Map<number, string | null | undefined>(), ended: new Set<number>() };
       this.early.set(change.workItemId, early);
       if (change.kind === 'item') early.changes += 1;
       // Never shown as running, so there is nothing to correct.
-      else if (change.ended) early.turns.delete(change.turnSeq);
-      else early.turns.add(change.turnSeq);
+      else if (change.ended) {
+        early.turns.delete(change.turnSeq);
+        early.ended.add(change.turnSeq);
+      }
+      else early.turns.set(change.turnSeq, change.assignmentId);
       return;
     }
     const at = this.now();
     if (change.kind === 'turn' && change.ended) {
-      entry.endedTurns = new Set([...(entry.endedTurns ?? []), change.turnSeq]);
-      entry.tapRunning?.delete(change.turnSeq);
+      this.endTurn(entry, change.turnSeq);
     }
     if (change.kind === 'item') {
       entry.stale = true;
       entry.changes += 1;
       entry.lastChangeAt = at;
-    } else if (change.ended && !entry.runningTurns.has(change.turnSeq) && !this.inView(change.workItemId) &&
-        !entry.readingTurns.has(change.turnSeq)) {
-      // Never shown as running, so there is nothing to correct when it is seen.
+    } else if (change.ended && !entry.runningTurns.has(change.turnSeq) &&
+        !this.inView(change.workItemId) && !entry.readingTurns.has(change.turnSeq)) {
       entry.unreadTurns.delete(change.turnSeq);
+      entry.independentTurns.delete(change.turnSeq);
       entry.turnRetries.delete(change.turnSeq);
     } else {
+      entry.tapRetry.delete(change.turnSeq);
+      entry.noticePending.add(change.turnSeq);
+      if (change.assignmentId === null || entry.runningTurns.has(change.turnSeq)) {
+        entry.independentTurns.add(change.turnSeq);
+      }
       entry.unreadTurns.add(change.turnSeq);
       entry.turnRetries.delete(change.turnSeq);
+      if (entry.aggregateTurns) entry.turnConfirmAt ??= at + TURN_BURST_MS;
     }
     this.publish();
   }
@@ -361,7 +466,7 @@ export class WorkItemPills {
   /** When this marked pill may be read again; Infinity while it may not. */
   private rereadAt(id: string, entry: Entry): number {
     // A missed stretch is settled by the one list read, not item by item.
-    if (!entry.stale || entry.reading || this.gap || !this.connection || !this.inView(id) || this.ringing(entry)) return Infinity;
+    if (!entry.stale || entry.reading || entry.readingTurns.size > 0 || entry.unreadTurns.size > 0 || this.gap || !this.connection || !this.inView(id) || this.ringing(entry)) return Infinity;
     return Math.max(entry.lastChangeAt + SETTLE_MS, entry.lastRereadAt + REREAD_INTERVAL_MS);
   }
 
@@ -371,31 +476,50 @@ export class WorkItemPills {
     const at = this.now();
     let next = Infinity;
     // Anything may have changed while not listening, so the one list read after a
-    // reconnect covers every item, even one read on its own within two minutes.
+    // reconnect covers the visible strip, even rows read within two minutes.
     // List reads themselves stay two minutes apart.
     if (this.gap && this.caughtUp && this.pageVisible && this.visible.size) {
       const refreshAt = this.lastRefreshAt + REREAD_INTERVAL_MS;
       if (refreshAt <= at) {
         for (const entry of this.entries.values()) if (entry.stale) entry.lastRereadAt = at;
-        this.refresh();
+        this.refresh([...this.visible].slice(0, 50));
       } else next = refreshAt;
     }
     next = Math.min(next, this.readFiled(at));
     const due: string[] = [];
     const together: string[] = [];
     for (const [id, entry] of this.entries) {
-      if (entry.tapRunningUntil !== undefined && entry.tapRunningUntil > at) {
-        next = Math.min(next, entry.tapRunningUntil);
-      }
+      for (const turn of entry.tapTurns.values()) if (turn.until > at) next = Math.min(next, turn.until);
       if (this.connection && this.inView(id)) {
-        if (this.ringing(entry)) {
-          if (entry.ringReadAt + RING_RECHECK_MS <= at) for (const seq of entry.runningTurns) entry.unreadTurns.add(seq);
-          else next = Math.min(next, entry.ringReadAt + RING_RECHECK_MS);
+        // A confirmed turn whose end no notice will announce is looked up again ten
+        // minutes after its own last lookup: every ring on an older Gateway, and
+        // turns without a job reference on a capable one.
+        if (entry.summary.state === 'open') {
+          for (const seq of entry.runningTurns) {
+            if (entry.aggregateTurns && !entry.noJobRef.has(seq)) continue;
+            const dueAt = (entry.turnReadAt.get(seq) ?? 0) + RING_RECHECK_MS;
+            if (dueAt <= at) entry.unreadTurns.add(seq);
+            else next = Math.min(next, dueAt);
+          }
         }
-        for (const seq of entry.unreadTurns) {
-          const retry = entry.turnRetries.get(seq);
-          if (!retry || retry.at <= at) this.readTurn(id, entry, seq);
-          else next = Math.min(next, retry.at);
+        if (entry.unreadTurns.size && !entry.reading && !entry.readingTurns.size && !this.gap) {
+          const aggregate = entry.aggregateTurns && [...entry.unreadTurns].some(seq => !entry.independentTurns.has(seq));
+          if (aggregate) {
+            entry.turnConfirmAt ??= at + TURN_BURST_MS;
+            const readyAt = Math.max(entry.turnConfirmAt, entry.nextConfirmAt ?? 0);
+            if (readyAt <= at) {
+              entry.nextConfirmAt = at + TURN_BURST_MS;
+              this.confirmTurnBurst(id, entry);
+            } else next = Math.min(next, readyAt);
+          } else {
+            for (const seq of entry.unreadTurns) {
+              const readyAt = Math.max(entry.turnRetries.get(seq)?.at ?? 0, entry.nextConfirmAt ?? 0);
+              if (readyAt > at) { next = Math.min(next, readyAt); continue; }
+              entry.nextConfirmAt = at + TURN_BURST_MS;
+              this.readTurn(id, entry, seq);
+              break;
+            }
+          }
         }
       }
       const reread = this.rereadAt(id, entry);
@@ -461,36 +585,186 @@ export class WorkItemPills {
     });
   }
 
+  private confirmTurnBurst(id: string, entry: Entry): void {
+    const pending = [...entry.unreadTurns].filter(seq => !entry.independentTurns.has(seq));
+    for (const seq of pending) entry.unreadTurns.delete(seq);
+    entry.turnConfirmAt = undefined;
+    entry.reading = true;
+    entry.lastRereadAt = this.now();
+    const seen = entry.changes;
+    const generation = nextWorkItemActivityGeneration();
+    const connection = this.connection;
+    const restorePending = () => { for (const seq of pending) entry.unreadTurns.add(seq); };
+    this.options.transport.readItem(id, this.lifetime.signal, true).then(summary => {
+      entry.reading = false;
+      if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
+      if (connection !== this.connection) {
+        restorePending();
+      } else if (!summary) {
+        this.forget(id);
+      } else {
+        if (generation >= entry.activityGeneration && summary.rowVersion >= entry.summary.rowVersion) {
+          if (summary.activeTurnSeqs === undefined) {
+            // Older servers and omitted aggregates keep the existing turn path.
+            entry.aggregateTurns = false;
+            entry.nextConfirmAt = this.now() + TURN_BURST_MS;
+            restorePending();
+          } else {
+            entry.activityGeneration = generation;
+            entry.batchTurns = new Set(summary.activeTurnSeqs.filter(seq => !entry.endedTurns?.has(seq)));
+            for (const seq of pending) {
+              // The aggregate answered the notice for every start it establishes.
+              if (entry.batchTurns.has(seq) || entry.endedTurns?.has(seq)) entry.noticePending.delete(seq);
+              if (!entry.endedTurns?.has(seq) && !entry.batchTurns.has(seq)) {
+                // The aggregate only covers open assignments. Confirm any other
+                // item-linked start against the turn itself under the same budget.
+                entry.independentTurns.add(seq);
+                entry.unreadTurns.add(seq);
+              }
+            }
+          }
+        } else {
+          for (const seq of pending) {
+            if (entry.batchTurns.has(seq) || entry.endedTurns?.has(seq)) entry.noticePending.delete(seq);
+            if (!entry.endedTurns?.has(seq) && !entry.batchTurns.has(seq)) {
+              entry.independentTurns.add(seq);
+              entry.unreadTurns.add(seq);
+            }
+          }
+        }
+        this.applyRead(entry, summary, seen);
+      }
+      this.publish();
+    }, error => {
+      entry.reading = false;
+      if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
+      restorePending();
+      if (error instanceof WorkItemActivityUnsupported) {
+        entry.aggregateTurns = false;
+        entry.nextConfirmAt = this.now() + TURN_BURST_MS;
+        this.publish();
+        return;
+      }
+      entry.turnConfirmAt = this.now() + TURN_RETRY_MS;
+      this.pump();
+    });
+  }
+
   private readTurn(id: string, entry: Entry, seq: number): void {
     if (entry.readingTurns.has(seq)) return;
     const tried = entry.turnRetries.get(seq);
     entry.unreadTurns.delete(seq);
     entry.readingTurns.add(seq);
-    entry.ringReadAt = this.now();
+    entry.turnReadAt.set(seq, this.now());
     const connection = this.connection;
-    this.options.transport.readTurn(seq, this.lifetime.signal).then((turn) => {
-      entry.readingTurns.delete(seq);
-      entry.turnRetries.delete(seq);
-      if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
-      if (connection !== this.connection) { entry.unreadTurns.add(seq); this.publish(); return; }
-      const running = turn?.status === 'running' && turn.workItemId === id;
-      const before = this.ringing(entry);
-      if (running) entry.runningTurns.add(seq);
-      else entry.runningTurns.delete(seq);
-      // A change held back by the ring settles from when the ring ends.
-      if (before && !this.ringing(entry) && entry.stale) entry.lastChangeAt = this.now();
-      this.publish();
-    }, () => {
-      // The ring keeps its last read answer. A notice that came meanwhile is tried at once.
-      entry.readingTurns.delete(seq);
-      if (this.lifetime.signal.aborted) return;
+    const retry = () => {
       if (!entry.unreadTurns.has(seq)) {
         const delay = Math.min(tried ? tried.delay * 2 : TURN_RETRY_MS, RING_RECHECK_MS);
         entry.unreadTurns.add(seq);
         entry.turnRetries.set(seq, { at: this.now() + delay, delay });
       }
-      this.pump();
+      // Publish, so evidence that lapsed meanwhile reaches the pill and the open sheet.
+      this.publish();
+    };
+    this.options.transport.readTurn(seq, this.lifetime.signal).then((turn) => {
+      entry.readingTurns.delete(seq);
+      if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
+      if (connection !== this.connection) { entry.turnRetries.delete(seq); entry.unreadTurns.add(seq); this.publish(); return; }
+      // No row, or a row without a status, answers nothing. A turn with still
+      // valid running evidence keeps it and is looked up again on the failure
+      // backoff while in view: a turn lookup's running answer, or a tap
+      // observation not yet expired, superseded or left by its holder. Anything
+      // else gains nothing and is not retried.
+      const tapOnly = entry.tapRetry.delete(seq);
+      entry.noticePending.delete(seq);
+      if ((!turn || turn.status === null) && !entry.endedTurns?.has(seq)) {
+        const tap = entry.tapTurns.get(seq);
+        const tapValid = tap !== undefined && tap.until > this.now();
+        if (entry.readConfirmed.has(seq) || tapValid) {
+          if (entry.readConfirmed.has(seq)) entry.runningTurns.add(seq);
+          else {
+            if (tap?.held) entry.tapTurns.set(seq, { holder: tap.holder, until: tap.until });
+            if (tapOnly || !entry.runningTurns.has(seq)) entry.tapRetry.add(seq);
+          }
+          this.publish();
+          retry();
+          return;
+        }
+      }
+      entry.turnRetries.delete(seq);
+      // A turn this item's open card was read running keeps that tie when the
+      // turn itself carries no job reference. Another item's reference, or no
+      // answer, never makes a turn this item's.
+      const ours = turn !== undefined && (turn.workItemId === id || (turn.workItemId === null && entry.assignmentTies.has(seq)));
+      const running = ours && turn?.status === 'running';
+      const before = this.ringing(entry);
+      if (running && !entry.endedTurns?.has(seq)) {
+        entry.runningTurns.add(seq);
+        entry.readConfirmed.add(seq);
+        if (turn?.workItemId === null) entry.noJobRef.add(seq);
+        else entry.noJobRef.delete(seq);
+      } else if (!running) {
+        entry.independentTurns.delete(seq);
+        entry.runningTurns.delete(seq);
+        entry.batchTurns.delete(seq);
+        // A lookup that answers, and not running here, outranks the tap that saw it.
+        entry.tapTurns.delete(seq);
+        this.forgetTurn(entry, seq);
+      }
+      // A turn read as finished has ended wherever it is shown, the open sheet included.
+      if (turn?.status && TERMINAL_TURN.has(turn.status)) this.endTurn(entry, seq);
+      // A change held back by the ring settles from when the ring ends.
+      if (before && !this.ringing(entry) && entry.stale) entry.lastChangeAt = this.now();
+      this.publish();
+    }, () => {
+      // The ring keeps its last read answer. A notice that came meanwhile is tried at once.
+      // A failed lookup is retried only for a reason that still stands, as for an
+      // inconclusive answer: a notice still unanswered, a running answer from an
+      // earlier lookup or batch, or a tap observation still valid.
+      entry.readingTurns.delete(seq);
+      if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
+      if (!this.lookupReason(entry, seq)) {
+        entry.unreadTurns.delete(seq);
+        entry.turnRetries.delete(seq);
+        entry.independentTurns.delete(seq);
+        entry.tapRetry.delete(seq);
+        this.publish();
+        return;
+      }
+      retry();
     });
+  }
+
+  private endTurn(entry: Entry, seq: number): void {
+    if (!entry.endedTurns?.has(seq)) entry.endedTurns = new Set([...(entry.endedTurns ?? []), seq]);
+    entry.tapTurns.delete(seq);
+    entry.batchTurns.delete(seq);
+    entry.assignmentTies.delete(seq);
+    entry.tapSeen.delete(seq);
+    entry.tapRetry.delete(seq);
+    entry.noticePending.delete(seq);
+    this.forgetTurn(entry, seq);
+  }
+
+  private lookupReason(entry: Entry, seq: number): boolean {
+    if (entry.endedTurns?.has(seq) && !entry.runningTurns.has(seq)) return false;
+    return entry.noticePending.has(seq) || entry.readConfirmed.has(seq) || entry.runningTurns.has(seq) ||
+      entry.batchTurns.has(seq) || (entry.tapTurns.get(seq)?.until ?? 0) > this.now();
+  }
+
+  /** A tap observation is superseded or its holder left; a lookup resting only on it is cancelled. */
+  private voidTap(entry: Entry, seq: number): void {
+    entry.tapTurns.delete(seq);
+    if (!entry.tapRetry.delete(seq)) return;
+    entry.unreadTurns.delete(seq);
+    entry.turnRetries.delete(seq);
+    entry.independentTurns.delete(seq);
+  }
+
+  private forgetTurn(entry: Entry, seq: number): void {
+    entry.readConfirmed.delete(seq);
+    entry.noJobRef.delete(seq);
+    entry.turnReadAt.delete(seq);
   }
 
   private forget(id: string): void {
@@ -508,16 +782,23 @@ export class WorkItemPills {
     const next = [...this.entries.values()]
       .sort((a, b) => b.summary.createdAt - a.summary.createdAt || b.summary.id.localeCompare(a.summary.id))
       .map((entry): WorkItemPill => {
-        const ringing = this.ringing(entry) ||
-          (entry.summary.state === 'open' && !!entry.tapRunning?.size && (entry.tapRunningUntil ?? 0) > at);
+        const batchActive = entry.summary.state === 'open' && entry.batchTurns.size > 0;
+        const ringing = batchActive || this.ringing(entry) ||
+          (entry.summary.state === 'open' && [...entry.tapTurns.values()].some(turn => !turn.held && turn.until > at));
+        const lapsed = [...entry.tapSeen].filter(seq => !entry.runningTurns.has(seq) && !entry.batchTurns.has(seq) &&
+          !((entry.tapTurns.get(seq)?.until ?? 0) > at));
+        if (lapsed.length !== (entry.lapsedTurns?.size ?? 0) || lapsed.some(seq => !entry.lapsedTurns?.has(seq))) {
+          entry.lapsedTurns = lapsed.length ? Object.freeze(new Set(lapsed)) : undefined;
+        }
         return Object.freeze({ id: entry.summary.id, title: entry.summary.title, summary: entry.summary,
-          endedTurns: entry.endedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary),
+          batchActive, endedTurns: entry.endedTurns, lapsedTurns: entry.lapsedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary),
           // A confirmed running turn is the newest thing known, so the ring stands.
           stale: entry.stale && !ringing });
       });
     const same = next.length === this.pills.length && next.every((pill, index) => {
       const old = this.pills[index];
-      return old.id === pill.id && old.state === pill.state && old.stale === pill.stale && old.summary === pill.summary && old.endedTurns === pill.endedTurns;
+      return old.id === pill.id && old.state === pill.state && old.stale === pill.stale && old.summary === pill.summary &&
+        old.batchActive === pill.batchActive && old.endedTurns === pill.endedTurns && old.lapsedTurns === pill.lapsedTurns;
     });
     if (!same) {
       this.pills = Object.freeze(next);

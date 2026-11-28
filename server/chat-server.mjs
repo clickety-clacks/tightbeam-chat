@@ -268,6 +268,9 @@ function pillWorkItem(value) {
   return {
     id: value.id, title: value.title, state: textOrNull(value.state), started: value.started === true,
     holders: textList(value.holders), failReason: textOrNull(value.failReason),
+    ...(Array.isArray(value.activeTurnSeqs) && value.activeTurnSeqs.length <= 32 &&
+      value.activeTurnSeqs.every((seq, index, all) => Number.isSafeInteger(seq) && seq > 0 && (index === 0 || all[index - 1] < seq))
+      ? { activeTurnSeqs: value.activeTurnSeqs } : {}),
     ...('closeReason' in value ? { closeReason: textOrNull(value.closeReason) } : {}),
     createdAt: numberOrNull(value.createdAt), rowVersion: numberOrNull(value.rowVersion),
   };
@@ -353,7 +356,9 @@ function parseWorkItemPillsTarget(pathname, routeParams, principalKey) {
       ...raisers.map((raiser) => ['raiserSessionKey', raiser])]);
     return { projection, path: `/api/decision-requests?${query}` };
   }
-  if (routeParams.length) return undefined;
+  const includeActivity = projection === 'work-item' && routeParams.length === 1 &&
+    routeParams[0][0] === 'activeTurnSeqs' && routeParams[0][1] === 'true';
+  if (routeParams.length && !includeActivity) return undefined;
   if (projection === 'open-questions' && rest === undefined) return { projection, ...dispatch('decision-requests', { status: 'open' }) };
   if (rest === undefined) return undefined;
   if (projection === 'breathing') {
@@ -364,7 +369,7 @@ function parseWorkItemPillsTarget(pathname, routeParams, principalKey) {
   if (rest.includes('/')) return undefined;
   const id = decodeSessionPath(rest);
   if (!id) return undefined;
-  if (projection === 'work-item') return { projection, path: `/api/work-items/${encodeURIComponent(id)}?${asUser}` };
+  if (projection === 'work-item') return { projection, includeActivity, path: `/api/work-items/${encodeURIComponent(id)}?${asUser}${includeActivity ? '&activeTurnSeqs=true' : ''}` };
   if (projection === 'wake') return { projection, path: `/api/wakes/${encodeURIComponent(id)}?${asUser}` };
   if (projection === 'cards') return { projection, ...dispatch('work-item-get', { workItemId: id }) };
   if (projection === 'turn' && /^[1-9][0-9]*$/.test(id) && Number.isSafeInteger(Number(id))) {
@@ -378,6 +383,14 @@ async function serveWorkItemPills(response, gateway, target, principalKey) {
     ? await gatewayRequest(gateway, '/agent/dispatch', { method: 'POST',
       headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(target.dispatch)) })
     : await gatewayRequest(gateway, target.path);
+  if (target.includeActivity && reply.status === 400) {
+    try {
+      if (JSON.parse(reply.body.toString('utf8'))?.error?.code === 'invalid_filter') {
+        jsonResponse(response, 400, { error: { code: 'invalid_filter' } });
+        return;
+      }
+    } catch { /* Use the normal refusal projection for an unusable body. */ }
+  }
   if (reply.status !== 200) {
     jsonResponse(response, reply.status === 404 ? 404 : 502, { error: { code: reply.status === 404 ? 'not_found' : 'gateway_refused' } });
     return;
@@ -536,6 +549,14 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
     const filedWorkItems = /^\/__chat\/api\/sessions\/([^/]+)\/filed-work-items$/.exec(request.pathname);
     if (filedWorkItems) {
       const selected = decodeSessionPath(filedWorkItems[1]);
+      const ids = request.searchParams.getAll('ids');
+      if (ids.length) {
+        if (!selected || ids.length > 50 || routeParams.some(([name]) => name !== 'ids') ||
+            ids.some(id => !/^wi_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))) return undefined;
+        const query = new URLSearchParams({ asUser: runtime.principalKey, createdBySession: selected });
+        for (const id of new Set(ids)) query.append('ids', id);
+        return { kind: 'filed-work-items', gatewayOrigin, path: `/api/work-items?${query}` };
+      }
       const limit = request.searchParams.get('limit') ?? '';
       const before = request.searchParams.get('before');
       if (!selected || !/^[1-9][0-9]?$/.test(limit) || Number(limit) > 50 || before === '' ||

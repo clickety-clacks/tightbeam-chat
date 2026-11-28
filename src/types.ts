@@ -149,6 +149,7 @@ export interface WorkItemSummary {
   readonly title: string;
   readonly state: string;
   readonly started: boolean;
+  readonly activeTurnSeqs?: readonly number[];
   readonly holders: readonly string[];
   readonly failReason: string | null;
   readonly closeReason?: WorkItemCloseReason;
@@ -156,6 +157,7 @@ export interface WorkItemSummary {
   readonly rowVersion: number;
 }
 export interface FiledWorkItemPage {
+  readonly subsetUnsupported?: true;
   readonly items: readonly WorkItemSummary[];
   readonly oldestCursor: string | null;
   readonly hasOlder: boolean;
@@ -421,7 +423,7 @@ export interface ChatTransport {
   /** Newest page by default; older pages use the opaque R1 cursor. */
   readRecordEvents?(sessionKey: string, before: string | undefined, signal: AbortSignal): Promise<RecordEventPage>;
   /** Newest items this session filed, in one bounded list read; older pages use the opaque cursor. */
-  readFiledWorkItems?(sessionKey: string, page: { readonly limit: number; readonly before?: string },
+  readFiledWorkItems?(sessionKey: string, page: { readonly limit: number; readonly before?: string; readonly ids?: readonly string[] },
     signal: AbortSignal): Promise<FiledWorkItemPage>;
   /** Live and tapped reads for work item pills; absent unless the host turns pills on. */
   readonly workItemPills?: WorkItemPillsTransport;

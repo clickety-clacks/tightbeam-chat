@@ -1,3 +1,4 @@
+import { nextWorkItemActivityGeneration } from './workItemActivity';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { formatVisibleIds } from './activityPresentation';
 import { stripProvenanceMarkup } from './displayText';
@@ -260,6 +261,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     const controller = new AbortController();
     setState({ status: 'looking' });
     const seen = pills.changesSeen(id);
+    const generation = nextWorkItemActivityGeneration();
     readWorkItemSheet(id, transport, names, controller.signal).then((data) => {
       if (controller.signal.aborted) return;
       setNow(Date.now());
@@ -267,7 +269,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       if (data) {
         const running = data.groups.flatMap(({ steps: [step] }) =>
           step?.kind === 'running' && step.tied && step.turnSeq !== undefined ? [step.turnSeq] : []);
-        pills.acceptRead(data.item, seen, running);
+        pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation, data.holderActivity, data.assignmentTurns);
       }
     }, () => { if (!controller.signal.aborted) setState({ status: 'failed' }); });
     return () => controller.abort();
@@ -314,7 +316,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     && tap.item.holders.every(holder => item.holders.includes(holder)) ? tap : undefined;
   const currentGroups = data?.groups.flatMap(group => {
     const steps = group.steps.filter(step =>
-      step.kind !== 'running' || step.turnSeq === undefined || !pill?.endedTurns?.has(step.turnSeq));
+      step.kind !== 'running' || step.turnSeq === undefined ||
+        (!pill?.endedTurns?.has(step.turnSeq) && !pill?.lapsedTurns?.has(step.turnSeq)));
     return steps.length ? [{ ...group, steps }] : [];
   }) ?? [];
   const groups = currentGroups.flatMap(group => {
@@ -327,7 +330,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     if (tap && !data) setState({ status: 'updated' });
   }, [tap, data]);
   const base = item && item !== summary ? workItemBaseState(item) : pill?.state ?? 'held';
-  const shown: ShownState = (data && foundState({ ...data, groups: currentGroups })) ?? base;
+  const shown: ShownState = (data && foundState({ ...data, groups: currentGroups })) ??
+    (item?.state === 'open' && pill?.batchActive ? 'working' : base);
   const ended = base === 'done' ? `${stateText(base, false, item)}.` : item && endings[base];
   const canUseId = state.status !== 'gone' && item && isWorkItemId(id);
   const shortId = formatVisibleIds(id);

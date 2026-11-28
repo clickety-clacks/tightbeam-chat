@@ -83,12 +83,22 @@ export type ChainStep =
 
 export interface ChainGroup { readonly agent: string; readonly steps: readonly ChainStep[] }
 
+export interface HolderActivity {
+  readonly holder: string;
+  readonly running: readonly number[];
+  readonly complete: boolean;
+}
+
 export interface WorkItemSheetData {
   readonly item: WorkItemSummary;
   /** Undefined when the list could not be read, so its absence is never shown as none. */
   readonly questions: readonly (WorkItemQuestion & { readonly asker: string })[] | undefined;
   readonly groups: readonly ChainGroup[];
   readonly moreHolders: number;
+  readonly assignmentRunning?: readonly number[];
+  readonly holderActivity?: readonly HolderActivity[];
+  /** Running turns read through an open card of this item, so tied to it even without a job reference. */
+  readonly assignmentTurns?: readonly number[];
   readonly reads: number;
 }
 
@@ -226,11 +236,30 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
     return { kind: 'idle', agent: await name(holder), title, endedAt: state.turn?.endedAt ?? null };
   }
 
+  const assignmentActivity = new Map<string, number | null>();
+  /**
+   * What each open card's own reads said about a turn running for this item,
+   * kept apart from the wait or question the sheet shows for it. Complete only
+   * when every read that could name such a turn answered.
+   */
+  const cardActivity = new Map<string, { readonly running: readonly number[]; readonly complete: boolean }>();
   async function followCard(card: { readonly id: string; readonly holderKey: string | null }): Promise<ChainGroup> {
     const holder = card.holderKey;
+    const observe = (running: readonly number[], complete: boolean) => cardActivity.set(card.id, { running, complete });
+    observe([], false);
     const steps = await (async (): Promise<readonly ChainStep[]> => {
       const visited = new Set([item.id]);
       const state = await readBreathing('assignment', card.id);
+      // An idle card leaves the holder's own session to say whether it runs a turn for this item.
+      const idleCard = state !== undefined && IDLE_REASONS.has(state.reason);
+      if (state?.reason === 'running_turn' && state.turn?.seq != null) {
+        assignmentActivity.set(card.id, state.turn.seq);
+        observe([state.turn.seq], true);
+      } else if (state && (idleCard || state.reason === 'pending_wake' ||
+          state.reason === 'queued_turn' || state.reason === 'holder_retired')) {
+        assignmentActivity.set(card.id, null);
+        if (!idleCard) observe([], true);
+      }
       const question = asked.find((row) => row.assignmentId === card.id);
       if (state?.reason !== 'running_turn' && state?.reason !== 'queued_turn' && question) {
         const agent = await name(holder);
@@ -247,6 +276,12 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
       if (own) return own;
       if (!holder) return [{ kind: 'unreadable', what: 'item' }];
       const agent = await readBreathing('session', holder);
+      if (agent?.reason === 'running_turn' && agent.turn?.workItemId === item.id) {
+        observe(agent.turn.seq != null ? [agent.turn.seq] : [], idleCard && agent.turn.seq != null);
+      } else if (agent && (agent.reason === 'running_turn' || IDLE_REASONS.has(agent.reason) || agent.reason === 'pending_wake' ||
+          agent.reason === 'queued_turn' || agent.reason === 'holder_retired' || agent.reason === 'session_retired')) {
+        observe([], idleCard);
+      }
       return (agent && await followState(agent, holder, null, false, visited, item.id)) ??
         [await idle(state && agent, holder, null)];
     })().catch(stopped);
@@ -260,7 +295,23 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
   const groups = onePerChain(followed);
   const seen = new Set(shown.map((card) => card.holderKey ?? card.id));
   const moreHolders = new Set(open.map((card) => card.holderKey ?? card.id).filter((key) => !seen.has(key))).size;
-  return { item, questions, groups, moreHolders, reads };
+  // A holder's activity comes from its cards' own reads, never from the step the
+  // sheet shows first: a downstream wait or a question says nothing about a turn.
+  const holderActivity = [...new Set(open.flatMap(card => card.holderKey ?? []))].map(holder => {
+    const cards = open.filter(card => card.holderKey === holder).map(card => cardActivity.get(card.id));
+    return {
+      holder,
+      complete: cards.every(row => row?.complete === true),
+      running: [...new Set(cards.flatMap(row => row?.running ?? []))],
+    };
+  });
+  // Every open card's own state was read, so the open-card population is covered
+  // however far its waits could be followed.
+  const assignmentRunning = assignmentActivity.size === open.length
+    ? [...assignmentActivity.values()].filter((seq): seq is number => seq !== null) : undefined;
+  const assignmentTurns = [...new Set([...assignmentActivity.values()].filter((seq): seq is number => seq !== null))];
+  return { item, questions, groups, moreHolders, reads, holderActivity, assignmentTurns,
+    ...(assignmentRunning && { assignmentRunning }) };
 }
 
 /** An agent's several cards repeat what it is doing. Show each chain once, and what it did not tie to this item only if nothing is tied. */
