@@ -40,6 +40,26 @@ describe('filed work item reads', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
+  it.each([false, true])('refreshes only visible IDs or falls back once on legacy (legacy: %s)', async legacy => {
+    const calls: Array<{ limit: number; ids?: readonly string[] }> = [];
+    const reader = new FiledWorkItems('selected', async (_key, options) => {
+      calls.push(options);
+      if (options.ids && legacy) return { items: [], oldestCursor: null, hasOlder: false, subsetUnsupported: true };
+      return { items: options.ids ? [item(2, 2)] : [item(1), item(2), item(3)], oldestCursor: null, hasOlder: false };
+    }, () => {});
+    reader.sync(range(1, 3), 'newest');
+    await flush();
+    await reader.refreshVisible(['wi_2']);
+    await reader.refreshVisible(['wi_2']);
+    expect(calls).toEqual(legacy ? [
+      { limit: 3, before: undefined }, { limit: 1, ids: ['wi_2'] },
+      { limit: 3, before: undefined }, { limit: 3, before: undefined },
+    ] : [
+      { limit: 3, before: undefined }, { limit: 1, ids: ['wi_2'] }, { limit: 1, ids: ['wi_2'] },
+    ]);
+    reader.stop();
+  });
+
   it('reads one loaded page once, not once per event, and an older page only for its own rows', async () => {
     const { gateway, reader, items } = setup(200);
     reader.sync(range(161, 200), 'newest');

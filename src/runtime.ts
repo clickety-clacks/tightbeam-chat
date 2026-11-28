@@ -385,7 +385,10 @@ class SessionRuntime implements ChatRuntime {
         }
       });
     const pills = transport.readFiledWorkItems && transport.workItemPills ? new WorkItemPills({
-      transport: transport.workItemPills, refreshItems: () => { void this.refreshWorkItems(); },
+      transport: transport.workItemPills, refreshItems: ids => {
+        if (ids) void this.filedWorkItems?.refreshVisible(ids);
+        else void this.refreshWorkItems();
+      },
       onFiledRead: item => this.filedWorkItems?.adopt(item),
     }) : undefined;
     if (pills) this.workItemPills = { pills, transport: transport.workItemPills! };

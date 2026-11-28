@@ -539,6 +539,14 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
     const filedWorkItems = /^\/__chat\/api\/sessions\/([^/]+)\/filed-work-items$/.exec(request.pathname);
     if (filedWorkItems) {
       const selected = decodeSessionPath(filedWorkItems[1]);
+      const ids = request.searchParams.getAll('ids');
+      if (ids.length) {
+        if (!selected || ids.length > 50 || routeParams.some(([name]) => name !== 'ids') ||
+            ids.some(id => !/^wi_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))) return undefined;
+        const query = new URLSearchParams({ asUser: runtime.principalKey, createdBySession: selected });
+        for (const id of new Set(ids)) query.append('ids', id);
+        return { kind: 'filed-work-items', gatewayOrigin, path: `/api/work-items?${query}` };
+      }
       const limit = request.searchParams.get('limit') ?? '';
       const before = request.searchParams.get('before');
       if (!selected || !/^[1-9][0-9]?$/.test(limit) || Number(limit) > 50 || before === '' ||

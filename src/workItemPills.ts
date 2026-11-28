@@ -86,7 +86,7 @@ interface Entry {
 export interface WorkItemPillsOptions {
   readonly transport: WorkItemLiveTransport;
   /** Repeat the one read of the loaded items; its result comes back through setItems. */
-  readonly refreshItems: () => void;
+  readonly refreshItems: (visibleIds?: readonly string[]) => void;
   /** An item filed while watching was read; the page can use its title too. */
   readonly onFiledRead?: (summary: WorkItemSummary) => void;
   readonly now?: () => number;
@@ -257,11 +257,11 @@ export class WorkItemPills {
     if (entry.changes === seen) entry.stale = false;
   }
 
-  private refresh(): void {
+  private refresh(visibleIds?: readonly string[]): void {
     this.gap = false;
     this.lastRefreshAt = this.now();
     this.changesAtRefresh = new Map([...this.entries].map(([id, entry]) => [id, entry.changes]));
-    this.options.refreshItems();
+    this.options.refreshItems(visibleIds);
   }
 
   /** What changed while not listening is unknown, for items and for running turns. */
@@ -271,7 +271,8 @@ export class WorkItemPills {
       entry.stale = true;
       entry.changes += 1;
       entry.tapRunningUntil = undefined;
-      for (const seq of entry.runningTurns) entry.unreadTurns.add(seq);
+      if (entry.aggregateTurns) entry.unreadTurns.clear();
+      else for (const seq of entry.runningTurns) entry.unreadTurns.add(seq);
       entry.runningTurns.clear();
       entry.turnRetries.clear();
     }
@@ -402,13 +403,13 @@ export class WorkItemPills {
     const at = this.now();
     let next = Infinity;
     // Anything may have changed while not listening, so the one list read after a
-    // reconnect covers every item, even one read on its own within two minutes.
+    // reconnect covers the visible strip, even rows read within two minutes.
     // List reads themselves stay two minutes apart.
     if (this.gap && this.caughtUp && this.pageVisible && this.visible.size) {
       const refreshAt = this.lastRefreshAt + REREAD_INTERVAL_MS;
       if (refreshAt <= at) {
         for (const entry of this.entries.values()) if (entry.stale) entry.lastRereadAt = at;
-        this.refresh();
+        this.refresh([...this.visible].slice(0, 50));
       } else next = refreshAt;
     }
     next = Math.min(next, this.readFiled(at));

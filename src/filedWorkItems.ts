@@ -33,6 +33,8 @@ export class FiledWorkItems {
   private cursorAnchor?: Position; // The position confirmed for this exact cursor.
   private repairableGap = false;
   private tailRequested = false;
+  private subsetSupported = true;
+  private readonly failedSubset = new Set<string>();
   private olderFailed = false;
   private readonly failedPages = new Map<string | undefined, Set<string>>();
   // An incomplete scan's start and end are opaque. A row returned by a
@@ -88,6 +90,46 @@ export class FiledWorkItems {
     const limit = Math.min(PAGE_LIMIT, this.filed.length);
     if (!limit || this.controller.signal.aborted) return;
     try { await this.page(limit, this.filed.slice(0, limit)); } catch { /* Keep the last known rows. */ }
+  }
+
+  /** Refresh just the visible creator-scoped rows without moving history cursors. */
+  async refreshVisible(ids: readonly string[]): Promise<void> {
+    if (this.controller.signal.aborted || !ids.length) return;
+    if (!this.subsetSupported) return this.refresh();
+    const selected = new Set(ids.slice(0, PAGE_LIMIT));
+    const signal = this.controller.signal;
+    const generation = nextWorkItemActivityGeneration();
+    try {
+      const page = await this.read(this.sessionKey, { limit: selected.size, ids: [...selected] }, signal);
+      if (signal.aborted) return;
+      if (page.subsetUnsupported) {
+        this.subsetSupported = false;
+        return this.refresh();
+      }
+      const items = new Map(this.items);
+      const returned = new Set<string>();
+      for (const item of page.items) {
+        if (!selected.has(item.id)) continue;
+        returned.add(item.id);
+        const known = items.get(item.id);
+        if (!known || known.rowVersion <= item.rowVersion) items.set(item.id, item);
+      }
+      if (!page.partial) for (const id of selected) if (!returned.has(id)) items.delete(id);
+      this.items = items;
+      this.publish(items, generation);
+      const wasFailed = this.hasFailedCoverage || this.failedSubset.size > 0;
+      for (const id of selected) {
+        if (page.partial && !returned.has(id)) this.failedSubset.add(id);
+        else this.failedSubset.delete(id);
+      }
+      const failed = this.hasFailedCoverage || this.failedSubset.size > 0;
+      if (wasFailed !== failed) this.onFailureChange?.(failed);
+    } catch {
+      if (!signal.aborted) {
+        for (const id of selected) this.failedSubset.add(id);
+        this.onFailureChange?.(true);
+      }
+    }
   }
 
   /** A row another read already brought, so its title shows without a read here. */
@@ -283,7 +325,7 @@ export class FiledWorkItems {
       this.repairableGap = false;
     }
     if (!this.hasFailedCoverage) this.completeCoverage = [];
-    if (wasFailed !== this.hasFailedCoverage) this.onFailureChange?.(this.hasFailedCoverage);
+    if (wasFailed !== this.hasFailedCoverage) this.onFailureChange?.(this.hasFailedCoverage || this.failedSubset.size > 0);
   }
 
   private addCompleteRange(page: FiledWorkItemPage, before: string | undefined,

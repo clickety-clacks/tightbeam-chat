@@ -12,6 +12,7 @@ class FakeGateway {
   items = new Map<string, WorkItemSummary>();
   turns = new Map<number, { workItemId: string; status: string }>();
   pageReads = 0;
+  readonly refreshScopes: Array<readonly string[] | undefined> = [];
   itemReads: string[] = [];
   turnReads: number[] = [];
   subscriptions: string[] = [];
@@ -58,7 +59,7 @@ class FakeGateway {
           close: () => { clearInterval(beat); this.emit = undefined; },
         };
       } });
-    this.pills = new WorkItemPills({ transport, refreshItems: () => this.readPage() });
+    this.pills = new WorkItemPills({ transport, refreshItems: ids => { this.refreshScopes.push(ids); this.readPage(); } });
   }
   readPage() { this.pageReads += 1; this.pills.setItems(mapOf([...this.items.values()].map((item) => ({ ...item })))); }
   async load() { await this.pills.watch(this.items.keys()); this.readPage(); await settle(); }
@@ -600,6 +601,7 @@ describe('the connection', () => {
     expect(gateway.pills.getSnapshot().every((pill) => pill.stale && pill.state === 'held')).toBe(true);
     await pass(1_000);
     expect(gateway.connections).toBe(2);
+    expect(gateway.refreshScopes).toEqual([['wi_1', 'wi_2', 'wi_3']]);
     expect(gateway.pills.getSnapshot().every((pill) => !pill.stale)).toBe(true);
     expect({ pages: gateway.pageReads, items: gateway.itemReads.length, turns: gateway.turnReads }).toEqual({ pages: 2, items: 0, turns: [7, 7] });
     expect(gateway.pill(1).state).toBe('held');
