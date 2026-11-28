@@ -32,6 +32,7 @@ function chat(items: readonly WorkItemSummary[], options: {
   emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean;
 } = {}) {
   const counts: Record<string, number> = {};
+  const endedTurns = new Set<number>();
   const count = (name: string) => { counts[name] = (counts[name] ?? 0) + 1; };
   let emit: (change: WorkItemChange) => void = () => {};
   const order: string[] = [];
@@ -45,7 +46,10 @@ function chat(items: readonly WorkItemSummary[], options: {
   const pills: WorkItemPillsTransport = {
     openChanges: async (onChange) => { emit = onChange; return { watch: async () => { order.push('watch'); }, unwatch() {}, close() {} }; },
     readItem: async (id) => { count('item'); return items.find((item) => item.id === id); },
-    readTurn: async (seq) => { count('turn'); return { seq, workItemId: uuid(1), status: 'running' }; },
+    readTurn: async (seq) => {
+      count('turn');
+      return { seq, workItemId: uuid(1), status: endedTurns.has(seq) ? 'delivered' : 'running' };
+    },
     readCards: async (id) => {
       count('cards');
       const item = items.find((row) => row.id === id);
@@ -113,7 +117,10 @@ function chat(items: readonly WorkItemSummary[], options: {
     (items as WorkItemSummary[]).push(item);
     notices!.onNotice({ operation: 'record-event', event: filed(item, 'fixture-session') });
   });
-  return { view, counts, order, file, send, switchSession, wakeDueAt, emit: (change: WorkItemChange) => act(async () => { emit(change); }) };
+  return { view, counts, order, file, send, switchSession, wakeDueAt, emit: (change: WorkItemChange) => act(async () => {
+    if (change.kind === 'turn' && change.ended) endedTurns.add(change.turnSeq);
+    emit(change);
+  }) };
 }
 const strip = () => screen.findByRole('group', { name: 'Work items, newest first' });
 const pills = async () => within(await strip()).getAllByRole('button');
