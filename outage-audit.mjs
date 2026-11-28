@@ -2,15 +2,15 @@ import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 import { chromium, webkit, devices } from 'playwright';
 
-const server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
+const server = await createServer({ define: { __CHAT_RELEASE_VERSION__: 'null' }, server: { host: '127.0.0.1', port: 0, hmr: false } });
 await server.listen();
-const url = `http://127.0.0.1:${server.httpServer.address().port}/examples/index.html`;
+const url = `http://127.0.0.1:${server.httpServer.address().port}/outage-audit.html`;
 let failed = false;
 try {
   for (const [label, engine, profile] of [
     ['desktop Chromium', chromium, {}],
     ['desktop WebKit', webkit, {}],
-    ['iPhone emulated WebKit', webkit, { ...devices['iPhone 15'], isMobile: false }],
+    ['iPhone emulated WebKit', webkit, devices['iPhone 15']],
   ]) {
     const browser = await engine.launch();
     try {
@@ -31,9 +31,23 @@ try {
         await route.fulfill({ status: 502, json: {} }).catch(() => {});
       });
       await page.goto(url);
+      await page.addStyleTag({ content: '.tb-chat { --tb-chat-safe-area-top: 44px }' });
       const composer = page.getByRole('textbox', { name: /message to/i });
       await page.getByText('Reconnecting…', { exact: true }).waitFor();
       assert(outstandingMessages > 0);
+      const layout = await page.locator('.tb-chat').evaluate(chat => {
+        const notice = chat.querySelector('.tb-chat-runtime-notice');
+        const label = notice.querySelector('[role=status]');
+        const transcript = chat.querySelector('.tb-chat-viewport');
+        return {
+          top: label.getBoundingClientRect().top - chat.getBoundingClientRect().top,
+          bottom: notice.getBoundingClientRect().bottom,
+          transcriptTop: transcript.getBoundingClientRect().top,
+        };
+      });
+      assert(layout.top >= 44, 'status clears the safe area');
+      assert(layout.bottom <= layout.transcriptTop + 0.5, 'status does not cover the transcript');
+      console.log(`${label}: compact status clears the simulated safe area and transcript`);
       await composer.fill('draft during recovery');
 
       // The desktop runner cannot show the mobile OS keyboard. Model its effect
