@@ -3482,7 +3482,7 @@ describe('conversation surface', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Add attachment' }));
     expect(screen.getByRole('group', { name: 'Add to message' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Photo' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Photos' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'File' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Camera' })).toBeTruthy();
 
@@ -3823,6 +3823,29 @@ describe('conversation surface', () => {
     expect(runtime.attachmentSubmissions[0].inputs).toHaveLength(1);
     expect(runtime.attachmentSubmissions[0].inputs[0].filename).toBe('current-draft.pdf');
     expect(runtime.attachmentSubmissions[0].inputs[0].bytes).toBe(currentSource);
+  });
+
+  it('offers separate Photos and Files pickers alongside Camera', () => {
+    const runtime = new FakeRuntime('attachment-pickers');
+    const view = render(<TightbeamChat sessionKey="attachment-pickers" adapter={adapterFor(runtime)} />);
+    const photos = view.container.querySelector<HTMLInputElement>('input[aria-label="Choose photos"]')!;
+    const files = view.container.querySelector<HTMLInputElement>('input[aria-label="Choose files"]')!;
+    expect(photos.accept).toBe('image/*');
+    expect(photos.hasAttribute('capture')).toBe(false);
+    expect(files.accept).toBe('');
+    const photoClick = vi.spyOn(photos, 'click');
+    const fileClick = vi.spyOn(files, 'click');
+    const attach = screen.getByRole('button', { name: 'Add attachment' });
+    fireEvent.click(attach);
+    const menu = screen.getByRole('group', { name: 'Add to message' });
+    expect(within(menu).getByRole('button', { name: 'Camera' })).toBeTruthy();
+    fireEvent.click(within(menu).getByRole('button', { name: 'Photos' }));
+    expect(photoClick).toHaveBeenCalledTimes(1);
+    expect(fileClick).not.toHaveBeenCalled();
+    fireEvent.click(attach);
+    fireEvent.click(screen.getByRole('button', { name: /^File$/ }));
+    expect(fileClick).toHaveBeenCalledTimes(1);
+    expect(runtime.attachmentSubmissions).toEqual([]);
   });
 
   it('pastes image bytes with clipboard text, leaves ordinary text paste native, and reports unreadable clipboard images', async () => {

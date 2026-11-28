@@ -2051,7 +2051,7 @@ const Composer = forwardRef<ComposerHandle, {
         aria-label="Add attachment" aria-expanded={attachmentOptionsOpen} aria-controls={attachmentOptionsId}
         onClick={() => setAttachmentOptionsOpen(open => !open)}><span aria-hidden="true">+</span></button>
       {attachmentOptionsOpen && <div className="tb-chat-attachment-options" id={attachmentOptionsId} role="group" aria-label="Add to message">
-        <button type="button" onClick={() => openFilePicker('photo')}>Photo</button>
+        <button type="button" onClick={() => openFilePicker('photo')}>Photos</button>
         <button type="button" onClick={() => openFilePicker('file')}>File</button>
         <button type="button" onClick={() => void startCamera()}>Camera</button>
       </div>}
