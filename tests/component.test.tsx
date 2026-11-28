@@ -3243,7 +3243,7 @@ describe('conversation surface', () => {
     render(<TightbeamChat sessionKey="history-retry" adapter={adapterFor(runtime)} />);
 
     expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
-    fireEvent.click(screen.getByRole('button', { name: 'Retry', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/ }));
     await waitFor(() => expect(runtime.loadOlderCalls).toBe(1));
     expect(runtime.rebuildCalls).toBe(0);
   });
@@ -3259,7 +3259,7 @@ describe('conversation surface', () => {
     expect(screen.queryByRole('link', { name: 'Open the configured conversation' })).toBeNull();
     fireEvent.click(screen.getByText('Details', { exact: true }));
     expect(screen.getByRole('link', { name: 'Open the configured conversation' }).getAttribute('href')).toBe('/');
-    fireEvent.click(screen.getByRole('button', { name: 'Retry', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/ }));
     expect(runtime.rebuildCalls).toBe(1);
   });
 
@@ -3280,7 +3280,7 @@ describe('conversation surface', () => {
 
     expect(screen.getByRole('status').textContent).toBe('Reconnecting…');
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Retry', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Retry$/ })).toBeNull();
 
     act(() => runtime.update({ liveConnectionState: 'connected' }));
     expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
@@ -3289,7 +3289,7 @@ describe('conversation surface', () => {
     expect(details?.textContent).toContain('Reply ordering: Ordering request failed');
     expect(details?.textContent).toContain('Activity history: Activity request failed');
     expect(details?.textContent).toContain('Tool history: Tool request failed');
-    fireEvent.click(screen.getByRole('button', { name: 'Retry', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/ }));
     expect(retryToolCalls).toHaveBeenCalledTimes(1);
     expect(retryRecordEvents).toHaveBeenCalledTimes(1);
     expect(retryTurnEvents).toHaveBeenCalledTimes(1);

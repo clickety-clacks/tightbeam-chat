@@ -297,7 +297,7 @@ describe('direct browser entry', () => {
     expect(screen.getByText("Some history couldn't load")).toBeTruthy();
     fireEvent.click(screen.getByText('Details', { exact: true }));
     expect((await screen.findByRole('link', { name: 'Open the configured conversation' })).getAttribute('href')).toBe('/');
-    expect(screen.getByRole('button', { name: 'Retry', exact: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Retry$/ })).toBeTruthy();
     expect(screen.queryByText('https://other.example')).toBeNull();
     expect(screen.queryByText('agent:other/chat')).toBeNull();
     const request = new URL(String(fetchSpy.mock.calls[0][0]));

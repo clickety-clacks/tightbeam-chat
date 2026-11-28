@@ -1229,7 +1229,7 @@ describe('versioned host composer seam on the real adapter and surface', () => {
     transport.failReadSessionOnce = true;
     installDeclaration(events);
     openChat(transport, 'conversation-a');
-    const reconnect = await screen.findByRole('button', { name: 'Retry', exact: true });
+    const reconnect = await screen.findByRole('button', { name: /^Retry$/ });
     expect(screen.queryByRole('button', { name: /Connection status/ })).toBeNull();
     expect(screen.getByText("Some history couldn't load")).toBeTruthy();
     fireEvent.click(reconnect);
