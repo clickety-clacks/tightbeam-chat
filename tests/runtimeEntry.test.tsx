@@ -111,7 +111,8 @@ describe('runtime-configured browser entry', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('no configured identity');
-    expect(alert.textContent).toContain('could not be loaded');
+    expect(alert.querySelector('details')?.open).toBe(false);
+    expect(alert.querySelector('details')?.textContent).toContain('could not be loaded');
     expect(screen.queryByText(linkedGateway)).toBeNull();
     expect(screen.queryByText(linkedSession)).toBeNull();
   });

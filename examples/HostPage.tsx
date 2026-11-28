@@ -44,24 +44,26 @@ export function HostPage({ defaultTarget, configurationError }: {
     longPromptClamp={selected.longPromptClampEnabled === true} />;
   if (resolution.kind === 'configuration-error') return <main className="chat-entry-state">
     <p className="tb-chat-empty">No conversation is available.</p>
+    {configurationError && <details><summary>Details</summary><p>{configurationError}</p></details>}
   </main>;
 
   return <main className="chat-entry-state">
     {resolution.kind === 'invalid-selection' && <div role="alert">
       <p>{resolution.message}</p>
-      {configurationError && <p>{configurationError}</p>}
+      {configurationError && <details><summary>Details</summary><p>{configurationError}</p></details>}
       {resolution.canRecoverToConfigured &&
         <a href={window.location.pathname || '/'}>Open the configured conversation</a>}
     </div>}
     {unavailable && <div role="alert">
       <p>{unavailable.message}</p>
-      {configurationError && <p>{configurationError}</p>}
+      {configurationError && <details><summary>Details</summary><p>{configurationError}</p></details>}
       {unavailable.canRecoverToConfigured &&
         <a href={window.location.pathname || '/'}>Open the configured conversation</a>}
     </div>}
     {selected && !adapter && !error && <p role="status">Connecting…</p>}
     {error && <div role="alert">
-      <p>{error}</p>
+      <p>Could not open the conversation.</p>
+      <details><summary>Details</summary><p>{error}</p></details>
       {configuredConversationHref &&
         <a href={configuredConversationHref}>Open the configured conversation</a>}
     </div>}

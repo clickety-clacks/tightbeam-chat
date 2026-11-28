@@ -3825,6 +3825,24 @@ describe('conversation surface', () => {
     expect(runtime.attachmentSubmissions[0].inputs[0].bytes).toBe(currentSource);
   });
 
+  it('keeps submit diagnostics collapsed and preserves the draft when submission throws', () => {
+    const runtime = new FakeRuntime('submit-exception');
+    runtime.send = () => { throw new Error('fixture transport exception'); };
+    render(<TightbeamChat sessionKey="submit-exception" adapter={adapterFor(runtime)} />);
+    const composer = screen.getByRole('textbox', { name: 'Message to Research assistant' });
+    fireEvent.change(composer, { target: { value: 'Keep this draft' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+
+    expect(composer).toHaveProperty('value', 'Keep this draft');
+    expect(screen.getByRole('alert').textContent).toBe('Could not submit the message. Your draft is still here.');
+    const summary = screen.getByText('Details', { selector: 'summary' });
+    const disclosure = summary.closest('details')!;
+    expect(disclosure.open).toBe(false);
+    fireEvent.click(summary);
+    expect(disclosure.open).toBe(true);
+    expect(disclosure.textContent).toContain('fixture transport exception');
+  });
+
   it('pastes image bytes with clipboard text, leaves ordinary text paste native, and reports unreadable clipboard images', async () => {
     mockObjectUrls(() => 'blob:pasted-image');
     const runtime = new FakeRuntime('paste-attachments');
