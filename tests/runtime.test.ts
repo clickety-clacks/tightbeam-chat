@@ -1739,6 +1739,38 @@ describe('framework-independent runtime', () => {
     runtime.dispose();
   });
 
+  it('retries the same Gateway send key after acceptance with a dropped response and a stale history read', async () => {
+    const transport = new ControlledTransport();
+    const gatewayMessages = new Map<string, ConversationRecord>();
+    transport.nextSend = async submission => {
+      const key = JSON.stringify([submission.sessionKey, submission.deviceId, submission.clientMessageId]);
+      const existing = gatewayMessages.get(key);
+      if (!existing) {
+        gatewayMessages.set(key, message(9, { id: 'm_accepted', clientMessageId: submission.clientMessageId,
+          deviceId: submission.deviceId, content: submission.content, role: 'user' }));
+        return { outcome: 'uncertain', reason: 'unknown outcome' };
+      }
+      return { outcome: 'accepted', messageId: existing.id };
+    };
+    const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
+    try {
+      await runtime.rebuild();
+      const id = runtime.send('accepted once')!;
+      await vi.waitFor(() => expect(runtime.getSnapshot().sends[0]).toMatchObject({
+        status: 'uncertain', content: 'accepted once',
+      }));
+      await runtime.retrySend(id);
+      expect(transport.submissions).toHaveLength(2);
+      expect(transport.submissions[1]).toEqual(transport.submissions[0]);
+      expect(gatewayMessages.size).toBe(1);
+      transport.emit([...gatewayMessages.values()][0]);
+      expect(runtime.getSnapshot().sends[0]).toMatchObject({ status: 'accepted', reconciled: true });
+      expect(runtime.getSnapshot().records.filter(row => row.id === 'm_accepted')).toHaveLength(1);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
   it('keeps an unconfirmed connection failure ghosted instead of treating it as a refusal', async () => {
     const transport = new ControlledTransport();
     transport.nextSend = async () => { throw new Error('connection timed out'); };

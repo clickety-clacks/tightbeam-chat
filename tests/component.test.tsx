@@ -3656,7 +3656,7 @@ describe('conversation surface', () => {
     runtime.update({ sends: [makeSend('failed', 'failed', submissionReason, transportReason, 'failed')] });
     expect(await screen.findByText('Attachment send failed')).toBeTruthy();
     expect(screen.getByText(transportReason)).toBeTruthy();
-    expect(screen.getByText(`Submission reason: ${submissionReason}`)).toBeTruthy();
+    expect(screen.getByText(submissionReason).closest('details')?.open).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Retry attachment send' }));
     expect(runtime.retried).toEqual([clientMessageId]);
   });
@@ -4294,9 +4294,9 @@ describe('conversation surface', () => {
     expect(document.querySelectorAll('.tb-chat-send-spinner')).toHaveLength(2);
     const failed = screen.getByText('Failed text').closest('article');
     expect(failed?.getAttribute('data-send-state')).toBe('refused');
-    expect(failed?.getAttribute('aria-label')).toBe('Your message was not sent. Reason: private target detail');
+    expect(failed?.getAttribute('aria-label')).toBe('Your message was not sent.');
     const refusalAnnouncement = failed?.querySelector('[role="alert"]');
-    expect(refusalAnnouncement?.textContent).toContain('Your message was not sent. Reason: private target detail');
+    expect(refusalAnnouncement?.textContent).toContain('Your message was not sent.');
     expect(refusalAnnouncement?.classList.contains('tb-chat-sr-only')).toBe(true);
     // Refused and still-sending bubbles end with the same sender-and-time line, under their status.
     for (const bubble of [failed, screen.getByText('Accepted text').closest('article')]) {
@@ -4314,16 +4314,16 @@ describe('conversation surface', () => {
     const uncertain = screen.getByText('Uncertain text').closest('article');
     expect(uncertain?.getAttribute('data-send-state')).toBe('uncertain');
     expect(uncertain?.getAttribute('aria-label'))
-      .toBe("We couldn't confirm whether this message was sent. Check the conversation before trying again.");
+      .toBe("Couldn't confirm this was sent.");
     expect(uncertain?.querySelector('.tb-chat-send-uncertainty')?.textContent)
-      .toBe("We couldn't confirm whether this message was sent. Check the conversation before trying again.");
+      .toBe("Couldn't confirm this was sent.");
     expect(uncertain?.querySelector('[role="status"]')?.textContent)
-      .toContain("We couldn't confirm whether this message was sent.");
+      .toContain("Couldn't confirm this was sent.");
     expect(screen.queryByText(/Not connected to the server|retrying…/)).toBeNull();
     expect(screen.queryByText(/Sending…|Sent|Delivery is uncertain|Accepted; checking conversation history/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry message' }));
     expect(runtime.retried).toEqual(['failed-id']);
-    fireEvent.click(within(uncertain!).getByRole('button', { name: 'Check and retry' }));
+    fireEvent.click(within(uncertain!).getByRole('button', { name: /^Retry$/ }));
     expect(runtime.retried).toEqual(['failed-id', 'uncertain-id']);
     expect(screen.getAllByRole('button', { name: 'Restore text to the composer' })).toHaveLength(2);
     act(() => runtime.update({ sends: runtime.state.sends.map((send) => send.clientMessageId === 'accepted-id'
@@ -4479,7 +4479,7 @@ describe('conversation surface', () => {
       const { runtime, composer, row } = submit(sessionKey);
       act(() => runtime.update({ sends: [slowSend(sessionKey, { status: 'uncertain', reason: 'connection-closed-before-acknowledgement' })] }));
       expect(composer.value).toBe('');
-      expect(within(row()).getByRole('button', { name: 'Check and retry' })).toBeTruthy();
+      expect(within(row()).getByRole('button', { name: /^Retry$/ })).toBeTruthy();
       fireEvent.click(within(row()).getByRole('button', { name: 'Restore text to the composer' }));
       expect(composer.value).toBe(content);
     });
@@ -4496,12 +4496,12 @@ describe('conversation surface', () => {
 
     expect(screen.getByText('Check this message before retrying').closest('[data-send-state]')?.getAttribute('data-send-state')).toBe('uncertain');
     expect(document.querySelector('.tb-chat-send-uncertainty')?.textContent)
-      .toBe("We couldn't confirm whether this message was sent. Check the conversation before trying again.");
+      .toBe("Couldn't confirm this was sent.");
     expect(document.querySelector('.tb-chat-send-uncertain-mark')).toBeTruthy();
     expect(document.querySelector('.tb-chat-send-spinner')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry message' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Check and retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Retry$/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Restore text to the composer' })).toBeNull();
     fireEvent.change(screen.getByRole('textbox', { name: 'Message to Research assistant' }), { target: { value: 'new message' } });
     expect(screen.getByRole('button', { name: 'Send message' })).toHaveProperty('disabled', false);

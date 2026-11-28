@@ -253,10 +253,6 @@ const hostCorrelationPattern = /^c_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0
 const humanSendRetryInitialDelayMs = 250;
 const humanSendRetryMaxDelayMs = 30_000;
 const humanSendMaxAutomaticAttempts = 3;
-const retryableUncertainSendReasons = new Set([
-  'connection-closed-before-acknowledgement', 'connection-unconfirmed',
-]);
-
 /** Pace retries after an ambiguous REST send; a live request has no separate retry timer. */
 function waitForHumanSendRetry(signal: AbortSignal, delayMs: number): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
@@ -2466,9 +2462,7 @@ class SessionRuntime implements ChatRuntime {
     if (this.state.status === 'unauthorized') return;
     const send = this.state.sends.find((item) => item.clientMessageId === clientMessageId);
     const mayRetry = (item: LocalSend) => item.status === 'failed' ||
-      (item.status === 'uncertain' && (item.attachmentItems
-        ? item.reason !== 'retry-unavailable'
-        : retryableUncertainSendReasons.has(item.reason ?? '')));
+      (item.status === 'uncertain' && item.reason !== 'retry-unavailable');
     if (!send || !mayRetry(send) || send.reconciled || this.retryingSends.has(clientMessageId) ||
         this.sendControllers.has(clientMessageId) ||
         send.reason === 'attachment_over_limit' ||
