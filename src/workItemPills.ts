@@ -66,7 +66,7 @@ interface Entry {
   activityGeneration: number;
   aggregateTurns: boolean;
   turnConfirmAt?: number;
-  nextFallbackAt?: number;
+  nextConfirmAt?: number;
   independentTurns: Set<number>;
   tapGeneration?: number;
   stale: boolean;
@@ -136,7 +136,7 @@ export class WorkItemPills {
   /** Every wanted item is watched on this connection. */
   private caughtUp = false;
   /** Turns announced for a watched item before its first read answered; they are read, never shown, from here. */
-  private readonly early = new Map<string, { changes: number; readonly turns: Set<number>; readonly ended: Set<number> }>();
+  private readonly early = new Map<string, { changes: number; readonly turns: Map<number, string | null | undefined>; readonly ended: Set<number> }>();
   /** Items filed while this page watched; the list read has not covered them yet. */
   private readonly filedLive = new Map<string, { readonly from: number; state: 'waiting' | 'reading' | 'read' }>();
 
@@ -249,9 +249,9 @@ export class WorkItemPills {
     const early = this.early.get(summary.id);
     this.early.delete(summary.id);
     this.entries.set(summary.id, { summary, activityGeneration: generation, aggregateTurns: summary.activeTurnSeqs !== undefined, endedTurns: early?.ended,
-      batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !early?.ended.has(seq))), independentTurns: new Set(),
+      batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !early?.ended.has(seq))), independentTurns: new Set([...(early?.turns ?? [])].filter(([, assignment]) => assignment === null).map(([seq]) => seq)),
       stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
-      unreadTurns: new Set(early?.turns), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(), ringReadAt: 0 });
+      unreadTurns: new Set(early?.turns.keys()), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(), ringReadAt: 0 });
   }
 
   private applyRead(entry: Entry, summary: WorkItemSummary, seen: number): void {
@@ -354,7 +354,7 @@ export class WorkItemPills {
     const entry = this.entries.get(change.workItemId);
     if (!entry) {
       if (!this.wanted.has(change.workItemId)) return;
-      const early = this.early.get(change.workItemId) ?? { changes: 0, turns: new Set<number>(), ended: new Set<number>() };
+      const early = this.early.get(change.workItemId) ?? { changes: 0, turns: new Map<number, string | null | undefined>(), ended: new Set<number>() };
       this.early.set(change.workItemId, early);
       if (change.kind === 'item') early.changes += 1;
       // Never shown as running, so there is nothing to correct.
@@ -362,7 +362,7 @@ export class WorkItemPills {
         early.turns.delete(change.turnSeq);
         early.ended.add(change.turnSeq);
       }
-      else early.turns.add(change.turnSeq);
+      else early.turns.set(change.turnSeq, change.assignmentId);
       return;
     }
     const at = this.now();
@@ -375,23 +375,18 @@ export class WorkItemPills {
       entry.stale = true;
       entry.changes += 1;
       entry.lastChangeAt = at;
-    } else if (entry.aggregateTurns) {
-      if (this.inView(change.workItemId)) {
-        if (change.assignmentId === null) {
-          entry.independentTurns.add(change.turnSeq);
-          entry.nextFallbackAt ??= at + TURN_BURST_MS;
-        }
-        entry.unreadTurns.add(change.turnSeq);
-        entry.turnConfirmAt ??= at + TURN_BURST_MS;
-      }
-    } else if (change.ended && !entry.runningTurns.has(change.turnSeq) && !this.inView(change.workItemId) &&
-        !entry.readingTurns.has(change.turnSeq)) {
-      // Never shown as running, so there is nothing to correct when it is seen.
+    } else if (change.ended && !entry.runningTurns.has(change.turnSeq) &&
+        !this.inView(change.workItemId) && !entry.readingTurns.has(change.turnSeq)) {
       entry.unreadTurns.delete(change.turnSeq);
+      entry.independentTurns.delete(change.turnSeq);
       entry.turnRetries.delete(change.turnSeq);
     } else {
+      if (change.assignmentId === null || entry.runningTurns.has(change.turnSeq)) {
+        entry.independentTurns.add(change.turnSeq);
+      }
       entry.unreadTurns.add(change.turnSeq);
       entry.turnRetries.delete(change.turnSeq);
+      if (entry.aggregateTurns) entry.turnConfirmAt ??= at + TURN_BURST_MS;
     }
     this.publish();
   }
@@ -405,7 +400,7 @@ export class WorkItemPills {
   /** When this marked pill may be read again; Infinity while it may not. */
   private rereadAt(id: string, entry: Entry): number {
     // A missed stretch is settled by the one list read, not item by item.
-    if (!entry.stale || entry.reading || (entry.aggregateTurns && entry.unreadTurns.size > 0) || this.gap || !this.connection || !this.inView(id) || this.ringing(entry)) return Infinity;
+    if (!entry.stale || entry.reading || entry.readingTurns.size > 0 || entry.unreadTurns.size > 0 || this.gap || !this.connection || !this.inView(id) || this.ringing(entry)) return Infinity;
     return Math.max(entry.lastChangeAt + SETTLE_MS, entry.lastRereadAt + REREAD_INTERVAL_MS);
   }
 
@@ -436,21 +431,24 @@ export class WorkItemPills {
           if (entry.ringReadAt + RING_RECHECK_MS <= at) for (const seq of entry.runningTurns) entry.unreadTurns.add(seq);
           else next = Math.min(next, entry.ringReadAt + RING_RECHECK_MS);
         }
-        if (entry.aggregateTurns && [...entry.unreadTurns].some(seq => !entry.independentTurns.has(seq))) {
-          entry.turnConfirmAt ??= at + TURN_BURST_MS;
-          if (!entry.reading && !this.gap) {
-            if (entry.turnConfirmAt <= at) this.confirmTurnBurst(id, entry);
-            else next = Math.min(next, entry.turnConfirmAt);
+        if (entry.unreadTurns.size && !entry.reading && !entry.readingTurns.size && !this.gap) {
+          const aggregate = entry.aggregateTurns && [...entry.unreadTurns].some(seq => !entry.independentTurns.has(seq));
+          if (aggregate) {
+            entry.turnConfirmAt ??= at + TURN_BURST_MS;
+            const readyAt = Math.max(entry.turnConfirmAt, entry.nextConfirmAt ?? 0);
+            if (readyAt <= at) {
+              entry.nextConfirmAt = at + TURN_BURST_MS;
+              this.confirmTurnBurst(id, entry);
+            } else next = Math.min(next, readyAt);
+          } else {
+            for (const seq of entry.unreadTurns) {
+              const readyAt = Math.max(entry.turnRetries.get(seq)?.at ?? 0, entry.nextConfirmAt ?? 0);
+              if (readyAt > at) { next = Math.min(next, readyAt); continue; }
+              entry.nextConfirmAt = at + TURN_BURST_MS;
+              this.readTurn(id, entry, seq);
+              break;
+            }
           }
-        }
-        for (const seq of entry.unreadTurns) {
-          if (entry.aggregateTurns && !entry.independentTurns.has(seq)) continue;
-          if (entry.nextFallbackAt !== undefined && entry.readingTurns.size) break;
-          const readyAt = Math.max(entry.turnRetries.get(seq)?.at ?? 0, entry.nextFallbackAt ?? 0);
-          if (readyAt > at) { next = Math.min(next, readyAt); continue; }
-          if (entry.nextFallbackAt !== undefined) entry.nextFallbackAt = at + TURN_BURST_MS;
-          this.readTurn(id, entry, seq);
-          if (entry.nextFallbackAt !== undefined) break;
         }
       }
       const reread = this.rereadAt(id, entry);
@@ -538,12 +536,19 @@ export class WorkItemPills {
           if (summary.activeTurnSeqs === undefined) {
             // Older servers and omitted aggregates keep the existing turn path.
             entry.aggregateTurns = false;
-            entry.nextFallbackAt = this.now() + TURN_BURST_MS;
+            entry.nextConfirmAt = this.now() + TURN_BURST_MS;
             restorePending();
           } else {
             entry.activityGeneration = generation;
-            for (const seq of pending) if (entry.endedTurns?.has(seq)) entry.runningTurns.delete(seq);
             entry.batchTurns = new Set(summary.activeTurnSeqs.filter(seq => !entry.endedTurns?.has(seq)));
+            for (const seq of pending) {
+              if (!entry.endedTurns?.has(seq) && !entry.batchTurns.has(seq)) {
+                // The aggregate only covers open assignments. Confirm any other
+                // item-linked start against the turn itself under the same budget.
+                entry.independentTurns.add(seq);
+                entry.unreadTurns.add(seq);
+              }
+            }
           }
         }
         this.applyRead(entry, summary, seen);
@@ -555,7 +560,7 @@ export class WorkItemPills {
       restorePending();
       if (error instanceof WorkItemActivityUnsupported) {
         entry.aggregateTurns = false;
-        entry.nextFallbackAt = this.now() + TURN_BURST_MS;
+        entry.nextConfirmAt = this.now() + TURN_BURST_MS;
         this.publish();
         return;
       }

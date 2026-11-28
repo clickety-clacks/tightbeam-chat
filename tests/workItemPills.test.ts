@@ -117,6 +117,33 @@ describe('reads per loaded screen', () => {
     expect(gateway.pageReads).toBe(1);
   });
 
+  it('shares one window between tied and independent notices', async () => {
+    const gateway = await strip(1, { activeTurnSeqs: [] });
+    gateway.see(1);
+    gateway.turn(11, 1, 'running');
+    gateway.turns.set(22, { workItemId: 'wi_1', status: 'running' });
+    gateway.notice('turn.started', { workItemId: 'wi_1', turnSeq: 22 });
+    gateway.items.set('wi_1', summary(1, { activeTurnSeqs: [11] }));
+    await pass(249);
+    expect(gateway.liveReads).toBe(1);
+    await pass(1);
+    expect(gateway.itemReads).toEqual([]);
+    await pass(249);
+    expect(gateway.itemReads).toEqual(['wi_1']);
+    expect(gateway.turnReads).toEqual([22]);
+  });
+
+  it('paces a legacy burst from its first visible notice', async () => {
+    const gateway = await strip(1);
+    gateway.see(1);
+    for (let seq = 1; seq <= 10; seq++) gateway.turn(seq, 1, 'running');
+    await settle();
+    expect(gateway.turnReads).toEqual([1]);
+    await pass(250);
+    expect(gateway.turnReads).toEqual([1, 2]);
+    expect(gateway.itemReads).toEqual([]);
+  });
+
   it.each([10, 50])('paints %i pills from the one page read and nothing else', async (count) => {
     const gateway = await strip(count);
     gateway.see(1, 2, 3);
@@ -205,6 +232,42 @@ describe('states from the one read', () => {
     expect(gateway.turnReads).toEqual([1, 2]);
     expect(gateway.itemReads).toEqual(['wi_1']);
     expect(gateway.pageReads).toBe(1);
+  });
+
+  it('recovers an early unassigned start and confirms its offscreen end on return', async () => {
+    const item = summary(1, { activeTurnSeqs: [] });
+    const gateway = new FakeGateway([item]);
+    gateways.push(gateway);
+    await gateway.pills.watch([item.id]);
+    gateway.turns.set(33, { workItemId: item.id, status: 'running' });
+    gateway.notice('turn.started', { workItemId: item.id, turnSeq: 33 });
+    gateway.readPage();
+    gateway.see(1);
+    await settle();
+    expect(gateway.pill(1).state).toBe('working');
+    gateway.see();
+    gateway.turns.set(33, { workItemId: item.id, status: 'delivered' });
+    gateway.notice('turn.ended', { workItemId: item.id, turnSeq: 33 });
+    await pass(86_400_000);
+    expect(gateway.turnReads).toEqual([33]);
+    gateway.readPage();
+    gateway.see(1);
+    await settle();
+    expect(gateway.pill(1).state).toBe('held');
+    expect(gateway.turnReads).toEqual([33, 33]);
+    expect(gateway.itemReads).toEqual([]);
+  });
+
+  it('confirms an item-linked start missing from the open-card aggregate', async () => {
+    const gateway = await strip(1, { activeTurnSeqs: [] });
+    gateway.see(1);
+    gateway.turn(44, 1, 'running');
+    await pass(250);
+    expect(gateway.itemReads).toEqual(['wi_1']);
+    expect(gateway.turnReads).toEqual([]);
+    await pass(250);
+    expect(gateway.turnReads).toEqual([44]);
+    expect(gateway.pill(1).state).toBe('working');
   });
 
   it('honors ends received after watch but before the first page resolves', async () => {
