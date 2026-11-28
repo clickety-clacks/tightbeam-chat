@@ -1110,6 +1110,30 @@ describe('framework-independent runtime', () => {
     runtime.dispose();
   });
 
+  it('catches up a row committed after a fresh tail when the feed is ready before the session returns', async () => {
+    const transport = new ControlledTransport();
+    const sessionGate = deferred<void>();
+    const tailSettled = deferred<void>();
+    transport.readSessionHook = () => sessionGate.promise;
+    transport.tailHook = () => tailSettled.resolve();
+    transport.readyGate = deferred<void>();
+    const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
+    try {
+      // The tail is read alongside the session and settles first.
+      await tailSettled.promise;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Committed after that snapshot and before subscription_ready: no change frame carries it.
+      transport.rows.push(message(9, { content: 'committed between the tail and the feed' }));
+      transport.readyGate.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // The feed is ready now, but it was not when the snapshot was taken.
+      sessionGate.resolve();
+      await vi.waitFor(() => expect(runtime.getSnapshot().records.some((row) => row.id === 'm9')).toBe(true));
+      expect(transport.readAfterCalls).toContain('after:8');
+      expect(transport.readTailCalls).toBe(1);
+    } finally { runtime.dispose(); }
+  });
+
   it('catches up rows committed before initial feed readiness and restores older history', async () => {
     const transport = new ControlledTransport();
     const catchUpStarted = deferred<void>();

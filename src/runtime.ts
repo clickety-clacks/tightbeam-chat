@@ -1640,7 +1640,14 @@ class SessionRuntime implements ChatRuntime {
       // its coverage instead of needing another catch-up once it is.
       const sessionRead = this.transport.readSession(this.sessionKey, controller.signal);
       let feedReadyWhenHistoryRequestStarted = Boolean(this.connection);
-      const tailRead = catchingUp ? undefined : this.transport.readTail(this.sessionKey, controller.signal);
+      // Whether the feed was ready when the history snapshot was taken decides whether that
+      // snapshot shares coverage with the feed. Read alongside the session, the tail can settle
+      // long before the session does, so that is sampled as the tail settles, not afterwards:
+      // a feed that became ready in between missed whatever was committed after the snapshot.
+      let feedReadyWhenTailSettled: boolean | undefined;
+      const tailRead = catchingUp ? undefined : this.transport.readTail(this.sessionKey, controller.signal).then(
+        (page) => { feedReadyWhenTailSettled = Boolean(this.connection); return page; },
+        (error: unknown) => { feedReadyWhenTailSettled = Boolean(this.connection); throw error; });
       // Observed below; a failure that lands while the session is still loading is not unhandled.
       void tailRead?.catch(() => {});
       const [sessionResult] = await Promise.allSettled([sessionRead] as const);
@@ -1666,7 +1673,7 @@ class SessionRuntime implements ChatRuntime {
 
       // A snapshot can share coverage with the feed when readiness completes
       // before that history response. A later-ready feed has no replay cursor.
-      const feedReadyWhenHistoryReadFinished = Boolean(this.connection);
+      const feedReadyWhenHistoryReadFinished = feedReadyWhenTailSettled ?? Boolean(this.connection);
       const tailFailure = tailResult.status === 'rejected' ? tailResult.reason : undefined;
       if (tailFailure instanceof AuthorizationError) throw tailFailure;
 
