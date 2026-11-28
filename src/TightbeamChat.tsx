@@ -1330,7 +1330,7 @@ function attachmentSendHeading(send: AttachmentSendView): string {
   if (isKnownAttachmentOverLimit(send)) {
     return 'Attachment exceeds the Gateway delivery limit';
   }
-  if (send.status === 'uncertain') return "Couldn't confirm this was sent.";
+  if (send.status === 'uncertain') return "Couldn't confirm this was sent";
   if (send.status === 'failed') return 'Attachment send failed';
   if (send.attachmentPhase === 'confirmation') return 'Review attachment delivery';
   if (send.attachmentPhase === 'posted') return 'Sending message…';
@@ -3650,7 +3650,9 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         const retryAvailable = !hostManaged && !retryUnavailable && !blockedOverLimit && (refused || retryableUncertainty);
         const restoreAvailable = !hostManaged && !retryUnavailable && (refused || uncertain || timedOut);
         const restoreLabel = attachmentItems.length > 0 ? 'Restore draft to the composer' : 'Restore text to the composer';
-        const uncertaintyCopy = "Couldn't confirm this was sent.";
+        const uncertaintyCopy = retryUnavailable
+          ? "Couldn't confirm this was sent. Check the conversation before sending it again."
+          : "Couldn't confirm this was sent.";
         const timeoutCopy = 'This message timed out while waiting for confirmation. Check the conversation before sending it again.';
         const refusalCopy = refused
           ? isKnownAttachmentOverLimit(send)
@@ -3695,10 +3697,10 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           {attachmentItems.length > 0 && <PendingSendImages items={attachmentItems} />}
           {refusalCopy && <p className="tb-chat-send-refusal" aria-hidden="true">{refusalCopy}</p>}
           {refused && !refusalCopy && <p className="tb-chat-send-refusal" aria-hidden="true">Your message was not sent.</p>}
-          {!hostManaged && !attachmentItems.length && (refused || uncertain) && send.reason && !refusalCopy && !retryUnavailable &&
-            <details className="tb-chat-send-refusal"><summary>Details</summary><p>{formatVisibleIds(send.reason)}</p></details>}
           {timedOut && <p className="tb-chat-send-timeout">{timeoutCopy}</p>}
           {uncertain && <p className="tb-chat-send-uncertainty" aria-hidden="true">{uncertaintyCopy}</p>}
+          {!hostManaged && !attachmentItems.length && (refused || uncertain) && send.reason && !refusalCopy && !retryUnavailable &&
+            <details className={uncertain ? 'tb-chat-send-uncertainty' : 'tb-chat-send-refusal'}><summary>Details</summary><p>{formatVisibleIds(send.reason)}</p></details>}
           {!send.reconciled && !awaitingAttachmentDecision && <div className="tb-chat-send-indicator" data-send-status={send.status} aria-hidden="true">
             {refused || timedOut ? <span className="tb-chat-send-error">!</span> : uncertain
               ? <span className="tb-chat-send-uncertain-mark">?</span> : <span className="tb-chat-send-spinner" />}

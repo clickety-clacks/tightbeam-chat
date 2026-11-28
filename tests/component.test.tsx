@@ -4496,7 +4496,7 @@ describe('conversation surface', () => {
 
     expect(screen.getByText('Check this message before retrying').closest('[data-send-state]')?.getAttribute('data-send-state')).toBe('uncertain');
     expect(document.querySelector('.tb-chat-send-uncertainty')?.textContent)
-      .toBe("Couldn't confirm this was sent.");
+      .toBe("Couldn't confirm this was sent. Check the conversation before sending it again.");
     expect(document.querySelector('.tb-chat-send-uncertain-mark')).toBeTruthy();
     expect(document.querySelector('.tb-chat-send-spinner')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
