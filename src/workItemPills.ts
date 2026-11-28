@@ -103,6 +103,8 @@ interface Entry {
   /** Pending lookups whose only support is a tap observation; voiding that observation cancels them. */
   tapRetry: Set<number>;
   lapsedTurns?: ReadonlySet<number>;
+  /** Turns a notice asked to have looked up; that request stands until a lookup answers. */
+  noticePending: Set<number>;
 }
 
 export interface WorkItemPillsOptions {
@@ -291,7 +293,8 @@ export class WorkItemPills {
       batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !early?.ended.has(seq))), tapTurns: new Map(), assignmentTies: new Set(), independentTurns: new Set([...(early?.turns ?? [])].filter(([, assignment]) => assignment === null).map(([seq]) => seq)),
       stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
       unreadTurns: new Set(early?.turns.keys()), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(),
-      turnReadAt: new Map(), noJobRef: new Set(), readConfirmed: new Set(), tapSeen: new Set(), tapRetry: new Set() });
+      turnReadAt: new Map(), noJobRef: new Set(), readConfirmed: new Set(), tapSeen: new Set(), tapRetry: new Set(),
+      noticePending: new Set(early?.turns.keys()) });
   }
 
   private applyRead(entry: Entry, summary: WorkItemSummary, seen: number): void {
@@ -435,6 +438,7 @@ export class WorkItemPills {
       entry.turnRetries.delete(change.turnSeq);
     } else {
       entry.tapRetry.delete(change.turnSeq);
+      entry.noticePending.add(change.turnSeq);
       if (change.assignmentId === null || entry.runningTurns.has(change.turnSeq)) {
         entry.independentTurns.add(change.turnSeq);
       }
@@ -660,6 +664,7 @@ export class WorkItemPills {
       // observation not yet expired, superseded or left by its holder. Anything
       // else gains nothing and is not retried.
       const tapOnly = entry.tapRetry.delete(seq);
+      entry.noticePending.delete(seq);
       if ((!turn || turn.status === null) && !entry.endedTurns?.has(seq)) {
         const tap = entry.tapTurns.get(seq);
         const tapValid = tap !== undefined && tap.until > this.now();
@@ -701,8 +706,19 @@ export class WorkItemPills {
       this.publish();
     }, () => {
       // The ring keeps its last read answer. A notice that came meanwhile is tried at once.
+      // A failed lookup is retried only for a reason that still stands, as for an
+      // inconclusive answer: a notice still unanswered, a running answer from an
+      // earlier lookup or batch, or a tap observation still valid.
       entry.readingTurns.delete(seq);
-      if (this.lifetime.signal.aborted) return;
+      if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
+      if (!this.lookupReason(entry, seq)) {
+        entry.unreadTurns.delete(seq);
+        entry.turnRetries.delete(seq);
+        entry.independentTurns.delete(seq);
+        entry.tapRetry.delete(seq);
+        this.publish();
+        return;
+      }
       retry();
     });
   }
@@ -714,7 +730,14 @@ export class WorkItemPills {
     entry.assignmentTies.delete(seq);
     entry.tapSeen.delete(seq);
     entry.tapRetry.delete(seq);
+    entry.noticePending.delete(seq);
     this.forgetTurn(entry, seq);
+  }
+
+  private lookupReason(entry: Entry, seq: number): boolean {
+    if (entry.endedTurns?.has(seq) && !entry.runningTurns.has(seq)) return false;
+    return entry.noticePending.has(seq) || entry.readConfirmed.has(seq) || entry.runningTurns.has(seq) ||
+      entry.batchTurns.has(seq) || (entry.tapTurns.get(seq)?.until ?? 0) > this.now();
   }
 
   /** A tap observation is superseded or its holder left; a lookup resting only on it is cancelled. */

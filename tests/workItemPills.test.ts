@@ -13,6 +13,9 @@ class FakeGateway {
   turns = new Map<number, { workItemId: string | null; status: string | null }>();
   /** Turns the Gateway answers with no row. */
   missingTurns = new Set<number>();
+  /** Turns whose lookup fails in transport. */
+  failTurns = new Set<number>();
+  holdTurns?: Promise<void>;
   pageReads = 0;
   readonly refreshScopes: Array<readonly string[] | undefined> = [];
   itemReads: string[] = [];
@@ -48,6 +51,8 @@ class FakeGateway {
         }
         const seq = Number(id);
         this.turnReads.push(seq);
+        await this.holdTurns;
+        if (this.failTurns.has(seq)) throw new Error('turn lookup failed');
         if (this.missingTurns.has(seq)) return new Response(JSON.stringify({ error: {} }), { status: 404 });
         return new Response(JSON.stringify({ turn: { seq, sessionKey: 'agent:a', ...this.turns.get(seq) } }));
       },
@@ -528,6 +533,61 @@ describe('states from the one read', () => {
         await pass(900_000);
         expect(gateway.pill(1).lapsedTurns?.has(22)).toBe(true);
         expect([gateway.pageReads, gateway.itemReads.length, atSeventeen, gateway.turnReads.length]).toEqual([2, 0, 5, 5]);
+      });
+
+      it('stops retrying failed lookups once the tap that supported them expires, and pauses offscreen', async () => {
+        const gateway = await strip(1, { holders: ['agent:b'], activeTurnSeqs: [] });
+        const item = gateway.items.get('wi_1')!;
+        gateway.see(1);
+        gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [22], [22], undefined,
+          [{ holder: 'agent:b', running: [22], complete: true }], [22]);
+        gateway.failTurns.add(22);
+        gateway.disconnect();
+        await pass(1_000);
+        expect(gateway.turnReads).toEqual([22]);
+        await pass(599_001);
+        expect(gateway.pill(1).state).toBe('held');
+        expect(gateway.turnReads).toHaveLength(4);
+        await pass(3_120_000);
+        expect(gateway.turnReads).toHaveLength(5);
+        gateway.see();
+        await pass(600_000);
+        gateway.see(1);
+        await pass(600_000);
+        expect(gateway.pill(1).state).toBe('held');
+        expect(gateway.pill(1).lapsedTurns?.has(22)).toBe(true);
+        expect([gateway.pageReads, gateway.itemReads.length, gateway.turnReads.length]).toEqual([2, 0, 5]);
+      });
+
+      it('drops a failed in-flight lookup whose only tap support was voided meanwhile', async () => {
+        const { gateway, item } = await tapB();
+        gateway.missingTurns.clear();
+        gateway.failTurns.add(22);
+        let release!: () => void;
+        gateway.holdTurns = new Promise(resolve => { release = resolve; });
+        gateway.see(1);
+        await settle();
+        expect(gateway.turnReads).toEqual([22]);
+        gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [], [], undefined, [idleB], []);
+        release();
+        await settle();
+        await pass(1_800_000);
+        expect(gateway.pill(1).state).toBe('held');
+        expect([gateway.pageReads, gateway.itemReads.length, gateway.turnReads.length]).toEqual([2, 0, 1]);
+      });
+
+      it('keeps retrying a failed lookup a start notice asked for', async () => {
+        const gateway = await strip(1);
+        gateway.see(1);
+        gateway.failTurns.add(7);
+        gateway.notice('turn.started', { workItemId: 'wi_1', turnSeq: 7 });
+        await pass(181_000);
+        expect(gateway.turnReads).toEqual([7, 7, 7]);
+        gateway.failTurns.clear();
+        gateway.turns.set(7, { workItemId: 'wi_1', status: 'running' });
+        await pass(240_000);
+        expect(gateway.turnReads).toEqual([7, 7, 7, 7]);
+        expect(gateway.pill(1).state).toBe('working');
       });
 
       it('keeps a turn its own lookup confirmed when a newer tap sees the holder idle', async () => {
