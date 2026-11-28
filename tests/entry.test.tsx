@@ -274,7 +274,7 @@ describe('direct browser entry', () => {
     render(<HostPage defaultTarget={defaultTarget} />);
 
     expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
-    expect(screen.getByText("Some history couldn't load")).toBeTruthy();
+    expect(await screen.findByText("Some history couldn't load")).toBeTruthy();
     expect(screen.queryByText(linkedSession)).toBeNull();
     expect(screen.queryByText(defaultTarget.sessionKey)).toBeNull();
     const request = new URL(String(fetchSpy.mock.calls[0][0]));
@@ -294,7 +294,7 @@ describe('direct browser entry', () => {
 
     expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
     expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.getByText("Some history couldn't load")).toBeTruthy();
+    expect(await screen.findByText("Some history couldn't load")).toBeTruthy();
     fireEvent.click(screen.getByText('Details', { exact: true }));
     expect((await screen.findByRole('link', { name: 'Open the configured conversation' })).getAttribute('href')).toBe('/');
     expect(screen.getByRole('button', { name: /^Retry$/ })).toBeTruthy();
