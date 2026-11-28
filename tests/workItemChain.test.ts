@@ -57,7 +57,7 @@ describe('a tap follows the waits', () => {
         recurring: false, reason: 'Needs the wording', tied: true, setByOther: false },
       { kind: 'wait', agent: 'Agent 2', target: { kind: 'item', title: 'Item 3' }, since: NOW - 60_000, until: NOW + 60_000,
         recurring: false, reason: null, tied: true, setByOther: false },
-      { kind: 'running', agent: 'Agent 3', title: 'Item 3', since: NOW - 1_000, tied: true }]);
+      { kind: 'running', agent: 'Agent 3', title: 'Item 3', since: NOW - 1_000, tied: true, turnSeq: 5 }]);
     expect(data.reads).toBe(13);
     expect(foundState(data)).toBe('waiting');
   });
@@ -158,7 +158,7 @@ describe('a tap follows the waits', () => {
     fake.states.set('agent:1', running('agent:1', uuid(8)));
     fake.calls = [];
     const busy = await fake.open();
-    expect(busy.groups[0].steps).toEqual([{ kind: 'running', agent: 'Agent 1', title: null, since: NOW - 1_000, tied: false }]);
+    expect(busy.groups[0].steps).toEqual([{ kind: 'running', agent: 'Agent 1', title: null, since: NOW - 1_000, tied: false, turnSeq: 5 }]);
     expect(foundState(busy)).toBeUndefined();
     fake.states.set('agent:1', { ...idle, turn: { seq: 1, sessionKey: 'agent:1', workItemId: null, startedAt: 1, endedAt: 9 } });
     expect((await fake.again()).groups[0].steps).toEqual([{ kind: 'idle', agent: 'Agent 1', title: null, endedAt: 9 }]);
@@ -190,7 +190,7 @@ describe('a tap follows the waits', () => {
     expect(data.groups[0].steps).toEqual([
       { kind: 'wait', agent: 'Agent 1', target: { kind: 'agent', agent: 'Agent 2' }, since: 3, until: null, recurring: false,
         reason: 'Which scope?', tied: true, setByOther: false },
-      { kind: 'running', agent: 'Agent 2', title: null, since: NOW - 1_000, tied: false }]);
+      { kind: 'running', agent: 'Agent 2', title: null, since: NOW - 1_000, tied: false, turnSeq: 5 }]);
     expect(data.reads).toBe(7);
   });
 

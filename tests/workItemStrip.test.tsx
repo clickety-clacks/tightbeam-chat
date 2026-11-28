@@ -53,9 +53,10 @@ function chat(items: readonly WorkItemSummary[], options: {
       const cards = options.runningOnTap ? item.holders.map((holderKey, index) => ({ id: `asg_${index + 1}`, open: true, holderKey }))
         : item.started ? [{ id: 'asg_1', open: item.holders.length > 0, holderKey: 'agent:a' }] : [];
       return { item, cards }; },
-    readBreathing: async (kind) => {
+    readBreathing: async (kind, target) => {
       count('breathing');
-      if (options.runningOnTap) return { reason: 'running_turn', holders: [] };
+      if (options.runningOnTap) return { reason: 'running_turn', holders: [],
+        turn: { seq: target === 'asg_1' ? 11 : 22, sessionKey: null, workItemId: null, startedAt: null, endedAt: null } };
       if (options.waitOnItem && kind === 'work-item') return { reason: 'idle', holders: ['agent:b'] };
       if (options.waitOnItem && kind === 'session') return { reason: 'pending_wake', holders: [],
         wake: { wakeId: 'packaging', sessionKey: 'agent:b', dueAt: wakeDueAt, createdAt: 1 } };
@@ -171,25 +172,46 @@ describe('the strip', () => {
     expect((await pills())[0].querySelector('.tb-chat-work-ring')).not.toBeNull();
   });
 
-  it('uses the existing tap reads to show active work on the pill without a turn notice', async () => {
+  it.each([false, true])('keeps tap-observed turns and open details in sync (visible: %s)', async visible => {
     const item = summary(1, { holders: ['agent:a', 'agent:b'] });
-    const run = chat([item, summary(2, { started: false, holders: [] })], { runningOnTap: true });
+    const items = [item, summary(2, { started: false, holders: [] })];
+    const run = chat(items, { runningOnTap: true });
     await pills();
     expect(run.counts).toEqual({ page: 1 });
-    fireEvent.click(screen.getByRole('button', { name: 'Product: Item 1. Assigned' }));
+    const pill = screen.getByRole('button', { name: 'Product: Item 1. Assigned' });
+    fireEvent.click(pill);
     const dialog = screen.getByRole('dialog');
     expect(await within(dialog).findByText('Working now', { exact: true })).toBeTruthy();
     expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(2);
-    fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.getByRole('button', { name: 'Product: Item 1. Working now' }).querySelector('.tb-chat-work-ring')).not.toBeNull();
-    expect(screen.getByRole('button', { name: 'Product: Item 2. No direct assignment' })).toBeTruthy();
+    expect(pill.querySelector('.tb-chat-work-ring')).not.toBeNull();
+
     const counts = { page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 2, name: 2 };
     expect(run.counts).toEqual(counts);
-    await run.emit({ kind: 'turn', workItemId: item.id, turnSeq: 4, ended: true });
-    expect(screen.getByRole('button', { name: 'Product: Item 1. Assigned' })).toBeTruthy();
-    expect(run.counts).toEqual(counts);
+    // Let the existing summary refresh update the title with both turns active.
+    items[0] = { ...item, title: 'Product: Renamed', rowVersion: 2 };
+    await act(async () => { Visible.all.at(-1)!.show(item.id); });
+    await run.emit({ kind: 'item', workItemId: item.id });
+    await within(dialog).findByRole('heading', { name: 'Product: Renamed' }, { timeout: 8_000 });
+    expect(pill.getAttribute('aria-label')).toBe('Product: Renamed. Working now');
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(2);
+    expect(run.counts).toEqual({ ...counts, item: 1 });
+    await act(async () => { Visible.all.at(-1)!.show(...(visible ? [item.id] : [])); });
+
+    await run.emit({ kind: 'turn', workItemId: item.id, turnSeq: 11, ended: true });
+    expect(pill.getAttribute('aria-label')).toBe('Product: Renamed. Working now');
+    expect(pill.querySelector('.tb-chat-work-ring')).not.toBeNull();
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(1);
+    expect(within(dialog).getByText('Working now', { exact: true })).toBeTruthy();
+
+    await run.emit({ kind: 'turn', workItemId: item.id, turnSeq: 22, ended: true });
+    expect(within(dialog).getByText('Assigned', { exact: true })).toBeTruthy();
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(0);
+    expect(pill.querySelector('.tb-chat-work-ring')).toBeNull();
+    expect(pill.getAttribute('aria-label')).toBe('Product: Renamed. Assigned');
+    expect(screen.getByRole('button', { name: 'Product: Item 2. No direct assignment' })).toBeTruthy();
+    expect(run.counts).toEqual({ ...counts, item: 1, ...(visible ? { turn: 2 } : {}) });
     expect(run.send).not.toHaveBeenCalled();
-  });
+  }, 12_000);
 
   it('adds one filed while the page is open, from one item read and no list read', async () => {
     const run = chat([summary(1)]);

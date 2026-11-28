@@ -71,7 +71,7 @@ export type ChainStep =
       readonly tied: boolean;
       /** Set by someone other than the agent it wakes. */
       readonly setByOther: boolean }
-  | { readonly kind: 'running'; readonly agent: string; readonly title: string | null; readonly since: number | null; readonly tied: boolean }
+  | { readonly kind: 'running'; readonly agent: string; readonly title: string | null; readonly since: number | null; readonly tied: boolean; readonly turnSeq?: number }
   | { readonly kind: 'queued'; readonly agent: string }
   | { readonly kind: 'idle'; readonly agent: string; readonly title: string | null; readonly endedAt: number | null }
   | { readonly kind: 'retired'; readonly agent: string }
@@ -207,7 +207,8 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
     if (state.reason === 'running_turn') {
       const sessionKey = state.turn?.sessionKey ?? holder;
       return [{ kind: 'running', agent: await name(sessionKey), title, since: state.turn?.startedAt ?? null,
-        tied: tied || (forItem !== undefined && state.turn?.workItemId === forItem) }];
+        tied: tied || (forItem !== undefined && state.turn?.workItemId === forItem),
+        ...(state.turn?.seq != null ? { turnSeq: state.turn.seq } : {}) }];
     }
     if (state.reason === 'queued_turn') return [{ kind: 'queued', agent: await name(state.turn?.sessionKey ?? holder) }];
     if (state.reason === 'holder_retired' || state.reason === 'session_retired') return [{ kind: 'retired', agent: await name(holder) }];

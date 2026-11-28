@@ -38,6 +38,7 @@ export interface WorkItemPill {
   /** Something changed and it has not been read again; show the state as past. */
   readonly stale: boolean;
   readonly summary: WorkItemSummary;
+  readonly endedTurns?: ReadonlySet<number>;
 }
 
 /** One connection accepts this many subscriptions. */
@@ -59,7 +60,8 @@ interface Entry {
   stale: boolean;
   /** Advances with every notice, so a read cannot clear a change it did not see. */
   changes: number;
-  turnEnds: number;
+  endedTurns?: ReadonlySet<number>;
+  tapRunning?: Set<number>;
   tapRunningUntil?: number;
   lastChangeAt: number;
   lastRereadAt: number;
@@ -185,23 +187,21 @@ export class WorkItemPills {
   }
 
   /** A tap read this item; use it rather than reading it again. */
-  acceptRead(summary: WorkItemSummary, seen: { changes: number; turnEnds: number }, working: boolean): void {
+  acceptRead(summary: WorkItemSummary, seen: number, running: readonly number[]): void {
     const entry = this.entries.get(summary.id);
     if (!entry) return;
-    const current = entry.changes === seen.changes && entry.turnEnds === seen.turnEnds &&
+    const current = entry.changes === seen &&
       summary.rowVersion >= entry.summary.rowVersion;
-    this.applyRead(entry, summary, seen.changes);
+    this.applyRead(entry, summary, seen);
     if (current) {
       // Tap evidence can drive the label, but must not seed turn rechecks.
-      entry.tapRunningUntil = working ? this.now() + RING_RECHECK_MS : undefined;
+      entry.tapRunning = new Set(running.filter(seq => !entry.endedTurns?.has(seq)));
+      entry.tapRunningUntil = entry.tapRunning.size ? this.now() + RING_RECHECK_MS : undefined;
     }
     this.publish();
   }
 
-  changesSeen(id: string): { changes: number; turnEnds: number } {
-    const entry = this.entries.get(id);
-    return { changes: entry?.changes ?? 0, turnEnds: entry?.turnEnds ?? 0 };
-  }
+  changesSeen(id: string): number { return this.entries.get(id)?.changes ?? 0; }
 
   dispose(): void {
     this.lifetime.abort();
@@ -220,13 +220,17 @@ export class WorkItemPills {
   private add(summary: WorkItemSummary): void {
     const turns = this.early.get(summary.id)?.turns;
     this.early.delete(summary.id);
-    this.entries.set(summary.id, { summary, stale: false, changes: 0, turnEnds: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
+    this.entries.set(summary.id, { summary, stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
       unreadTurns: new Set(turns), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(), ringReadAt: 0 });
   }
 
   private applyRead(entry: Entry, summary: WorkItemSummary, seen: number): void {
     // A slower answer can be older than one already shown.
-    if (summary.rowVersion > entry.summary.rowVersion) entry.tapRunningUntil = undefined;
+    if (summary.rowVersion > entry.summary.rowVersion &&
+        (summary.state !== entry.summary.state || summary.holders.length !== entry.summary.holders.length ||
+          !summary.holders.every(holder => entry.summary.holders.includes(holder)))) {
+      entry.tapRunningUntil = undefined;
+    }
     if (summary.rowVersion >= entry.summary.rowVersion) entry.summary = summary;
     if (entry.changes === seen) entry.stale = false;
   }
@@ -328,8 +332,11 @@ export class WorkItemPills {
       return;
     }
     const at = this.now();
-    if (change.kind === 'item' || change.ended) entry.tapRunningUntil = undefined;
-    if (change.kind === 'turn' && change.ended) entry.turnEnds += 1;
+    if (change.kind === 'turn' && change.ended) {
+      entry.endedTurns = new Set([...(entry.endedTurns ?? []), change.turnSeq]);
+      entry.tapRunning?.delete(change.turnSeq);
+      if (entry.runningTurns.delete(change.turnSeq) && !this.ringing(entry) && entry.stale) entry.lastChangeAt = at;
+    }
     if (change.kind === 'item') {
       entry.stale = true;
       entry.changes += 1;
@@ -467,7 +474,7 @@ export class WorkItemPills {
       entry.turnRetries.delete(seq);
       if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
       if (connection !== this.connection) { entry.unreadTurns.add(seq); this.publish(); return; }
-      const running = turn?.status === 'running' && turn.workItemId === id;
+      const running = turn?.status === 'running' && turn.workItemId === id && !entry.endedTurns?.has(seq);
       const before = this.ringing(entry);
       if (running) entry.runningTurns.add(seq);
       else entry.runningTurns.delete(seq);
@@ -503,15 +510,15 @@ export class WorkItemPills {
       .sort((a, b) => b.summary.createdAt - a.summary.createdAt || b.summary.id.localeCompare(a.summary.id))
       .map((entry): WorkItemPill => {
         const ringing = this.ringing(entry) ||
-          (entry.summary.state === 'open' && (entry.tapRunningUntil ?? 0) > at);
+          (entry.summary.state === 'open' && !!entry.tapRunning?.size && (entry.tapRunningUntil ?? 0) > at);
         return Object.freeze({ id: entry.summary.id, title: entry.summary.title, summary: entry.summary,
-          state: ringing ? 'working' : workItemBaseState(entry.summary),
+          endedTurns: entry.endedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary),
           // A confirmed running turn is the newest thing known, so the ring stands.
           stale: entry.stale && !ringing });
       });
     const same = next.length === this.pills.length && next.every((pill, index) => {
       const old = this.pills[index];
-      return old.id === pill.id && old.state === pill.state && old.stale === pill.stale && old.summary === pill.summary;
+      return old.id === pill.id && old.state === pill.state && old.stale === pill.stale && old.summary === pill.summary && old.endedTurns === pill.endedTurns;
     });
     if (!same) {
       this.pills = Object.freeze(next);
