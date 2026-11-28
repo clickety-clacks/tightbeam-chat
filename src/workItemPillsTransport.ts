@@ -152,7 +152,7 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
             if (workItemId && watched.has(workItemId)) {
               if (name.startsWith('work_item.')) onChange({ kind: 'item', workItemId });
               else if ((name === 'turn.started' || name === 'turn.ended') && Number.isSafeInteger(refs.turnSeq)) {
-                onChange({ kind: 'turn', workItemId, turnSeq: refs.turnSeq as number, ended: name === 'turn.ended' });
+                onChange({ kind: 'turn', workItemId, turnSeq: refs.turnSeq as number, ended: name === 'turn.ended', assignmentId: text(refs.assignmentId) });
               }
             }
           }

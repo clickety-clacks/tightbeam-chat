@@ -19,6 +19,7 @@ class FakeGateway {
   removed: string[] = [];
   connections = 0;
   failReads = false;
+  refuseAggregate = false;
   refuseConnections = false;
   silent = false;
   private emit: ((frame: unknown) => void) | undefined;
@@ -35,6 +36,9 @@ class FakeGateway {
         const [, kind, id] = /\/api\/pills\/([a-z-]+)\/(.+)$/.exec(url.pathname)!;
         if (kind === 'work-item') {
           this.itemReads.push(id);
+          if (this.refuseAggregate && url.searchParams.has('activeTurnSeqs')) {
+            return new Response(JSON.stringify({ error: { code: 'invalid_filter' } }), { status: 400 });
+          }
           const item = this.items.get(id);
           return new Response(JSON.stringify(item ? { item } : { error: {} }), { status: item ? 200 : 404 });
         }
@@ -73,7 +77,7 @@ class FakeGateway {
   }
   turn(seq: number, n: number, status: 'running' | 'delivered') {
     this.turns.set(seq, { workItemId: `wi_${n}`, status });
-    this.notice(status === 'running' ? 'turn.started' : 'turn.ended', { workItemId: `wi_${n}`, turnSeq: seq });
+    this.notice(status === 'running' ? 'turn.started' : 'turn.ended', { workItemId: `wi_${n}`, turnSeq: seq, assignmentId: 'asg_fixture' });
   }
   disconnect() { this.lose?.(); }
   raw(frame: unknown) { this.emit?.(frame); }
@@ -158,6 +162,51 @@ describe('reads per loaded screen', () => {
 });
 
 describe('states from the one read', () => {
+  it.each([false, true])('keeps delayed independent tap activity across a newer batch (omitted: %s)', async omitted => {
+    const gateway = await strip(1, { activeTurnSeqs: [11] });
+    const item = summary(1);
+    const { nextWorkItemActivityGeneration: next } = await import('../src/workItemActivity');
+    const tap = next();
+    gateway.pills.setItems(mapOf([omitted ? item : { ...item, activeTurnSeqs: [] }]), next());
+    gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [33], [], tap);
+    expect(gateway.pill(1).state).toBe('working');
+    gateway.turn(33, 1, 'delivered');
+    expect(gateway.pill(1).state).toBe('held');
+    expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
+  });
+
+  it('uses a turn PK for an item-linked start without an assignment even with a capable batch', async () => {
+    const gateway = await strip(1, { activeTurnSeqs: [] });
+    gateway.see(1);
+    gateway.turns.set(33, { workItemId: 'wi_1', status: 'running' });
+    gateway.notice('turn.started', { workItemId: 'wi_1', turnSeq: 33 });
+    await pass(250);
+    expect(gateway.pill(1).state).toBe('working');
+    expect(gateway.itemReads).toEqual([]);
+    expect(gateway.turnReads).toEqual([33]);
+    expect(gateway.pageReads).toBe(1);
+  });
+
+  it.each([false, true])('paces individual reads if aggregate confirmation falls back (refused: %s)', async refused => {
+    const gateway = await strip(1, { activeTurnSeqs: [] });
+    gateway.see(1);
+    gateway.refuseAggregate = refused;
+    gateway.items.set('wi_1', summary(1));
+    for (let seq = 1; seq <= 10; seq++) gateway.turn(seq, 1, 'running');
+    await pass(250);
+    expect(gateway.itemReads).toEqual(['wi_1']);
+    expect(gateway.turnReads).toEqual([]);
+    await pass(250);
+    expect(gateway.turnReads).toEqual([1]);
+    await pass(250);
+    expect(gateway.turnReads).toEqual([1, 2]);
+    gateway.see();
+    await pass(2_500);
+    expect(gateway.turnReads).toEqual([1, 2]);
+    expect(gateway.itemReads).toEqual(['wi_1']);
+    expect(gateway.pageReads).toBe(1);
+  });
+
   it('honors ends received after watch but before the first page resolves', async () => {
     const item = summary(1, { activeTurnSeqs: [11, 22] });
     const gateway = new FakeGateway([item]);

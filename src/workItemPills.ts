@@ -12,7 +12,7 @@ export interface WorkItemTurn {
 /** A change notice. It only says what to read again; it is never current state. */
 export type WorkItemChange =
   | { readonly kind: 'item'; readonly workItemId: string }
-  | { readonly kind: 'turn'; readonly workItemId: string; readonly turnSeq: number; readonly ended: boolean };
+  | { readonly kind: 'turn'; readonly workItemId: string; readonly turnSeq: number; readonly ended: boolean; readonly assignmentId?: string | null };
 
 export interface WorkItemChangeConnection {
   /** Resolves once the Gateway confirms the subscription for this one work item. */
@@ -66,6 +66,9 @@ interface Entry {
   activityGeneration: number;
   aggregateTurns: boolean;
   turnConfirmAt?: number;
+  nextFallbackAt?: number;
+  independentTurns: Set<number>;
+  tapGeneration?: number;
   stale: boolean;
   /** Advances with every notice, so a read cannot clear a change it did not see. */
   changes: number;
@@ -210,15 +213,18 @@ export class WorkItemPills {
     const current = entry.changes === seen &&
       summary.rowVersion >= entry.summary.rowVersion;
     this.applyRead(entry, summary, seen);
-    if (current && generation >= entry.activityGeneration) {
-      if (assignmentRunning) {
+    if (current) {
+      if (assignmentRunning && generation >= entry.activityGeneration) {
         entry.activityGeneration = generation;
         const confirmed = new Set(assignmentRunning);
         for (const seq of entry.batchTurns) if (!confirmed.has(seq)) entry.batchTurns.delete(seq);
       }
       // Tap evidence can drive the label, but must not seed turn rechecks.
-      entry.tapRunning = new Set(running.filter(seq => !entry.endedTurns?.has(seq)));
-      entry.tapRunningUntil = entry.tapRunning.size ? this.now() + RING_RECHECK_MS : undefined;
+      if (generation >= (entry.tapGeneration ?? 0)) {
+        entry.tapGeneration = generation;
+        entry.tapRunning = new Set(running.filter(seq => !entry.endedTurns?.has(seq)));
+        entry.tapRunningUntil = entry.tapRunning.size ? this.now() + RING_RECHECK_MS : undefined;
+      }
     }
     this.publish();
   }
@@ -243,7 +249,7 @@ export class WorkItemPills {
     const early = this.early.get(summary.id);
     this.early.delete(summary.id);
     this.entries.set(summary.id, { summary, activityGeneration: generation, aggregateTurns: summary.activeTurnSeqs !== undefined, endedTurns: early?.ended,
-      batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !early?.ended.has(seq))),
+      batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !early?.ended.has(seq))), independentTurns: new Set(),
       stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
       unreadTurns: new Set(early?.turns), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(), ringReadAt: 0 });
   }
@@ -371,6 +377,10 @@ export class WorkItemPills {
       entry.lastChangeAt = at;
     } else if (entry.aggregateTurns) {
       if (this.inView(change.workItemId)) {
+        if (change.assignmentId === null) {
+          entry.independentTurns.add(change.turnSeq);
+          entry.nextFallbackAt ??= at + TURN_BURST_MS;
+        }
         entry.unreadTurns.add(change.turnSeq);
         entry.turnConfirmAt ??= at + TURN_BURST_MS;
       }
@@ -426,17 +436,21 @@ export class WorkItemPills {
           if (entry.ringReadAt + RING_RECHECK_MS <= at) for (const seq of entry.runningTurns) entry.unreadTurns.add(seq);
           else next = Math.min(next, entry.ringReadAt + RING_RECHECK_MS);
         }
-        if (entry.aggregateTurns && entry.unreadTurns.size) {
+        if (entry.aggregateTurns && [...entry.unreadTurns].some(seq => !entry.independentTurns.has(seq))) {
           entry.turnConfirmAt ??= at + TURN_BURST_MS;
           if (!entry.reading && !this.gap) {
             if (entry.turnConfirmAt <= at) this.confirmTurnBurst(id, entry);
             else next = Math.min(next, entry.turnConfirmAt);
           }
         }
-        for (const seq of entry.aggregateTurns ? [] : entry.unreadTurns) {
-          const retry = entry.turnRetries.get(seq);
-          if (!retry || retry.at <= at) this.readTurn(id, entry, seq);
-          else next = Math.min(next, retry.at);
+        for (const seq of entry.unreadTurns) {
+          if (entry.aggregateTurns && !entry.independentTurns.has(seq)) continue;
+          if (entry.nextFallbackAt !== undefined && entry.readingTurns.size) break;
+          const readyAt = Math.max(entry.turnRetries.get(seq)?.at ?? 0, entry.nextFallbackAt ?? 0);
+          if (readyAt > at) { next = Math.min(next, readyAt); continue; }
+          if (entry.nextFallbackAt !== undefined) entry.nextFallbackAt = at + TURN_BURST_MS;
+          this.readTurn(id, entry, seq);
+          if (entry.nextFallbackAt !== undefined) break;
         }
       }
       const reread = this.rereadAt(id, entry);
@@ -503,8 +517,8 @@ export class WorkItemPills {
   }
 
   private confirmTurnBurst(id: string, entry: Entry): void {
-    const pending = [...entry.unreadTurns];
-    entry.unreadTurns.clear();
+    const pending = [...entry.unreadTurns].filter(seq => !entry.independentTurns.has(seq));
+    for (const seq of pending) entry.unreadTurns.delete(seq);
     entry.turnConfirmAt = undefined;
     entry.reading = true;
     entry.lastRereadAt = this.now();
@@ -524,6 +538,7 @@ export class WorkItemPills {
           if (summary.activeTurnSeqs === undefined) {
             // Older servers and omitted aggregates keep the existing turn path.
             entry.aggregateTurns = false;
+            entry.nextFallbackAt = this.now() + TURN_BURST_MS;
             restorePending();
           } else {
             entry.activityGeneration = generation;
@@ -540,6 +555,7 @@ export class WorkItemPills {
       restorePending();
       if (error instanceof WorkItemActivityUnsupported) {
         entry.aggregateTurns = false;
+        entry.nextFallbackAt = this.now() + TURN_BURST_MS;
         this.publish();
         return;
       }
@@ -564,6 +580,7 @@ export class WorkItemPills {
       const before = this.ringing(entry);
       if (running && !entry.endedTurns?.has(seq)) entry.runningTurns.add(seq);
       else if (!running) {
+        entry.independentTurns.delete(seq);
         entry.runningTurns.delete(seq);
         entry.batchTurns.delete(seq);
       }
