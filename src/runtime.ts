@@ -1630,21 +1630,28 @@ class SessionRuntime implements ChatRuntime {
         });
       }
 
-      const feedReadyWhenHistoryRequestStarted = Boolean(this.connection);
       const catchingUp = this.preserveRowsOnReconnect && !!priorNewestCursor &&
         !!this.transport.readAfter;
-      // The session and the history are independent reads. Asked together, the transcript
-      // waits for the slower of the two rather than for both in turn, which matters most
-      // when the Gateway is slow or failing.
-      const [sessionResult, tailResult] = await Promise.allSettled([
-        this.transport.readSession(this.sessionKey, controller.signal),
-        catchingUp
-          ? this.readAfterPages(priorNewestCursor!, controller.signal, generation)
-          : this.transport.readTail(this.sessionKey, controller.signal),
-      ] as const);
+      // Reading the transcript's tail, the session and the history are independent: asked
+      // together, the transcript waits for the slower of the two rather than for both in
+      // turn, which matters most when the Gateway is slow or failing. Catching up after a
+      // reconnect (the transcript already on screen) keeps reading forward only after the
+      // session, so the feed has had that long to become ready and the forward read can share
+      // its coverage instead of needing another catch-up once it is.
+      const sessionRead = this.transport.readSession(this.sessionKey, controller.signal);
+      let feedReadyWhenHistoryRequestStarted = Boolean(this.connection);
+      const tailRead = catchingUp ? undefined : this.transport.readTail(this.sessionKey, controller.signal);
+      // Observed below; a failure that lands while the session is still loading is not unhandled.
+      void tailRead?.catch(() => {});
+      const [sessionResult] = await Promise.allSettled([sessionRead] as const);
       if (!this.isCurrent(generation) || !this.checkIdentity()) return;
       const sessionFailure = sessionResult.status === 'rejected' ? sessionResult.reason : undefined;
       if (sessionFailure instanceof AuthorizationError) throw sessionFailure;
+      if (catchingUp) feedReadyWhenHistoryRequestStarted = Boolean(this.connection);
+      const [tailResult] = await Promise.allSettled([
+        tailRead ?? this.readAfterPages(priorNewestCursor!, controller.signal, generation),
+      ] as const);
+      if (!this.isCurrent(generation) || !this.checkIdentity()) return;
 
       let session: SessionRecord | undefined;
       let sessionError: string | undefined;
