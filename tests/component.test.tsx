@@ -3126,7 +3126,7 @@ describe('conversation surface', () => {
       await waitFor(() => expect(runtime.getSnapshot().historyError).toBe('The request failed'));
       const chat = log.closest<HTMLElement>('.tb-chat')!;
       expect(chat.querySelector('.tb-chat-history-loading')).toBeNull();
-      expect(within(chat).getByRole('alert').textContent).toContain('Earlier messages could not be loaded');
+      expect(within(chat).getByRole('alert').textContent).toBe("Some history couldn't load");
       expect(layout.offset(anchor)).toBe(anchorBeforeFailure);
 
       const afterFailure = layout.scrollTop;
@@ -3280,12 +3280,13 @@ describe('conversation surface', () => {
 
     expect(screen.getByRole('status').textContent).toBe('Reconnecting…');
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByRole('button', { name: /^Retry$/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Retry$/ })).toBeTruthy();
 
     act(() => runtime.update({ liveConnectionState: 'connected' }));
     expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
-    const details = view.container.querySelector('.tb-chat-runtime-notice details');
-    expect(details?.hasAttribute('open')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Details' }).getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    const details = view.container.querySelector('.tb-chat-runtime-notice-details');
     expect(details?.textContent).toContain('Reply ordering: Ordering request failed');
     expect(details?.textContent).toContain('Activity history: Activity request failed');
     expect(details?.textContent).toContain('Tool history: Tool request failed');

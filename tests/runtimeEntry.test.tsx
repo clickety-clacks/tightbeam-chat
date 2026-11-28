@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { RuntimeEntry } from '../examples/RuntimeEntry';
 
 afterEach(() => {
@@ -68,7 +68,9 @@ describe('runtime-configured browser entry', () => {
 
     expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
-    expect(screen.getByText(/No Gateway access is provisioned for the selected conversation/).closest('details')?.open).toBe(false);
+    expect(screen.queryByText(/No Gateway access is provisioned for the selected conversation/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    expect(screen.getByText(/No Gateway access is provisioned for the selected conversation/)).toBeTruthy();
     expect(screen.getByRole('log')).toBeTruthy();
     expect(screen.queryByText('https://other.example')).toBeNull();
     expect(screen.queryByText('agent:other/chat')).toBeNull();
