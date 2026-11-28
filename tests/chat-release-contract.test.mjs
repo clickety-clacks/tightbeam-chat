@@ -134,7 +134,7 @@ describe('release contract', () => {
     expect(previousReleaseTag(['v1.0.0'], 'v1.0.0')).toBeUndefined();
   });
 
-  it('fails the tag job without a true statement confirmed for exactly what is released', () => {
+  function releaseFixture() {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-release-contract-'));
     temporary.push(repo);
     const write = (file, text) => {
@@ -149,56 +149,92 @@ describe('release contract', () => {
     write('scripts/package-chat-release.mjs', "const c = { supportedVersions: ['0.1.16'] };\n");
     write('server/chat-server.mjs', "environment.CHAT_PUBLIC_ORIGIN; '/__chat/version'; '/__chat/upload';\n");
     write('src/store.ts', "const SEEN_KEY = 'seen'; localStorage.setItem(SEEN_KEY, value);\n");
-    const commit = message => {
-      git('add', '-A');
-      git('commit', '-qm', message, '--allow-empty');
-      return git('rev-parse', 'HEAD');
-    };
-    // The notes are committed, then the reviewer's confirmation of that commit, then whatever `after` adds.
-    const release = (tag, fields, { review = reviewed => ({ reviewer: 'reviewer', commit: reviewed, result: 'confirmed' }),
-      after } = {}) => {
-      const entry = { version: tag, items: [{ title: 'T', description: 'D' }], ...fields };
-      write('src/release-notes.json', JSON.stringify([entry]));
-      const reviewed = commit(`${tag} notes`);
-      const confirmation = review?.(reviewed);
-      if (confirmation) write('src/release-notes.json', JSON.stringify([{ ...entry, breakingChangesReview: confirmation }]));
-      commit(`${tag} confirmation`);
-      after?.(entry, confirmation);
-      git('tag', '-f', tag);
-      return spawnSync(process.execPath, ['scripts/assert-chat-release-ref.mjs'], { cwd: repo, encoding: 'utf8', env: {
-        ...process.env, GITHUB_REPOSITORY: 'clickety-clacks/tightbeam-chat', GITHUB_REF_TYPE: 'tag',
-        GITHUB_REF_NAME: tag, GITHUB_REF: `refs/tags/${tag}`, GITHUB_SHA: git('rev-parse', 'HEAD'),
-      } });
-    };
     fs.symlinkSync(path.join(root, 'node_modules'), path.join(repo, 'node_modules'));
     write('.gitignore', 'node_modules\n');
     write('scripts/chat-storage-contract.json', read('scripts/chat-storage-contract.json'));
+    const commit = message => {
+      git('add', '-A');
+      git('commit', '-qm', message);
+    };
     git('init', '-q');
-    const good = { compatibleTightbeam: ['0.1.16'], breakingChanges: 'none' };
-    release('v1.0.0', good);
-    expect(release('v1.0.1', good).status).toBe(0);
-    expect(release('v1.0.2', {}).stderr).toContain('compatibleTightbeam');
-    expect(release('v1.0.2', good, { review: null }).stderr).toContain('needs "breakingChangesReview"');
-    expect(release('v1.0.2', good, { review: sha => ({ reviewer: 'reviewer', commit: sha, result: 'changes' }) }).stderr)
-      .toContain('needs "breakingChangesReview"');
-    expect(release('v1.0.2', good, { review: () => ({ reviewer: 'reviewer', commit: 'f'.repeat(40), result: 'confirmed' }) })
-      .stderr).toContain('is not part of v1.0.2');
-    const laterCode = release('v1.0.2', good, { after: () => {
-      write('src/store.ts', "const SEEN_KEY = 'seen'; localStorage.setItem(SEEN_KEY, value); // later\n");
-      commit('later code');
+    commit('previous release');
+    git('tag', 'v1.0.0');
+
+    return {
+      write,
+      commit,
+      run(fields, { review = reviewed => ({ reviewer: 'reviewer', commit: reviewed, result: 'confirmed' }),
+        after } = {}) {
+        const tag = 'v1.0.1';
+        const notes = { version: tag, items: [{ title: 'T', description: 'D' }], ...fields };
+        write('src/release-notes.json', JSON.stringify([notes]));
+        commit('release notes');
+        const confirmation = review?.(git('rev-parse', 'HEAD'));
+        if (confirmation) {
+          write('src/release-notes.json', JSON.stringify([{ ...notes, breakingChangesReview: confirmation }]));
+          commit('confirmation');
+        }
+        after?.(notes, confirmation);
+        git('tag', tag);
+        return spawnSync(process.execPath, ['scripts/assert-chat-release-ref.mjs'], { cwd: repo, encoding: 'utf8',
+          env: { ...process.env, GITHUB_REPOSITORY: 'clickety-clacks/tightbeam-chat', GITHUB_REF_TYPE: 'tag',
+            GITHUB_REF_NAME: tag, GITHUB_REF: `refs/tags/${tag}`, GITHUB_SHA: git('rev-parse', 'HEAD') } });
+      },
+    };
+  }
+
+  // Each real tag-hook invocation gets its own fixture and test deadline.
+  const good = { compatibleTightbeam: ['0.1.16'], breakingChanges: 'none' };
+  it('accepts the exact independently confirmed release', () => {
+    expect(releaseFixture().run(good).status).toBe(0);
+  });
+
+  it('refuses a missing compatibility statement', () => {
+    const result = releaseFixture().run({});
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('compatibleTightbeam');
+  });
+
+  it.each([
+    ['missing', null],
+    ['changes requested', sha => ({ reviewer: 'reviewer', commit: sha, result: 'changes' })],
+    ['not in tag ancestry', () => ({ reviewer: 'reviewer', commit: 'f'.repeat(40), result: 'confirmed' })],
+  ])('refuses a confirmation that is %s', (name, review) => {
+    const result = releaseFixture().run(good, { review });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(name === 'not in tag ancestry' ? 'is not part of v1.0.1' : 'needs "breakingChangesReview"');
+  });
+
+  it('refuses source changed after review', () => {
+    const fixture = releaseFixture();
+    const result = fixture.run(good, { after: () => {
+      fixture.write('src/store.ts', "const SEEN_KEY = 'seen'; localStorage.setItem(SEEN_KEY, value); // later\n");
+      fixture.commit('later code');
     } });
-    expect(laterCode.stderr).toContain('changed after the review');
-    expect(laterCode.stderr).toContain('src/store.ts');
-    const laterNotes = release('v1.0.2', good, { after: (entry, confirmation) => {
-      write('src/release-notes.json', JSON.stringify([{ ...entry, items: [{ title: 'T', description: 'Changed' }],
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('changed after the review');
+    expect(result.stderr).toContain('src/store.ts');
+  });
+
+  it('refuses notes changed after review', () => {
+    const fixture = releaseFixture();
+    const result = fixture.run(good, { after: (notes, confirmation) => {
+      fixture.write('src/release-notes.json', JSON.stringify([{ ...notes, items: [{ title: 'T', description: 'Changed' }],
         breakingChangesReview: confirmation }]));
-      commit('later notes');
+      fixture.commit('later notes');
     } });
-    expect(laterNotes.stderr).toContain('changed after the review');
-    write('server/chat-server.mjs', "environment.CHAT_PUBLIC_ORIGIN; '/__chat/version';\n");
-    const wrong = release('v1.0.3', good);
-    expect(wrong.status).toBe(1);
-    expect(wrong.stderr).toContain('/__chat/upload is removed or renamed');
-    expect(release('v1.0.3', { ...good, breakingChanges: ['The route /__chat/upload is gone.'] }).status).toBe(0);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('changed after the review');
+  });
+
+  it.each([
+    ['refuses an unreported route removal', 'none', 1],
+    ['accepts a declared route removal', ['The route /__chat/upload is gone.'], 0],
+  ])('%s', (_name, breakingChanges, status) => {
+    const fixture = releaseFixture();
+    fixture.write('server/chat-server.mjs', "environment.CHAT_PUBLIC_ORIGIN; '/__chat/version';\n");
+    const result = fixture.run({ ...good, breakingChanges });
+    expect(result.status).toBe(status);
+    if (status === 1) expect(result.stderr).toContain('/__chat/upload is removed or renamed');
   });
 });
