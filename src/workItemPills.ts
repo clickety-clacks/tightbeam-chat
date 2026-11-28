@@ -46,6 +46,7 @@ export interface WorkItemPill {
 /** One connection accepts this many subscriptions. */
 export const MAX_WORK_ITEM_PILLS = 100;
 const SETTLE_MS = 5_000;
+const TURN_BURST_MS = 250;
 const REREAD_INTERVAL_MS = 120_000;
 const RING_RECHECK_MS = 600_000;
 /** A turn read that failed is tried again, ever less often, while its pill is in view. */
@@ -61,6 +62,8 @@ interface Entry {
   summary: WorkItemSummary;
   batchTurns: Set<number>;
   activityGeneration: number;
+  aggregateTurns: boolean;
+  turnConfirmAt?: number;
   stale: boolean;
   /** Advances with every notice, so a read cannot clear a change it did not see. */
   changes: number;
@@ -176,6 +179,7 @@ export class WorkItemPills {
         if (previous?.get(summary.id) !== summary) {
           if (generation >= entry.activityGeneration && summary.rowVersion >= entry.summary.rowVersion) {
             entry.activityGeneration = generation;
+            entry.aggregateTurns = summary.activeTurnSeqs !== undefined;
             entry.batchTurns = new Set(summary.activeTurnSeqs?.filter(seq => !entry.endedTurns?.has(seq)));
           }
           this.applyRead(entry, summary, this.changesAtRefresh.get(summary.id) ?? 0);
@@ -236,7 +240,7 @@ export class WorkItemPills {
   private add(summary: WorkItemSummary, generation = 0): void {
     const early = this.early.get(summary.id);
     this.early.delete(summary.id);
-    this.entries.set(summary.id, { summary, activityGeneration: generation, endedTurns: early?.ended,
+    this.entries.set(summary.id, { summary, activityGeneration: generation, aggregateTurns: summary.activeTurnSeqs !== undefined, endedTurns: early?.ended,
       batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !early?.ended.has(seq))),
       stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
       unreadTurns: new Set(early?.turns), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(), ringReadAt: 0 });
@@ -362,6 +366,11 @@ export class WorkItemPills {
       entry.stale = true;
       entry.changes += 1;
       entry.lastChangeAt = at;
+    } else if (entry.aggregateTurns) {
+      if (this.inView(change.workItemId)) {
+        entry.unreadTurns.add(change.turnSeq);
+        entry.turnConfirmAt ??= at + TURN_BURST_MS;
+      }
     } else if (change.ended && !entry.runningTurns.has(change.turnSeq) && !this.inView(change.workItemId) &&
         !entry.readingTurns.has(change.turnSeq)) {
       // Never shown as running, so there is nothing to correct when it is seen.
@@ -383,7 +392,7 @@ export class WorkItemPills {
   /** When this marked pill may be read again; Infinity while it may not. */
   private rereadAt(id: string, entry: Entry): number {
     // A missed stretch is settled by the one list read, not item by item.
-    if (!entry.stale || entry.reading || this.gap || !this.connection || !this.inView(id) || this.ringing(entry)) return Infinity;
+    if (!entry.stale || entry.reading || (entry.aggregateTurns && entry.unreadTurns.size > 0) || this.gap || !this.connection || !this.inView(id) || this.ringing(entry)) return Infinity;
     return Math.max(entry.lastChangeAt + SETTLE_MS, entry.lastRereadAt + REREAD_INTERVAL_MS);
   }
 
@@ -410,11 +419,18 @@ export class WorkItemPills {
         next = Math.min(next, entry.tapRunningUntil);
       }
       if (this.connection && this.inView(id)) {
-        if (this.ringing(entry)) {
+        if (!entry.aggregateTurns && this.ringing(entry)) {
           if (entry.ringReadAt + RING_RECHECK_MS <= at) for (const seq of entry.runningTurns) entry.unreadTurns.add(seq);
           else next = Math.min(next, entry.ringReadAt + RING_RECHECK_MS);
         }
-        for (const seq of entry.unreadTurns) {
+        if (entry.aggregateTurns && entry.unreadTurns.size) {
+          entry.turnConfirmAt ??= at + TURN_BURST_MS;
+          if (!entry.reading && !this.gap) {
+            if (entry.turnConfirmAt <= at) this.confirmTurnBurst(id, entry);
+            else next = Math.min(next, entry.turnConfirmAt);
+          }
+        }
+        for (const seq of entry.aggregateTurns ? [] : entry.unreadTurns) {
           const retry = entry.turnRetries.get(seq);
           if (!retry || retry.at <= at) this.readTurn(id, entry, seq);
           else next = Math.min(next, retry.at);
@@ -480,6 +496,47 @@ export class WorkItemPills {
       // Still marked; the interval bounds the next attempt.
       entry.reading = false;
       if (!this.lifetime.signal.aborted) this.pump();
+    });
+  }
+
+  private confirmTurnBurst(id: string, entry: Entry): void {
+    const pending = [...entry.unreadTurns];
+    entry.unreadTurns.clear();
+    entry.turnConfirmAt = undefined;
+    entry.reading = true;
+    entry.lastRereadAt = this.now();
+    const seen = entry.changes;
+    const generation = nextWorkItemActivityGeneration();
+    const connection = this.connection;
+    const restorePending = () => { for (const seq of pending) entry.unreadTurns.add(seq); };
+    this.options.transport.readItem(id, this.lifetime.signal).then(summary => {
+      entry.reading = false;
+      if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
+      if (connection !== this.connection) {
+        restorePending();
+      } else if (!summary) {
+        this.forget(id);
+      } else {
+        if (generation >= entry.activityGeneration && summary.rowVersion >= entry.summary.rowVersion) {
+          if (summary.activeTurnSeqs === undefined) {
+            // Older servers and omitted aggregates keep the existing turn path.
+            entry.aggregateTurns = false;
+            restorePending();
+          } else {
+            entry.activityGeneration = generation;
+            for (const seq of pending) if (entry.endedTurns?.has(seq)) entry.runningTurns.delete(seq);
+            entry.batchTurns = new Set(summary.activeTurnSeqs.filter(seq => !entry.endedTurns?.has(seq)));
+          }
+        }
+        this.applyRead(entry, summary, seen);
+      }
+      this.publish();
+    }, () => {
+      entry.reading = false;
+      if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
+      restorePending();
+      entry.turnConfirmAt = this.now() + TURN_RETRY_MS;
+      this.pump();
     });
   }
 

@@ -94,6 +94,24 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { for (const gateway of gateways.splice(0)) gateway.pills.dispose(); vi.useRealTimers(); });
 
 describe('reads per loaded screen', () => {
+  it('confirms one visible burst with one item read and skips the offscreen burst', async () => {
+    const gateway = await strip(2, { activeTurnSeqs: [] });
+    gateway.see(1);
+    for (let seq = 1; seq <= 10; seq++) {
+      gateway.turn(seq, 1, 'running');
+      gateway.turn(100 + seq, 2, 'running');
+    }
+    gateway.items.set('wi_1', summary(1, { activeTurnSeqs: [10] }));
+    await pass(249);
+    expect(gateway.liveReads).toBe(0);
+    await pass(1);
+    expect(gateway.pill(1).state).toBe('working');
+    expect(gateway.pill(2).state).toBe('held');
+    expect(gateway.itemReads).toEqual(['wi_1']);
+    expect(gateway.turnReads).toEqual([]);
+    expect(gateway.pageReads).toBe(1);
+  });
+
   it.each([10, 50])('paints %i pills from the one page read and nothing else', async (count) => {
     const gateway = await strip(count);
     gateway.see(1, 2, 3);
@@ -172,7 +190,7 @@ describe('states from the one read', () => {
   });
 
   it('preserves tap and notice evidence when the batch reports no recorded assignment tie', async () => {
-    const gateway = await strip(1, { activeTurnSeqs: [11, 22] });
+    const gateway = await strip(1);
     const item = summary(1);
     gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [11]);
     gateway.see(1);
@@ -185,11 +203,11 @@ describe('states from the one read', () => {
     await settle();
     expect(gateway.pill(1).state).toBe('working');
     gateway.turn(22, 1, 'delivered');
-    await settle();
+    await pass(250);
     expect(gateway.pill(1).state).toBe('held');
     expect(gateway.pageReads).toBe(2);
-    expect(gateway.itemReads).toEqual([]);
-    expect(gateway.turnReads).toEqual([22, 11, 22]);
+    expect(gateway.itemReads).toEqual(['wi_1']);
+    expect(gateway.turnReads).toEqual([22]);
   });
 
   it('reconciles a day-old batch snapshot on the existing complete tap after reload', async () => {
