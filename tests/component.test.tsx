@@ -3873,7 +3873,7 @@ describe('conversation surface', () => {
     expect(disclosure.textContent).toContain('fixture transport exception');
   });
 
-  it('pastes image bytes with clipboard text, leaves ordinary text paste native, and reports unreadable clipboard images', async () => {
+  it('pastes image bytes with clipboard text, leaves ordinary text paste native, and reports unreadable clipboard attachments', async () => {
     mockObjectUrls(() => 'blob:pasted-image');
     const runtime = new FakeRuntime('paste-attachments');
     render(<TightbeamChat sessionKey="paste-attachments" adapter={adapterFor(runtime)} />);
@@ -3898,7 +3898,7 @@ describe('conversation surface', () => {
     });
     expect(unreadablePaste.defaultPrevented).toBe(true);
     expect(composer.value).toBe('hello world!');
-    expect(screen.getByRole('alert').textContent).toMatch(/Couldn't read the pasted image/);
+    expect(screen.getByRole('alert').textContent).toMatch(/Couldn't read the pasted attachment/);
     expect(screen.getByRole('button', { name: 'Remove clipboard.png' })).toBeTruthy();
 
     const plainTextPaste = dispatchClipboardPaste(composer, {
@@ -3906,6 +3906,37 @@ describe('conversation surface', () => {
     });
     expect(plainTextPaste.defaultPrevented).toBe(false);
     expect(runtime.attachmentSubmissions).toEqual([]);
+  });
+
+  it.each(['items', 'files', 'both'])('pastes and sends several clipboard attachments from %s', async source => {
+    mockObjectUrls(() => 'blob:clipboard-preview');
+    const runtime = new FakeRuntime('paste-files');
+    render(<TightbeamChat sessionKey="paste-files" adapter={adapterFor(runtime)} />);
+    const composer = screen.getByRole('textbox', { name: 'Message to Research assistant' }) as HTMLTextAreaElement;
+    const files = [
+      new File(['first'], 'same.txt', { type: 'text/plain' }),
+      new File(['image'], 'screenshot.png', { type: 'image/png' }),
+      new File(['other'], 'same.txt', { type: 'text/plain' }),
+    ];
+
+    const paste = dispatchClipboardPaste(composer, {
+      items: source === 'files' ? [] : files.map(file => ({
+        kind: 'file', type: file.type, getAsFile: () => file,
+      })),
+      files: source === 'items' ? [] : files,
+      getData: type => type === 'text/plain' ? 'Clipboard text' : '',
+    });
+    expect(paste.defaultPrevented).toBe(true);
+    expect(composer.value).toBe('Clipboard text');
+    expect(screen.getAllByRole('button', { name: 'Remove same.txt' })).toHaveLength(2);
+    expect(await screen.findByRole('img', { name: 'Preview of screenshot.png' })).toBeTruthy();
+
+    const send = screen.getByRole('button', { name: 'Send message' });
+    await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(send);
+    expect(runtime.attachmentSubmissions).toHaveLength(1);
+    expect(runtime.attachmentSubmissions[0].content).toBe('Clipboard text');
+    expect(runtime.attachmentSubmissions[0].inputs.map(input => input.bytes)).toEqual(files);
   });
 
   it.each([

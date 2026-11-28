@@ -1913,14 +1913,17 @@ const Composer = forwardRef<ComposerHandle, {
 
   const pasteClipboard = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
     const clipboard = event.clipboardData;
-    const imageItems = Array.from(clipboard.items ?? []).filter(item => item.kind === 'file' && item.type.toLowerCase().startsWith('image/'));
+    const fileItems = Array.from(clipboard.items ?? []).filter(item => item.kind === 'file');
+    const listedFiles = Array.from(clipboard.files ?? []);
+    if (!fileItems.length && !listedFiles.length) return;
+    // Browsers can expose the same clipboard entries through both views.
+    // Use one view so distinct files with identical metadata are still kept.
     const clipboardFileErrors: string[] = [];
-    const files = imageItems.length
-      ? imageItems.map(item => {
+    const files = listedFiles.length >= fileItems.length
+      ? listedFiles
+      : fileItems.map(item => {
         try { return item.getAsFile(); } catch (error) { clipboardFileErrors.push(errorReason(error)); return null; }
-      })
-      : Array.from(clipboard.files ?? []).filter(file => file.type.toLowerCase().startsWith('image/'));
-    if (!imageItems.length && !files.length) return;
+      });
     event.preventDefault();
     let textReadError: string | undefined;
     try { pasteIntoDraft(clipboard.getData('text/plain')); }
@@ -1929,12 +1932,13 @@ const Composer = forwardRef<ComposerHandle, {
     const pasted: Array<{ readonly bytes: Blob; readonly filename: string }> = [];
     for (const file of files) {
       if (!file) unreadable++;
-      else pasted.push({ bytes: file, filename: file.name || pastedImageFilename(file) });
+      else pasted.push({ bytes: file, filename: file.name ||
+        (file.type.toLowerCase().startsWith('image/') ? pastedImageFilename(file) : 'Pasted file') });
     }
     addAttachments(pasted);
     if (unreadable || textReadError) {
       const message = [
-        unreadable ? (unreadable === 1 ? "Couldn't read the pasted image." : `Couldn't read ${unreadable} pasted images.`) : '',
+        unreadable ? (unreadable === 1 ? "Couldn't read the pasted attachment." : `Couldn't read ${unreadable} pasted attachments.`) : '',
         textReadError ? "Couldn't read the pasted text." : '',
         'Any readable content was kept. Try pasting again or use Photo/File selection.',
       ].filter(Boolean).join(' ');
