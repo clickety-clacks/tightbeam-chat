@@ -58,7 +58,7 @@ const RECONNECT_MAX_MS = 60_000;
 
 interface Entry {
   summary: WorkItemSummary;
-  batchActive: boolean;
+  batchTurns: Set<number>;
   stale: boolean;
   /** Advances with every notice, so a read cannot clear a change it did not see. */
   changes: number;
@@ -172,7 +172,9 @@ export class WorkItemPills {
       const entry = this.entries.get(summary.id);
       if (entry) {
         if (previous?.get(summary.id) !== summary) {
-          if (summary.rowVersion >= entry.summary.rowVersion) entry.batchActive = summary.hasActiveTurn === true;
+          if (summary.rowVersion >= entry.summary.rowVersion) {
+            entry.batchTurns = new Set(summary.activeTurnSeqs?.filter(seq => !entry.endedTurns?.has(seq)));
+          }
           this.applyRead(entry, summary, this.changesAtRefresh.get(summary.id) ?? 0);
         }
       } else if (this.want(summary.id)) {
@@ -225,7 +227,7 @@ export class WorkItemPills {
   private add(summary: WorkItemSummary): void {
     const turns = this.early.get(summary.id)?.turns;
     this.early.delete(summary.id);
-    this.entries.set(summary.id, { summary, batchActive: summary.hasActiveTurn === true,
+    this.entries.set(summary.id, { summary, batchTurns: new Set(summary.activeTurnSeqs),
       stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
       unreadTurns: new Set(turns), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(), ringReadAt: 0 });
   }
@@ -341,6 +343,7 @@ export class WorkItemPills {
     if (change.kind === 'turn' && change.ended) {
       entry.endedTurns = new Set([...(entry.endedTurns ?? []), change.turnSeq]);
       entry.tapRunning?.delete(change.turnSeq);
+      entry.batchTurns.delete(change.turnSeq);
     }
     if (change.kind === 'item') {
       entry.stale = true;
@@ -481,8 +484,11 @@ export class WorkItemPills {
       if (connection !== this.connection) { entry.unreadTurns.add(seq); this.publish(); return; }
       const running = turn?.status === 'running' && turn.workItemId === id;
       const before = this.ringing(entry);
-      if (running) entry.runningTurns.add(seq);
-      else entry.runningTurns.delete(seq);
+      if (running && !entry.endedTurns?.has(seq)) entry.runningTurns.add(seq);
+      else if (!running) {
+        entry.runningTurns.delete(seq);
+        entry.batchTurns.delete(seq);
+      }
       // A change held back by the ring settles from when the ring ends.
       if (before && !this.ringing(entry) && entry.stale) entry.lastChangeAt = this.now();
       this.publish();
@@ -514,7 +520,7 @@ export class WorkItemPills {
     const next = [...this.entries.values()]
       .sort((a, b) => b.summary.createdAt - a.summary.createdAt || b.summary.id.localeCompare(a.summary.id))
       .map((entry): WorkItemPill => {
-        const batchActive = entry.summary.state === 'open' && entry.batchActive;
+        const batchActive = entry.summary.state === 'open' && entry.batchTurns.size > 0;
         const ringing = batchActive || this.ringing(entry) ||
           (entry.summary.state === 'open' && !!entry.tapRunning?.size && (entry.tapRunningUntil ?? 0) > at);
         return Object.freeze({ id: entry.summary.id, title: entry.summary.title, summary: entry.summary,

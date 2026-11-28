@@ -149,7 +149,7 @@ export interface WorkItemSummary {
   readonly title: string;
   readonly state: string;
   readonly started: boolean;
-  readonly hasActiveTurn?: boolean;
+  readonly activeTurnSeqs?: readonly number[];
   readonly holders: readonly string[];
   readonly failReason: string | null;
   readonly closeReason?: WorkItemCloseReason;
