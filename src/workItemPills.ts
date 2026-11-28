@@ -335,7 +335,6 @@ export class WorkItemPills {
     if (change.kind === 'turn' && change.ended) {
       entry.endedTurns = new Set([...(entry.endedTurns ?? []), change.turnSeq]);
       entry.tapRunning?.delete(change.turnSeq);
-      if (entry.runningTurns.delete(change.turnSeq) && !this.ringing(entry) && entry.stale) entry.lastChangeAt = at;
     }
     if (change.kind === 'item') {
       entry.stale = true;
@@ -474,7 +473,7 @@ export class WorkItemPills {
       entry.turnRetries.delete(seq);
       if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
       if (connection !== this.connection) { entry.unreadTurns.add(seq); this.publish(); return; }
-      const running = turn?.status === 'running' && turn.workItemId === id && !entry.endedTurns?.has(seq);
+      const running = turn?.status === 'running' && turn.workItemId === id;
       const before = this.ringing(entry);
       if (running) entry.runningTurns.add(seq);
       else entry.runningTurns.delete(seq);
