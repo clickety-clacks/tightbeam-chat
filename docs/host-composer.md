@@ -48,7 +48,7 @@ After the selected-session subscription is established and canonical history has
 }
 ```
 
-Those are the six ready fields: `version`, `lifetimeId`, `sessionKey`, `gatewayOrigin`, `agentDisplayName`, and `capabilities`. The event also has its `event` discriminator. No attachment capability is present in V1. No credential, token or device secret is included; model and harness details are omitted from `ready`; a host that wants the model opts into `agent-model`.
+Those are the six ready fields: `version`, `lifetimeId`, `sessionKey`, `gatewayOrigin`, `agentDisplayName`, and `capabilities`. The event also has its `event` discriminator. Attachment capabilities are optional and described below. No credential, token or device secret is included; model and harness details are omitted from `ready`; a host that wants the model opts into `agent-model`.
 
 Chat sends these lifetime events:
 
