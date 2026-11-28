@@ -281,7 +281,7 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
       holder,
       complete: observed.length === open.filter(card => card.holderKey === holder).length &&
         observed.every(({ group }) => group.steps.length > 0 &&
-          group.steps.every(step => step.kind !== 'unreadable' && step.kind !== 'limit' &&
+          group.steps.every(step => (step.kind !== 'unreadable' || step.what === 'time') && step.kind !== 'limit' &&
             step.kind !== 'loop' && !(step.kind === 'running' && step.tied && step.turnSeq === undefined))),
       running: observed.flatMap(({ group: { steps: [first] } }) =>
         first?.kind === 'running' && first.tied && first.turnSeq !== undefined ? [first.turnSeq] : []),
