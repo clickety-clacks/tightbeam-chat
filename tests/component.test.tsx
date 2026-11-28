@@ -3296,6 +3296,45 @@ describe('conversation surface', () => {
     expect(retryTurnEvents).toHaveBeenCalledTimes(1);
   });
 
+  it('retries tools inside the display grace period when activity already failed', () => {
+    vi.useFakeTimers();
+    const runtime = new FakeRuntime('retry-during-tool-grace', {
+      toolCallsEnabled: true,
+      recordEventsError: 'Activity request failed',
+    });
+    const retryToolCalls = vi.fn();
+    const retryRecordEvents = vi.fn(() => runtime.update({ recordEventsError: undefined }));
+    Object.assign(runtime, { retryToolCalls, retryRecordEvents });
+    render(<TightbeamChat sessionKey="retry-during-tool-grace" adapter={adapterFor(runtime)} />);
+
+    act(() => runtime.update({ toolCallsError: 'Tool request failed' }));
+    expect(screen.queryByText(/Tool history:/)).toBeNull();
+    const notice = screen.getByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/ }));
+    expect(retryToolCalls).toHaveBeenCalledTimes(1);
+    expect(retryRecordEvents).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert')).toBe(notice);
+    act(() => runtime.update({ toolCallsError: undefined }));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('continues the same Retry with a failed older page after rebuilding', async () => {
+    const sessionKey = 'retry-session-and-older';
+    const runtime = new FakeRuntime(sessionKey, {
+      sessionError: 'Session request failed',
+      historyError: 'Earlier page request failed',
+      hasOlder: true,
+    });
+    runtime.rebuildSnapshots = [{ sessionError: undefined }];
+    runtime.olderPages = [{ records: [row(sessionKey, 'earlier', 'Earlier message recovered')], provenance: [], hasOlder: false }];
+    render(<TightbeamChat sessionKey={sessionKey} adapter={adapterFor(runtime)} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/ }));
+    expect(await screen.findByText('Earlier message recovered')).toBeTruthy();
+    expect(runtime.rebuildCalls).toBe(1);
+    expect(runtime.loadOlderCalls).toBe(1);
+  });
+
   it('does not render a tool-history warning for a subsecond feed blip that recovers', () => {
     vi.useFakeTimers();
     const runtime = new FakeRuntime('tool-history-blip', { toolCallsEnabled: true, toolCallsLoading: false });

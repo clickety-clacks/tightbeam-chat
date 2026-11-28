@@ -1758,6 +1758,37 @@ describe('framework-independent runtime', () => {
     runtime.dispose();
   });
 
+  it('keeps a failed older cursor and its error through a successful rebuild until the retry settles', async () => {
+    const transport = new ControlledTransport();
+    const originalRead = transport.readOlder;
+    const readOlder = vi.spyOn(transport, 'readOlder');
+    const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
+    try {
+      await runtime.rebuild();
+      transport.olderFailures.push(new Error('Earlier page request failed'));
+      await runtime.loadOlder();
+      const failedCursor = readOlder.mock.calls[0][1];
+
+      await runtime.rebuild({ restart: true });
+      expect(runtime.getSnapshot().historyError).toBe('Earlier page request failed');
+
+      const olderGate = deferred<void>();
+      readOlder.mockImplementationOnce(async (key, before) => {
+        await olderGate.promise;
+        return originalRead(key, before);
+      });
+      const retry = runtime.loadOlder();
+      expect(readOlder.mock.calls.at(-1)?.[1]).toBe(failedCursor);
+      expect(runtime.getSnapshot()).toMatchObject({ historyError: 'Earlier page request failed', loadingOlder: true });
+      olderGate.resolve();
+      await retry;
+      expect(runtime.getSnapshot().historyError).toBeUndefined();
+      expect(runtime.getSnapshot().records.some(record => record.seq === 4)).toBe(true);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
   it('reconciles a late accepted message before an explicit uncertain-send retry', async () => {
     const transport = new ControlledTransport();
     transport.nextSend = async () => ({ outcome: 'uncertain', reason: 'connection-closed-before-acknowledgement' });

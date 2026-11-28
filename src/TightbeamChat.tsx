@@ -2096,6 +2096,7 @@ const Composer = forwardRef<ComposerHandle, {
         {!retryingConversationSnapshot && state.sessionError && <p>Session details: {formatVisibleIds(state.sessionError)}</p>}
         {!retryingConversationSnapshot && state.sessionNotFound && <p>This conversation no longer exists.</p>}
         {!retryingConversationSnapshot && state.conversationError && <p>Conversation history: {formatVisibleIds(state.conversationError)}</p>}
+        {!retryingConversationSnapshot && state.liveError && <p>Connection: {formatVisibleIds(state.liveError)}</p>}
         {state.historyError && <p>Earlier messages: {formatVisibleIds(state.historyError)}</p>}
         <dl>
           <dt>Gateway</dt><dd>{state.targetGateway || 'Unavailable'}</dd>
@@ -3424,7 +3425,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const loadingOlder = state.loadingOlder || state.recordEventsLoading;
   const loadOlder = () => {
     const releasePosition = reading.holdPosition();
-    void runtime.loadOlder().finally(releasePosition);
+    return runtime.loadOlder().finally(releasePosition);
   };
 
   const previousScrollTop = useRef<number | undefined>(undefined);
@@ -3478,13 +3479,18 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const runtimeNoticeIsError = Boolean(terminalNotice || (!reconnecting && historyDetails.length));
   const showConfiguredConversationLink = !reconnecting && configuredConversationHref &&
     (needsReconnect || terminalNotice);
-  const retryHistory = () => {
+  const retryHistory = async () => {
+    const toolError = state.toolCallsEnabled ? state.toolCallsError : undefined;
+    // An outstanding tool failure participates in this retry even if its
+    // standalone warning is still inside the display grace period.
+    if (toolError) setToolCallsErrorAfterGrace(toolError);
     if (needsReconnect || reconnecting) {
-      void runtime.rebuild({ restart: true });
+      await runtime.rebuild({ restart: true });
+      if (state.historyError && runtime.getSnapshot().historyError) await loadOlder();
       return;
     }
-    if (state.historyError && !state.loadingOlder) loadOlder();
-    if (visibleToolCallsError && state.toolCallsEnabled) runtime.retryToolCalls?.();
+    if (state.historyError && !state.loadingOlder) void loadOlder();
+    if (toolError) runtime.retryToolCalls?.();
     if (state.recordEventsError) runtime.retryRecordEvents?.();
     if (state.turnEventsError) runtime.retryTurnEvents?.();
   };

@@ -107,7 +107,7 @@ export class SessionRecordEvents {
     this.controller = controller;
     this.requestedFloor = floor;
     const load: RecordEventLoad = before === undefined ? 'newest' : 'older';
-    this.publish({ recordEventsLoading: true, recordEventsError: undefined }, load);
+    this.publish({ recordEventsLoading: true }, load);
     const pending: SessionRecordEvent[] = [];
     let overlap = before === undefined ? this.historyHead : undefined;
     let head = this.historyHead;
