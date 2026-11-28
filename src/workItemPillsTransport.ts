@@ -1,3 +1,4 @@
+import { WorkItemActivityUnsupported } from './workItemPills';
 import { decodeWorkItemSummary, type Public019Channel } from './public019';
 import type {
   WorkItemBreathing, WorkItemCards, WorkItemQuestion, WorkItemSheetTransport, WorkItemWait, AgentQuestion,
@@ -32,9 +33,13 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
   const responseTimeoutMs = config.responseTimeoutMs ?? 15_000;
   const heartbeatTimeoutMs = config.heartbeatTimeoutMs ?? 45_000;
 
-  async function read(path: string, signal: AbortSignal): Promise<Row | undefined> {
+  async function read(path: string, signal: AbortSignal, includeActivity = false): Promise<Row | undefined> {
     const response = await config.fetch(`${base}/api/${path}`, { method: 'GET', signal, cache: 'no-store' });
     if (response.status === 404) return undefined;
+    if (includeActivity && response.status === 400) {
+      const body: unknown = await response.json().catch(() => undefined);
+      if (isRow(body) && isRow(body.error) && body.error.code === 'invalid_filter') throw new WorkItemActivityUnsupported();
+    }
     if (!response.ok) throw new Error(`Work item read failed with HTTP ${response.status}.`);
     const body: unknown = await response.json();
     if (!isRow(body)) throw new Error('Work item read returned unusable data.');
@@ -47,8 +52,9 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
   };
 
   return {
-    async readItem(id, signal) {
-      const body = await read(one('work-item', id), signal);
+    async readItem(id, signal, includeActivity) {
+      const path = one('work-item', id) + (includeActivity ? '?activeTurnSeqs=true' : '');
+      const body = await read(path, signal, includeActivity);
       return body && decodeWorkItemSummary(body.item);
     },
     async readTurn(seq, signal): Promise<WorkItemTurn | undefined> {

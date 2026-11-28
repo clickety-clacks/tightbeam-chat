@@ -22,9 +22,11 @@ export interface WorkItemChangeConnection {
 }
 
 /** Live reads. Each call makes exactly one Gateway read, for one item or one turn. */
+export class WorkItemActivityUnsupported extends Error {}
+
 export interface WorkItemLiveTransport {
   /** Undefined when the Gateway has no such item for this reader. */
-  readItem(id: string, signal: AbortSignal): Promise<WorkItemSummary | undefined>;
+  readItem(id: string, signal: AbortSignal, includeActivity?: boolean): Promise<WorkItemSummary | undefined>;
   readTurn(seq: number, signal: AbortSignal): Promise<WorkItemTurn | undefined>;
   openChanges(onChange: (change: WorkItemChange) => void, onLost: () => void,
     signal: AbortSignal): Promise<WorkItemChangeConnection>;
@@ -510,7 +512,7 @@ export class WorkItemPills {
     const generation = nextWorkItemActivityGeneration();
     const connection = this.connection;
     const restorePending = () => { for (const seq of pending) entry.unreadTurns.add(seq); };
-    this.options.transport.readItem(id, this.lifetime.signal).then(summary => {
+    this.options.transport.readItem(id, this.lifetime.signal, true).then(summary => {
       entry.reading = false;
       if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
       if (connection !== this.connection) {
@@ -532,10 +534,15 @@ export class WorkItemPills {
         this.applyRead(entry, summary, seen);
       }
       this.publish();
-    }, () => {
+    }, error => {
       entry.reading = false;
       if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
       restorePending();
+      if (error instanceof WorkItemActivityUnsupported) {
+        entry.aggregateTurns = false;
+        this.publish();
+        return;
+      }
       entry.turnConfirmAt = this.now() + TURN_RETRY_MS;
       this.pump();
     });
