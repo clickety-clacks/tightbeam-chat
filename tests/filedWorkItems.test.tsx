@@ -511,7 +511,7 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
   function wired(active = false) {
     const list: Array<{ limit: number; before?: string; ids?: readonly string[] }> = [];
     const live = { item: 0, turn: 0 };
-    const state = { failList: false };
+    const state = { failList: false, total: 3 };
     const summary = (n: number): WorkItemSummary => ({ ...item(n), started: true, holders: ['agent:a'],
       ...(active ? { activeTurnSeqs: [] } : {}) });
     let emit: (change: { kind: 'turn'; workItemId: string; turnSeq: number; ended: boolean; assignmentId: string }) => void = () => {};
@@ -531,7 +531,8 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
     reader = new FiledWorkItems('selected', async (_key, options) => {
       list.push(options);
       if (state.failList) throw new Error('unavailable');
-      const rows = options.ids ? options.ids.map(id => summary(Number(id.slice(3)))) : [3, 2, 1].map(summary);
+      const rows = options.ids ? options.ids.map(id => summary(Number(id.slice(3))))
+        : Array.from({ length: Math.min(options.limit, state.total) }, (_, k) => summary(state.total - k));
       return { items: rows, oldestCursor: null, hasOlder: false };
     }, items => pills.setItems(items), ids => pills.watch(ids));
     const stop = () => { reader.stop(); pills.dispose(); };
@@ -564,13 +565,14 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       await flush();
       run.pills.setVisible(new Set(['wi_1', 'wi_2', 'wi_3']));
       run.state.failList = true;
-      run.reader().sync(range(1, 3), 'newest');
+      run.state.total = 4;
+      run.reader().sync(range(1, 4), 'newest');
       await flush();
       expect(run.list).toHaveLength(2);
       run.state.failList = false;
       run.lose();
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(run.list).toEqual([{ limit: 3, before: undefined }, { limit: 3, before: undefined }, { limit: 3, before: undefined }]);
+      expect(run.list).toEqual([{ limit: 3, before: undefined }, { limit: 1, before: undefined }, { limit: 1, before: undefined }]);
       await vi.advanceTimersByTimeAsync(120_000);
       expect([run.list.length, run.live.item, run.live.turn]).toEqual([3, 0, 0]);
     } finally { run.stop(); }
@@ -606,6 +608,7 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       run.lose();
       await vi.advanceTimersByTimeAsync(1_000);
       run.state.failList = false;
+      run.state.total = 4;
       run.reader().sync(range(1, 4), 'newest');
       await flush();
       await vi.advanceTimersByTimeAsync(60_000);
@@ -620,8 +623,10 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       await flush();
       run.pills.setVisible(new Set(['wi_1']));
       run.state.failList = true;
-      run.reader().sync(range(1, 3), 'newest');
+      run.state.total = 4;
+      run.reader().sync(range(1, 4), 'newest');
       await flush();
+      expect(run.list).toHaveLength(2);
       for (let seq = 1; seq <= 10; seq++) run.emit({ kind: 'turn', workItemId: 'wi_1', turnSeq: seq, ended: false, assignmentId: 'asg_1' });
       await vi.advanceTimersByTimeAsync(250);
       expect([run.live.item, run.live.turn]).toEqual([1, 0]);
