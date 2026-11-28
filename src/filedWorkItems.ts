@@ -51,6 +51,8 @@ export class FiledWorkItems {
   private owedNewest = false;
   /** When the last list retry was sent; retries stay 30 s apart. */
   private lastRetryAt = -Infinity;
+  /** A retry read is queued or in flight. */
+  private retrying = false;
   /** When a list read last failed. */
   private lastFailureAt = -Infinity;
   /** Visible rows a resync or refresh could not read; settled only by a response that answers for them. */
@@ -125,7 +127,8 @@ export class FiledWorkItems {
 
   /** The pills store asks: a pending list retry will read this row, so it should not read it alone. */
   covers(id: string): boolean {
-    return this.owedRows.has(id);
+    // Only while a retry is armed or running; otherwise the pill's own refresh applies.
+    return this.owedRows.has(id) && (this.retryTimer !== undefined || this.retrying);
   }
 
   /**
@@ -135,7 +138,14 @@ export class FiledWorkItems {
    */
   private runOwed(): void {
     this.failedAt = -Infinity;
+    this.retrying = true;
     this.enqueue(async () => {
+      try { await this.runOwedNow(); } finally { this.retrying = false; this.scheduleRetry(); }
+    }, true);
+  }
+
+  private async runOwedNow(): Promise<void> {
+    {
       // Decide the scope when the request is about to start: a read queued ahead may have
       // answered rows, and rows may have left view meanwhile.
       const owedNewest = this.owedNewest;
@@ -159,7 +169,7 @@ export class FiledWorkItems {
       }
       const outside = rows.filter(id => at(id) < 0);
       if (outside.length) await this.readSubset(new Set(outside));
-    }, true);
+    }
   }
 
   /** A successful read settles exactly the rows it answered for: returned, or absent from a complete scan. */
@@ -172,6 +182,8 @@ export class FiledWorkItems {
     }
     for (const id of returned) { this.owedRows.delete(id); this.failedSubset.delete(id); }
     if (!this.owedNewest && !this.owedRows.size) this.cancelRetry();
+    // A partial answer leaves rows owed: keep one bounded retry armed for them.
+    else if (!this.retrying) this.scheduleRetry();
     const after = this.hasFailedCoverage || this.failedSubset.size > 0;
     if (before !== after) this.onFailureChange?.(after);
   }
