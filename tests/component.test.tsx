@@ -2001,7 +2001,7 @@ describe('conversation surface', () => {
     expect(reconnecting.textContent).toContain('Reconnecting…');
     expect(reconnecting.classList.contains('tb-chat-caption-neutral')).toBe(true);
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByText(/HTTP 502/).closest('details')?.open).toBe(false);
+    expect(screen.getByText('Details', { selector: 'summary' }).closest('details')?.open).toBe(false);
     expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Open the configured conversation' })).toBeNull();
 

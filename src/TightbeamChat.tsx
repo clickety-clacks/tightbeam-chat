@@ -3767,7 +3767,6 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           {showConfiguredConversationLink && <a href={configuredConversationHref}>Open the configured conversation</a>}
         </details>}
     </div>}
-    </div>}
     <div className="tb-chat-viewport" data-latest-control-visible={reading.showLatest && !reading.hideLatestControl ? 'true' : undefined}
       ref={viewport} onScroll={handleScroll} role="log" tabIndex={-1}
       onWheel={(event) => { reading.interrupt(); if (event.deltaY !== 0) reading.noteUserScroll(); }}
