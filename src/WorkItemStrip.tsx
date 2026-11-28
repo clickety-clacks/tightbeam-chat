@@ -267,7 +267,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       if (data) {
         const running = data.groups.flatMap(({ steps: [step] }) =>
           step?.kind === 'running' && step.tied && step.turnSeq !== undefined ? [step.turnSeq] : []);
-        pills.acceptRead(data.item, seen, running);
+        pills.acceptRead(data.item, seen, running, data.assignmentRunning);
       }
     }, () => { if (!controller.signal.aborted) setState({ status: 'failed' }); });
     return () => controller.abort();
@@ -327,8 +327,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     if (tap && !data) setState({ status: 'updated' });
   }, [tap, data]);
   const base = item && item !== summary ? workItemBaseState(item) : pill?.state ?? 'held';
-  const shown: ShownState = item?.state === 'open' && pill?.batchActive
-    ? 'working' : (data && foundState({ ...data, groups: currentGroups })) ?? base;
+  const shown: ShownState = (data && foundState({ ...data, groups: currentGroups })) ??
+    (item?.state === 'open' && pill?.batchActive ? 'working' : base);
   const ended = base === 'done' ? `${stateText(base, false, item)}.` : item && endings[base];
   const canUseId = state.status !== 'gone' && item && isWorkItemId(id);
   const shortId = formatVisibleIds(id);

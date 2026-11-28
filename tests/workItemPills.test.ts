@@ -160,6 +160,18 @@ describe('states from the one read', () => {
     expect(gateway.turnReads).toEqual([22, 11, 22]);
   });
 
+  it('reconciles a day-old batch snapshot on the existing complete tap after reload', async () => {
+    const gateway = await strip(1, { activeTurnSeqs: [11, 22] });
+    await pass(86_400_000);
+    const item = summary(1);
+    expect(gateway.pill(1).state).toBe('working');
+    gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), []);
+    expect(gateway.pill(1).state).toBe('working');
+    gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [], []);
+    expect(gateway.pill(1).state).toBe('held');
+    expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
+  });
+
   it('removes only the matching batch turn and ignores an older in-flight snapshot', async () => {
     const gateway = await strip(1, { activeTurnSeqs: [11, 22] });
     const item = summary(1);

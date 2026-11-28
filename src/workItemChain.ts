@@ -89,6 +89,7 @@ export interface WorkItemSheetData {
   readonly questions: readonly (WorkItemQuestion & { readonly asker: string })[] | undefined;
   readonly groups: readonly ChainGroup[];
   readonly moreHolders: number;
+  readonly assignmentRunning?: readonly number[];
   readonly reads: number;
 }
 
@@ -226,11 +227,18 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
     return { kind: 'idle', agent: await name(holder), title, endedAt: state.turn?.endedAt ?? null };
   }
 
+  const assignmentActivity = new Map<string, number | null>();
   async function followCard(card: { readonly id: string; readonly holderKey: string | null }): Promise<ChainGroup> {
     const holder = card.holderKey;
     const steps = await (async (): Promise<readonly ChainStep[]> => {
       const visited = new Set([item.id]);
       const state = await readBreathing('assignment', card.id);
+      if (state?.reason === 'running_turn' && state.turn?.seq != null) {
+        assignmentActivity.set(card.id, state.turn.seq);
+      } else if (state && (IDLE_REASONS.has(state.reason) || state.reason === 'pending_wake' ||
+          state.reason === 'queued_turn' || state.reason === 'holder_retired')) {
+        assignmentActivity.set(card.id, null);
+      }
       const question = asked.find((row) => row.assignmentId === card.id);
       if (state?.reason !== 'running_turn' && state?.reason !== 'queued_turn' && question) {
         const agent = await name(holder);
@@ -260,7 +268,9 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
   const groups = onePerChain(followed);
   const seen = new Set(shown.map((card) => card.holderKey ?? card.id));
   const moreHolders = new Set(open.map((card) => card.holderKey ?? card.id).filter((key) => !seen.has(key))).size;
-  return { item, questions, groups, moreHolders, reads };
+  const assignmentRunning = assignmentActivity.size === open.length
+    ? [...assignmentActivity.values()].filter((seq): seq is number => seq !== null) : undefined;
+  return { item, questions, groups, moreHolders, reads, ...(assignmentRunning && { assignmentRunning }) };
 }
 
 /** An agent's several cards repeat what it is doing. Show each chain once, and what it did not tie to this item only if nothing is tied. */

@@ -194,13 +194,17 @@ export class WorkItemPills {
   }
 
   /** A tap read this item; use it rather than reading it again. */
-  acceptRead(summary: WorkItemSummary, seen: number, running: readonly number[]): void {
+  acceptRead(summary: WorkItemSummary, seen: number, running: readonly number[], assignmentRunning?: readonly number[]): void {
     const entry = this.entries.get(summary.id);
     if (!entry) return;
     const current = entry.changes === seen &&
       summary.rowVersion >= entry.summary.rowVersion;
     this.applyRead(entry, summary, seen);
     if (current) {
+      if (assignmentRunning) {
+        const confirmed = new Set(assignmentRunning);
+        for (const seq of entry.batchTurns) if (!confirmed.has(seq)) entry.batchTurns.delete(seq);
+      }
       // Tap evidence can drive the label, but must not seed turn rechecks.
       entry.tapRunning = new Set(running.filter(seq => !entry.endedTurns?.has(seq)));
       entry.tapRunningUntil = entry.tapRunning.size ? this.now() + RING_RECHECK_MS : undefined;

@@ -268,7 +268,8 @@ function pillWorkItem(value) {
   return {
     id: value.id, title: value.title, state: textOrNull(value.state), started: value.started === true,
     holders: textList(value.holders), failReason: textOrNull(value.failReason),
-    ...(Array.isArray(value.activeTurnSeqs) && value.activeTurnSeqs.every(seq => Number.isSafeInteger(seq) && seq > 0)
+    ...(Array.isArray(value.activeTurnSeqs) && value.activeTurnSeqs.length <= 32 &&
+      value.activeTurnSeqs.every((seq, index, all) => Number.isSafeInteger(seq) && seq > 0 && (index === 0 || all[index - 1] < seq))
       ? { activeTurnSeqs: value.activeTurnSeqs } : {}),
     ...('closeReason' in value ? { closeReason: textOrNull(value.closeReason) } : {}),
     createdAt: numberOrNull(value.createdAt), rowVersion: numberOrNull(value.rowVersion),

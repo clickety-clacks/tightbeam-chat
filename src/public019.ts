@@ -381,7 +381,8 @@ export function decodeWorkItemSummary(value: unknown): WorkItemSummary {
   const closeReason = row.closeReason;
   return Object.freeze({ id: requiredString(row, 'id'), title: requiredString(row, 'title'),
     state, started: row.started === true,
-    ...(Array.isArray(row.activeTurnSeqs) && row.activeTurnSeqs.every(seq => Number.isSafeInteger(seq) && seq > 0)
+    ...(Array.isArray(row.activeTurnSeqs) && row.activeTurnSeqs.length <= 32 &&
+      row.activeTurnSeqs.every((seq, index, all) => Number.isSafeInteger(seq) && seq > 0 && (index === 0 || all[index - 1] < seq))
       ? { activeTurnSeqs: row.activeTurnSeqs } : {}),
     ...(state === 'closed' && (closeReason === 'completed' || closeReason === 'canceled' || closeReason === 'superseded')
       ? { closeReason } : {}),
