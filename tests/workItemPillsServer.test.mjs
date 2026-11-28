@@ -190,3 +190,13 @@ describe('work item pill routes', () => {
       value: { type: 'auth', token: 'fixture-token', asUser: 'example-user' } });
   });
 });
+
+describe('long sent prompt clamp configuration', () => {
+  it('is on unless the flag is exactly 0', async () => {
+    for (const [value, expected] of [[undefined, true], ['1', true], ['true', true], ['0', undefined]]) {
+      const chat = await service(() => ({ body: {} }), value ? { CHAT_LONG_PROMPT_CLAMP: value } : {});
+      const { body } = await chat.get('/chat-config.json');
+      expect(body.longPromptClampEnabled).toBe(expected);
+    }
+  });
+});
