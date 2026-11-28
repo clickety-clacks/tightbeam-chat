@@ -76,6 +76,31 @@ describe('a tap follows the waits', () => {
     expect(data.assignmentRunning).toBeUndefined();
     expect(data.holderActivity).toEqual([{ holder: 'agent:1', running: [], complete: false }]);
   });
+  it('takes a waiting card as directly read even when its wait record cannot be read', async () => {
+    const fake = new Fake(item(1));
+    fake.states.set('asg_1', pending('w_missing'));
+    const data = await fake.open();
+    expect(kinds(data.groups[0].steps)).toEqual(['unreadable']);
+    expect(data.holderActivity).toEqual([{ holder: 'agent:1', running: [], complete: true }]);
+    expect(data.assignmentRunning).toEqual([]);
+  });
+  it('does not take a readable question as a reading of the card it was raised on', async () => {
+    const fake = new Fake(item(1));
+    fake.states.set('asg_1', { reason: 'unknown_reason', holders: [] });
+    fake.asked = [{ question: 'Ready?', assignmentId: 'asg_1', raiserSessionKey: 'agent:1', expecterSessionKey: 'agent:2', raisedAt: 1 }];
+    const data = await fake.open();
+    expect(data.groups[0].steps[0]).toMatchObject({ kind: 'wait', tied: true });
+    expect(data.holderActivity).toEqual([{ holder: 'agent:1', running: [], complete: false }]);
+    expect(data.assignmentRunning).toBeUndefined();
+  });
+  it('reads an idle card’s holder session for a turn on this item', async () => {
+    const fake = new Fake(item(1));
+    fake.states.set('agent:1', running('agent:1', uuid(1)));
+    const data = await fake.open();
+    expect(data.holderActivity).toEqual([{ holder: 'agent:1', running: [5], complete: true }]);
+    fake.states.set('agent:1', { reason: 'unknown_reason', holders: [] });
+    expect((await fake.again()).holderActivity).toEqual([{ holder: 'agent:1', running: [], complete: false }]);
+  });
   it('records a turn read through an open card as tied even without a job reference', async () => {
     const fake = new Fake(item(1));
     fake.states.set('asg_1', { ...running('agent:1', ''), turn: { seq: 22, sessionKey: 'agent:1', workItemId: null, startedAt: NOW, endedAt: null } });

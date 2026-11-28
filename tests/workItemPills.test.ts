@@ -10,7 +10,9 @@ const mapOf = (items: readonly WorkItemSummary[]) => new Map(items.map((item) =>
 /** Counts every Gateway read a strip makes, and plays the change connection. */
 class FakeGateway {
   items = new Map<string, WorkItemSummary>();
-  turns = new Map<number, { workItemId: string | null; status: string }>();
+  turns = new Map<number, { workItemId: string | null; status: string | null }>();
+  /** Turns the Gateway answers with no row. */
+  missingTurns = new Set<number>();
   pageReads = 0;
   readonly refreshScopes: Array<readonly string[] | undefined> = [];
   itemReads: string[] = [];
@@ -46,6 +48,7 @@ class FakeGateway {
         }
         const seq = Number(id);
         this.turnReads.push(seq);
+        if (this.missingTurns.has(seq)) return new Response(JSON.stringify({ error: {} }), { status: 404 });
         return new Response(JSON.stringify({ turn: { seq, sessionKey: 'agent:a', ...this.turns.get(seq) } }));
       },
       openAuthenticatedWorkChanges: async () => {
@@ -387,6 +390,72 @@ describe('states from the one read', () => {
       expect(gateway.turnReads).toEqual([22, 22]);
       expect(gateway.pill(1).state).toBe('held');
       expect(gateway.pill(1).endedTurns?.has(22)).toBe(true);
+    });
+
+    it('keeps each confirmed turn on its own ten-minute recheck however often other turns are read', async () => {
+      const gateway = await tapAndDrop(null, 'running');
+      gateway.turns.set(22, { workItemId: null, status: 'delivered' });
+      let elapsed = 0;
+      for (const seq of [31, 32]) {
+        await pass(290_000);
+        gateway.turn(seq, 1, 'running');
+        await pass(500);
+        gateway.turn(seq, 1, 'delivered');
+        await pass(500);
+        elapsed += 291_000;
+      }
+      expect(gateway.turnReads).toEqual([22, 31, 31, 32, 32]);
+      expect(gateway.pill(1).state).toBe('working');
+      await pass(600_001 - elapsed);
+      expect(gateway.turnReads).toEqual([22, 31, 31, 32, 32, 22]);
+      expect(gateway.pill(1).state).toBe('held');
+      expect(gateway.itemReads).toEqual(['wi_1', 'wi_1']);
+      expect(gateway.pageReads).toBe(2);
+    });
+
+    it('leaves a matching-reference turn to its end notice on a capable batch', async () => {
+      const gateway = await tapAndDrop('wi_1', 'running');
+      await pass(1_800_000);
+      expect(gateway.turnReads).toEqual([22]);
+      expect(gateway.pill(1).state).toBe('working');
+      gateway.turn(22, 1, 'delivered');
+      await pass(250);
+      expect(gateway.turnReads).toEqual([22, 22]);
+      expect(gateway.pill(1).state).toBe('held');
+    });
+
+    it.each(['no status', 'no row'])('keeps a known running turn through a lookup with %s and recovers in view', async answer => {
+      const gateway = await tapAndDrop(null, 'running');
+      if (answer === 'no row') gateway.missingTurns.add(22);
+      else gateway.turns.set(22, { workItemId: null, status: null });
+      await pass(600_001);
+      expect(gateway.turnReads).toEqual([22, 22]);
+      expect(gateway.pill(1).state).toBe('working');
+      expect(gateway.pill(1).endedTurns?.has(22)).not.toBe(true);
+      gateway.missingTurns.clear();
+      gateway.turns.set(22, { workItemId: null, status: 'running' });
+      await pass(60_000);
+      expect(gateway.turnReads).toEqual([22, 22, 22]);
+      expect(gateway.pill(1).state).toBe('working');
+      gateway.turns.set(22, { workItemId: null, status: 'delivered' });
+      await pass(600_000);
+      expect(gateway.turnReads).toEqual([22, 22, 22, 22]);
+      expect(gateway.pill(1).state).toBe('held');
+      gateway.see();
+      await pass(3_600_000);
+      expect(gateway.turnReads).toHaveLength(4);
+      expect([gateway.itemReads.length, gateway.pageReads]).toEqual([0, 2]);
+    });
+
+    it('gains nothing from an inconclusive lookup of a turn never known to run', async () => {
+      const gateway = await strip(1, { activeTurnSeqs: [] });
+      gateway.see(1);
+      gateway.missingTurns.add(33);
+      gateway.notice('turn.started', { workItemId: 'wi_1', turnSeq: 33 });
+      await pass(250);
+      expect(gateway.pill(1).state).toBe('held');
+      await pass(3_600_000);
+      expect(gateway.turnReads).toEqual([33]);
     });
 
     it('does not make a job-reference-less turn this item’s without a tap tie', async () => {

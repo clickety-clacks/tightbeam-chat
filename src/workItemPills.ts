@@ -90,7 +90,12 @@ interface Entry {
   readingTurns: Set<number>;
   /** When a turn whose read failed may be tried again. */
   turnRetries: Map<number, { readonly at: number; readonly delay: number }>;
-  ringReadAt: number;
+  /** When each confirmed turn was last looked up; a periodic recheck is due ten minutes after its own read. */
+  turnReadAt: Map<number, number>;
+  /** Confirmed turns whose lookup carried no job reference, so no item-linked end will announce them. */
+  noJobRef: Set<number>;
+  /** Turns once read or tapped as running and not since read as ended; an inconclusive lookup leaves them unresolved. */
+  knownRunning: Set<number>;
 }
 
 export interface WorkItemPillsOptions {
@@ -250,6 +255,7 @@ export class WorkItemPills {
         for (const seq of running) {
           if (!entry.endedTurns?.has(seq) && !observed.has(seq)) turns.set(seq, { holder: undefined, until });
         }
+        for (const seq of turns.keys()) entry.knownRunning.add(seq);
       }
     }
     this.publish();
@@ -277,7 +283,8 @@ export class WorkItemPills {
     this.entries.set(summary.id, { summary, activityGeneration: generation, aggregateTurns: summary.activeTurnSeqs !== undefined, endedTurns: early?.ended,
       batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !early?.ended.has(seq))), tapTurns: new Map(), assignmentTies: new Set(), independentTurns: new Set([...(early?.turns ?? [])].filter(([, assignment]) => assignment === null).map(([seq]) => seq)),
       stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
-      unreadTurns: new Set(early?.turns.keys()), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(), ringReadAt: 0 });
+      unreadTurns: new Set(early?.turns.keys()), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(),
+      turnReadAt: new Map(), noJobRef: new Set(), knownRunning: new Set() });
   }
 
   private applyRead(entry: Entry, summary: WorkItemSummary, seen: number): void {
@@ -459,12 +466,16 @@ export class WorkItemPills {
     for (const [id, entry] of this.entries) {
       for (const turn of entry.tapTurns.values()) if (turn.until > at) next = Math.min(next, turn.until);
       if (this.connection && this.inView(id)) {
-        // Turns read without a job reference publish no item-linked end, so they
-        // are rechecked like every ring on an older Gateway.
-        const recheck = entry.aggregateTurns ? [...entry.runningTurns].filter(seq => entry.assignmentTies.has(seq)) : [...entry.runningTurns];
-        if (recheck.length && entry.summary.state === 'open') {
-          if (entry.ringReadAt + RING_RECHECK_MS <= at) for (const seq of recheck) entry.unreadTurns.add(seq);
-          else next = Math.min(next, entry.ringReadAt + RING_RECHECK_MS);
+        // A confirmed turn whose end no notice will announce is looked up again ten
+        // minutes after its own last lookup: every ring on an older Gateway, and
+        // turns without a job reference on a capable one.
+        if (entry.summary.state === 'open') {
+          for (const seq of entry.runningTurns) {
+            if (entry.aggregateTurns && !entry.noJobRef.has(seq)) continue;
+            const dueAt = (entry.turnReadAt.get(seq) ?? 0) + RING_RECHECK_MS;
+            if (dueAt <= at) entry.unreadTurns.add(seq);
+            else next = Math.min(next, dueAt);
+          }
         }
         if (entry.unreadTurns.size && !entry.reading && !entry.readingTurns.size && !this.gap) {
           const aggregate = entry.aggregateTurns && [...entry.unreadTurns].some(seq => !entry.independentTurns.has(seq));
@@ -616,24 +627,46 @@ export class WorkItemPills {
     const tried = entry.turnRetries.get(seq);
     entry.unreadTurns.delete(seq);
     entry.readingTurns.add(seq);
-    entry.ringReadAt = this.now();
+    entry.turnReadAt.set(seq, this.now());
     const connection = this.connection;
+    const retry = () => {
+      if (!entry.unreadTurns.has(seq)) {
+        const delay = Math.min(tried ? tried.delay * 2 : TURN_RETRY_MS, RING_RECHECK_MS);
+        entry.unreadTurns.add(seq);
+        entry.turnRetries.set(seq, { at: this.now() + delay, delay });
+      }
+      this.pump();
+    };
     this.options.transport.readTurn(seq, this.lifetime.signal).then((turn) => {
       entry.readingTurns.delete(seq);
-      entry.turnRetries.delete(seq);
       if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
-      if (connection !== this.connection) { entry.unreadTurns.add(seq); this.publish(); return; }
+      if (connection !== this.connection) { entry.turnRetries.delete(seq); entry.unreadTurns.add(seq); this.publish(); return; }
+      // No row, or a row without a status, answers nothing. A turn already known
+      // to be running keeps its last answer, running, and is looked up again on
+      // the failure backoff while in view; an unknown one gains nothing.
+      if ((!turn || turn.status === null) && entry.knownRunning.has(seq) && !entry.endedTurns?.has(seq)) {
+        entry.runningTurns.add(seq);
+        this.publish();
+        retry();
+        return;
+      }
+      entry.turnRetries.delete(seq);
       // A turn this item's open card was read running keeps that tie when the
       // turn itself carries no job reference. Another item's reference, or no
       // answer, never makes a turn this item's.
       const ours = turn !== undefined && (turn.workItemId === id || (turn.workItemId === null && entry.assignmentTies.has(seq)));
       const running = ours && turn?.status === 'running';
       const before = this.ringing(entry);
-      if (running && !entry.endedTurns?.has(seq)) entry.runningTurns.add(seq);
-      else if (!running) {
+      if (running && !entry.endedTurns?.has(seq)) {
+        entry.runningTurns.add(seq);
+        entry.knownRunning.add(seq);
+        if (turn?.workItemId === null) entry.noJobRef.add(seq);
+        else entry.noJobRef.delete(seq);
+      } else if (!running) {
         entry.independentTurns.delete(seq);
         entry.runningTurns.delete(seq);
         entry.batchTurns.delete(seq);
+        this.forgetTurn(entry, seq);
       }
       // A turn read as finished has ended wherever it is shown, the open sheet included.
       if (turn?.status && TERMINAL_TURN.has(turn.status)) this.endTurn(entry, seq);
@@ -644,12 +677,7 @@ export class WorkItemPills {
       // The ring keeps its last read answer. A notice that came meanwhile is tried at once.
       entry.readingTurns.delete(seq);
       if (this.lifetime.signal.aborted) return;
-      if (!entry.unreadTurns.has(seq)) {
-        const delay = Math.min(tried ? tried.delay * 2 : TURN_RETRY_MS, RING_RECHECK_MS);
-        entry.unreadTurns.add(seq);
-        entry.turnRetries.set(seq, { at: this.now() + delay, delay });
-      }
-      this.pump();
+      retry();
     });
   }
 
@@ -658,6 +686,13 @@ export class WorkItemPills {
     entry.tapTurns.delete(seq);
     entry.batchTurns.delete(seq);
     entry.assignmentTies.delete(seq);
+    this.forgetTurn(entry, seq);
+  }
+
+  private forgetTurn(entry: Entry, seq: number): void {
+    entry.knownRunning.delete(seq);
+    entry.noJobRef.delete(seq);
+    entry.turnReadAt.delete(seq);
   }
 
   private forget(id: string): void {
