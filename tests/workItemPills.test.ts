@@ -462,29 +462,28 @@ describe('states from the one read', () => {
       };
       const idleB = { holder: 'agent:b', running: [], complete: true };
 
-      it.each(['an idle holder', 'a current wait'])('lets a newer complete tap of %s void it before a 404 lookup', async () => {
+      it.each(['an idle holder', 'a current wait'])('lets a newer complete tap of %s void it and its pending lookup', async () => {
         const { gateway, item } = await tapB();
         gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [], [], undefined, [idleB], []);
         expect(gateway.pill(1).state).toBe('held');
         gateway.see(1);
         await settle();
         expect(gateway.refreshScopes).toEqual([['wi_1']]);
-        expect(gateway.turnReads).toEqual([22]);
-        expect(gateway.pill(1).state).toBe('held');
+        expect(gateway.turnReads).toEqual([]);
         await pass(820_000);
         expect(gateway.pill(1).state).toBe('held');
-        expect([gateway.pageReads, gateway.itemReads.length, gateway.turnReads.length]).toEqual([2, 0, 1]);
+        expect([gateway.pageReads, gateway.itemReads.length, gateway.turnReads.length]).toEqual([2, 0, 0]);
       });
 
-      it('lets a holder replacement void it before a 404 lookup', async () => {
+      it('lets a holder replacement void it and its pending lookup', async () => {
         const { gateway, item } = await tapB();
         gateway.items.set(item.id, { ...item, holders: ['agent:c'], rowVersion: 2 });
         gateway.see(1);
         await settle();
-        expect(gateway.turnReads).toEqual([22]);
+        expect(gateway.turnReads).toEqual([]);
         await pass(820_000);
         expect(gateway.pill(1).state).toBe('held');
-        expect([gateway.pageReads, gateway.itemReads.length, gateway.turnReads.length]).toEqual([2, 0, 1]);
+        expect([gateway.pageReads, gateway.itemReads.length, gateway.turnReads.length]).toEqual([2, 0, 0]);
       });
 
       it.each(['an idle holder', 'a current wait', 'a holder replacement'])('cancels the pending retry when %s lands after a 404 lookup kept it', async kind => {
