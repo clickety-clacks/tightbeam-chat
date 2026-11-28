@@ -139,6 +139,38 @@ describe('reads per loaded screen', () => {
 });
 
 describe('states from the one read', () => {
+  it('honors ends received after watch but before the first page resolves', async () => {
+    const item = summary(1, { activeTurnSeqs: [11, 22] });
+    const gateway = new FakeGateway([item]);
+    gateways.push(gateway);
+    await gateway.pills.watch([item.id]);
+    gateway.turn(11, 1, 'delivered');
+    gateway.turn(22, 1, 'delivered');
+    gateway.readPage();
+    expect(gateway.pill(1).state).toBe('held');
+    expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
+  });
+
+  it.each([false, true])('orders list and complete tap activity by request start (newer list: %s)', async newerList => {
+    const item = summary(1, { activeTurnSeqs: [11, 22] });
+    const gateway = await strip(1, item);
+    const { nextWorkItemActivityGeneration: next } = await import('../src/workItemActivity');
+    const older = next();
+    const newer = next();
+    const seen = gateway.pills.changesSeen(item.id);
+    if (newerList) {
+      gateway.pills.setItems(mapOf([{ ...item, activeTurnSeqs: [33] }]), newer);
+      gateway.pills.acceptRead(item, seen, [], [], older);
+      expect(gateway.pill(1).state).toBe('working');
+      gateway.turn(33, 1, 'delivered');
+    } else {
+      gateway.pills.acceptRead(item, seen, [], [], newer);
+      gateway.pills.setItems(mapOf([{ ...item, activeTurnSeqs: [11, 22] }]), older);
+    }
+    expect(gateway.pill(1).state).toBe('held');
+    expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
+  });
+
   it('preserves tap and notice evidence when the batch reports no recorded assignment tie', async () => {
     const gateway = await strip(1, { activeTurnSeqs: [11, 22] });
     const item = summary(1);

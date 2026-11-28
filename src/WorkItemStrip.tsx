@@ -1,3 +1,4 @@
+import { nextWorkItemActivityGeneration } from './workItemActivity';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { formatVisibleIds } from './activityPresentation';
 import { stripProvenanceMarkup } from './displayText';
@@ -260,6 +261,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     const controller = new AbortController();
     setState({ status: 'looking' });
     const seen = pills.changesSeen(id);
+    const generation = nextWorkItemActivityGeneration();
     readWorkItemSheet(id, transport, names, controller.signal).then((data) => {
       if (controller.signal.aborted) return;
       setNow(Date.now());
@@ -267,7 +269,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       if (data) {
         const running = data.groups.flatMap(({ steps: [step] }) =>
           step?.kind === 'running' && step.tied && step.turnSeq !== undefined ? [step.turnSeq] : []);
-        pills.acceptRead(data.item, seen, running, data.assignmentRunning);
+        pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation);
       }
     }, () => { if (!controller.signal.aborted) setState({ status: 'failed' }); });
     return () => controller.abort();

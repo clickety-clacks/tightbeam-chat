@@ -390,9 +390,9 @@ class SessionRuntime implements ChatRuntime {
     }) : undefined;
     if (pills) this.workItemPills = { pills, transport: transport.workItemPills! };
     if (transport.readFiledWorkItems) this.filedWorkItems = new FiledWorkItems(sessionKey,
-      transport.readFiledWorkItems.bind(transport), workItems => {
+      transport.readFiledWorkItems.bind(transport), (workItems, generation) => {
         if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') {
-          pills?.setItems(workItems);
+          pills?.setItems(workItems, generation);
           this.publish({ workItems });
         }
       }, pills && (ids => pills.watch(ids)), pills && (workItemPillsFetchFailed => {

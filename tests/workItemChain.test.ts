@@ -44,6 +44,15 @@ class Fake implements WorkItemSheetTransport {
 const kinds = (steps: readonly ChainStep[]) => steps.map((step) => step.kind);
 
 describe('a tap follows the waits', () => {
+  it('confirms only the open assignment population without reading closed cards', async () => {
+    const fake = new Fake(item(1));
+    fake.cards = [...fake.cards, { id: 'asg_closed', open: false, holderKey: 'agent:2' }];
+    fake.states.set('asg_closed', running('agent:2', uuid(1)));
+    const data = await fake.open();
+    expect(data.assignmentRunning).toEqual([]);
+    expect(fake.calls).toEqual(['cards', 'my questions', 'agent questions',
+      'breathing assignment', 'breathing session', 'name']);
+  });
   it('through other items to the agent that is running, and counts every read', async () => {
     const fake = new Fake(item(1), item(2), item(3));
     fake.states.set('asg_1', pending('w1'));

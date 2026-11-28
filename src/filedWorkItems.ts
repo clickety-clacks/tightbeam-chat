@@ -1,3 +1,4 @@
+import { nextWorkItemActivityGeneration } from './workItemActivity';
 import type { ChatTransport, FiledWorkItemPage, SessionRecordEvent, WorkItemSummary } from './types';
 
 const PAGE_LIMIT = 50;
@@ -46,7 +47,7 @@ export class FiledWorkItems {
 
   constructor(private readonly sessionKey: string,
     private readonly read: NonNullable<ChatTransport['readFiledWorkItems']>,
-    private readonly publish: (items: ReadonlyMap<string, WorkItemSummary>) => void,
+    private readonly publish: (items: ReadonlyMap<string, WorkItemSummary>, generation?: number) => void,
     /** Watch the loaded items first, so a change cannot fall between the read and the watch. */
     private readonly beforeRead?: (ids: readonly string[]) => Promise<unknown>,
     private readonly onFailureChange?: (failed: boolean) => void) {}
@@ -169,6 +170,7 @@ export class FiledWorkItems {
     if (this.controller.signal.aborted) return;
     if (before === undefined) this.tailRequested = true;
     const signal = this.controller.signal;
+    const generation = nextWorkItemActivityGeneration();
     const page = await this.read(this.sessionKey, { limit, before }, signal).catch(error => {
       if (!signal.aborted) {
         this.completeCoverage = [];
@@ -226,7 +228,7 @@ export class FiledWorkItems {
     }
     if (page.items.length) {
       this.items = items;
-      this.publish(items);
+      this.publish(items, generation);
     }
     return page;
   }

@@ -1,3 +1,4 @@
+import { nextWorkItemActivityGeneration } from './workItemActivity';
 import type { WorkItemSummary } from './types';
 
 export type { WorkItemSummary };
@@ -59,6 +60,7 @@ const RECONNECT_MAX_MS = 60_000;
 interface Entry {
   summary: WorkItemSummary;
   batchTurns: Set<number>;
+  activityGeneration: number;
   stale: boolean;
   /** Advances with every notice, so a read cannot clear a change it did not see. */
   changes: number;
@@ -126,7 +128,7 @@ export class WorkItemPills {
   /** Every wanted item is watched on this connection. */
   private caughtUp = false;
   /** Turns announced for a watched item before its first read answered; they are read, never shown, from here. */
-  private readonly early = new Map<string, { changes: number; readonly turns: Set<number> }>();
+  private readonly early = new Map<string, { changes: number; readonly turns: Set<number>; readonly ended: Set<number> }>();
   /** Items filed while this page watched; the list read has not covered them yet. */
   private readonly filedLive = new Map<string, { readonly from: number; state: 'waiting' | 'reading' | 'read' }>();
 
@@ -162,7 +164,7 @@ export class WorkItemPills {
   }
 
   /** The result of the one read of the loaded items. */
-  setItems(items: ReadonlyMap<string, WorkItemSummary>): void {
+  setItems(items: ReadonlyMap<string, WorkItemSummary>, generation = nextWorkItemActivityGeneration()): void {
     if (this.lifetime.signal.aborted || items === this.lastItems) return;
     const previous = this.lastItems;
     this.lastItems = items;
@@ -172,13 +174,14 @@ export class WorkItemPills {
       const entry = this.entries.get(summary.id);
       if (entry) {
         if (previous?.get(summary.id) !== summary) {
-          if (summary.rowVersion >= entry.summary.rowVersion) {
+          if (generation >= entry.activityGeneration && summary.rowVersion >= entry.summary.rowVersion) {
+            entry.activityGeneration = generation;
             entry.batchTurns = new Set(summary.activeTurnSeqs?.filter(seq => !entry.endedTurns?.has(seq)));
           }
           this.applyRead(entry, summary, this.changesAtRefresh.get(summary.id) ?? 0);
         }
       } else if (this.want(summary.id)) {
-        this.add(summary);
+        this.add(summary, generation);
         if (!this.ready.has(summary.id)) this.gap = true;
       }
     }
@@ -194,14 +197,16 @@ export class WorkItemPills {
   }
 
   /** A tap read this item; use it rather than reading it again. */
-  acceptRead(summary: WorkItemSummary, seen: number, running: readonly number[], assignmentRunning?: readonly number[]): void {
+  acceptRead(summary: WorkItemSummary, seen: number, running: readonly number[], assignmentRunning?: readonly number[],
+    generation = nextWorkItemActivityGeneration()): void {
     const entry = this.entries.get(summary.id);
     if (!entry) return;
     const current = entry.changes === seen &&
       summary.rowVersion >= entry.summary.rowVersion;
     this.applyRead(entry, summary, seen);
-    if (current) {
+    if (current && generation >= entry.activityGeneration) {
       if (assignmentRunning) {
+        entry.activityGeneration = generation;
         const confirmed = new Set(assignmentRunning);
         for (const seq of entry.batchTurns) if (!confirmed.has(seq)) entry.batchTurns.delete(seq);
       }
@@ -228,12 +233,13 @@ export class WorkItemPills {
     return true;
   }
 
-  private add(summary: WorkItemSummary): void {
-    const turns = this.early.get(summary.id)?.turns;
+  private add(summary: WorkItemSummary, generation = 0): void {
+    const early = this.early.get(summary.id);
     this.early.delete(summary.id);
-    this.entries.set(summary.id, { summary, batchTurns: new Set(summary.activeTurnSeqs),
+    this.entries.set(summary.id, { summary, activityGeneration: generation, endedTurns: early?.ended,
+      batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !early?.ended.has(seq))),
       stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
-      unreadTurns: new Set(turns), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(), ringReadAt: 0 });
+      unreadTurns: new Set(early?.turns), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(), ringReadAt: 0 });
   }
 
   private applyRead(entry: Entry, summary: WorkItemSummary, seen: number): void {
@@ -335,11 +341,14 @@ export class WorkItemPills {
     const entry = this.entries.get(change.workItemId);
     if (!entry) {
       if (!this.wanted.has(change.workItemId)) return;
-      const early = this.early.get(change.workItemId) ?? { changes: 0, turns: new Set<number>() };
+      const early = this.early.get(change.workItemId) ?? { changes: 0, turns: new Set<number>(), ended: new Set<number>() };
       this.early.set(change.workItemId, early);
       if (change.kind === 'item') early.changes += 1;
       // Never shown as running, so there is nothing to correct.
-      else if (change.ended) early.turns.delete(change.turnSeq);
+      else if (change.ended) {
+        early.turns.delete(change.turnSeq);
+        early.ended.add(change.turnSeq);
+      }
       else early.turns.add(change.turnSeq);
       return;
     }
