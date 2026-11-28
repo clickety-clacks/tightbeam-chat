@@ -2773,7 +2773,7 @@ describe('conversation reading position', () => {
     // The pinned layer measures these rows for its shrink and push-off and copies them for its
     // full view, and shortens long prompts itself; the ten-line clamp must not change any of that.
     // Ids made by useId differ between mounts; compare everything else.
-    const sameIds = (html: string) => html.replace(/[:«]r[0-9a-z]+[:»]/g, ':id:');
+    const sameIds = (html: string) => html.replace(/[:«]r[0-9a-z]+[:»]|_r_[0-9a-z]+_/g, ':id:');
     mockPromptClampLayout();
     const snapshot = (longPromptClamp: boolean) => {
       const rows = initialRows.map(row => ({ ...row, content: longText }));
