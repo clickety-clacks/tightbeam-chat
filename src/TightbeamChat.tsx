@@ -3,7 +3,7 @@ import { composerModelText } from './runningModel';
 import { uncoveredRecordEvents, recordEventPresentation, titledRecordEvents } from './sessionRecordEvents';
 import type { SessionRecordEvent } from './types';
 import { Component, createContext, forwardRef, memo, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
-  type ClipboardEvent as ReactClipboardEvent, PointerEvent as ReactPointerEvent, type FormEvent, type HTMLAttributes, type ImgHTMLAttributes,
+  type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent, type FormEvent, type HTMLAttributes, type ImgHTMLAttributes,
   type ErrorInfo, type ReactNode, type TableHTMLAttributes } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
