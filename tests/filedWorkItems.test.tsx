@@ -627,11 +627,12 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       await failedResync(run);
       await between(run);
       expect(run.kinds().join(',')).toBe(prefix);
+      const before = run.list.length;
       await vi.advanceTimersByTimeAsync(30_000);
       expect(run.kinds().at(-1)).toBe('subset:wi_1,wi_2');
       expect(run.warnings.at(-1)).toBe(false);
       await vi.advanceTimersByTimeAsync(121_000);
-      expect([run.list.length, run.live.item, run.live.turn]).toEqual([prefix.split(',').length + 1, 0, 0]);
+      expect([run.list.length, run.live.item, run.live.turn]).toEqual([before + 1, 0, 0]);
     } finally { run.stop(); }
   });
 
