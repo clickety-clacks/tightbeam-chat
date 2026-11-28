@@ -47,8 +47,10 @@ export class FiledWorkItems {
   private readonly controller = new AbortController();
   private failedAt = -Infinity;
   private retryTimer?: ReturnType<typeof setTimeout>;
-  /** What the pending retry reads: the newest list, or the visible rows a resync asked for. */
-  private retryWork?: 'newest' | { readonly ids: readonly string[] };
+  /** A failed newest list read is owed (#367). */
+  private owedNewest = false;
+  /** Visible rows a resync or refresh could not read; settled only by a response that answers for them. */
+  private readonly owedRows = new Set<string>();
   private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly sessionKey: string,
@@ -56,7 +58,9 @@ export class FiledWorkItems {
     private readonly publish: (items: ReadonlyMap<string, WorkItemSummary>, generation?: number) => void,
     /** Watch the loaded items first, so a change cannot fall between the read and the watch. */
     private readonly beforeRead?: (ids: readonly string[]) => Promise<unknown>,
-    private readonly onFailureChange?: (failed: boolean) => void) {}
+    private readonly onFailureChange?: (failed: boolean) => void,
+    /** The pills in view and whether the page is visible; a retry fetches only those rows. */
+    private readonly visibleNow?: () => { readonly ids: ReadonlySet<string>; readonly pageVisible: boolean }) {}
 
   /** A live event makes no read; its title waits for the next newest-history load. */
   sync(events: readonly SessionRecordEvent[], load: RecordEventLoad): void {
@@ -75,100 +79,125 @@ export class FiledWorkItems {
 
   /** Only a failed newest read retries on its own: that is the read the pills wait for. */
   private enqueue(run: () => Promise<void>, retry: boolean): void {
-    this.queue = this.queue.then(run).then(() => { if (retry) this.newestRead(); }, () => this.failed(retry));
+    // A load held back by the 30 s wait read nothing, so the newest read stays owed.
+    this.queue = this.queue.then(run).then(() => {
+      if (retry && Date.now() - this.failedAt >= RETRY_AFTER_MS) this.owedNewest = false;
+    }, () => this.failed(retry));
   }
 
   private failed(retry: boolean): void {
     this.failedAt = Date.now();
-    if (retry) this.scheduleRetry('newest');
+    if (retry) { this.owedNewest = true; this.scheduleRetry(); }
   }
 
-  /** One timer for every list retry. A newest retry covers a pending resync; a resync never displaces it. */
-  private scheduleRetry(work: 'newest' | { readonly ids: readonly string[] }): void {
-    if (this.controller.signal.aborted) return;
-    if (this.retryTimer) {
-      if (work === 'newest') this.retryWork = 'newest';
-      return;
-    }
-    this.retryWork = work;
+  /** One timer for every owed list read: the newest list, and visible rows a resync could not read. */
+  private scheduleRetry(): void {
+    if (this.controller.signal.aborted || this.retryTimer || (!this.owedNewest && !this.owedRows.size)) return;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
-      const pending = this.retryWork;
-      this.retryWork = undefined;
-      if (this.controller.signal.aborted || !pending) return;
-      if (pending === 'newest') this.runNewestNow();
-      else void this.refreshVisible(pending.ids);
+      if (this.controller.signal.aborted) return;
+      // Rows are fetched only if still in view on a visible page; others wait until shown again.
+      const rows = this.visibleOwed();
+      if (!this.owedNewest && !rows.length) return;
+      this.runOwed(rows);
     }, RETRY_AFTER_MS);
   }
 
   private cancelRetry(): void {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
-    this.retryWork = undefined;
+  }
+
+  private visibleOwed(): string[] {
+    const view = this.visibleNow?.();
+    return [...this.owedRows].filter(id => !view || (view.pageVisible && view.ids.has(id)));
+  }
+
+  /** Pills came into view; owed rows among them get the shared retry again. */
+  visibleChanged(): void {
+    if (this.visibleOwed().length) this.scheduleRetry();
   }
 
   /**
-   * Run the owed newest read. Standing in for a reconnect resync, it reads deep enough to
-   * return every visible row too, so those pills are current without a read of their own.
+   * Read what is owed in one pass: newest rows down to the deepest owed row (and the newest
+   * filings if that read is owed), then any owed row beyond the newest page as a subset. A
+   * failure keeps the same scope owed for the next retry.
    */
-  private runNewestNow(cover: readonly string[] = []): void {
+  private runOwed(rows: readonly string[]): void {
     this.failedAt = -Infinity;
-    if (!cover.length) {
-      this.enqueue(() => this.load('newest', this.filed, []), true);
-      return;
-    }
+    const owedNewest = this.owedNewest;
     this.enqueue(async () => {
+      // Only visible rows are owed: a capable Gateway reads exactly those again.
+      if (!owedNewest && this.subsetSupported) { await this.readSubset(new Set(rows)); return; }
+      // Only the newest read is owed: #367's newest load, unchanged.
+      if (!rows.length) { await this.load('newest', this.filed, []); return; }
       const newest = this.filed.slice(0, PAGE_LIMIT);
       const at = (id: string) => newest.findIndex(row => row.id === id);
-      const outside = cover.filter(id => at(id) < 0);
       const floor = this.floor;
-      const above = this.missing(newest).filter(row => !floor || newer(row, floor));
-      const limit = Math.max(0, ...cover.map(id => at(id) + 1), above.length ? newest.indexOf(above[above.length - 1]) + 1 : 0);
-      if (limit) {
+      const above = owedNewest ? this.missing(newest).filter(row => !floor || newer(row, floor)) : [];
+      const depth = Math.max(0, ...rows.map(id => at(id) + 1), above.length ? newest.indexOf(above[above.length - 1]) + 1 : 0);
+      if (depth) {
         await this.watchFirst();
-        const rows = newest.slice(0, limit);
-        const page = await this.page(limit, rows);
-        if (page && !page.partial) for (const row of this.missing(rows)) this.absent.add(row.id);
+        const slice = newest.slice(0, depth);
+        const page = await this.page(depth, slice);
+        if (page && !page.partial) for (const row of this.missing(slice)) this.absent.add(row.id);
       }
+      const outside = rows.filter(id => at(id) < 0);
       if (outside.length) await this.readSubset(new Set(outside));
     }, true);
   }
 
-  /** A newest read answered; a pending resync of rows it covered has nothing left to do. */
-  private newestRead(): void {
-    const work = this.retryWork;
-    if (!work || work === 'newest') return;
-    const covered = new Set(this.filed.slice(0, PAGE_LIMIT).map(row => row.id));
-    if (work.ids.every(id => covered.has(id))) this.cancelRetry();
+  /** A successful read settles exactly the rows it answered for: returned, or absent from a complete scan. */
+  private settle(requested: Iterable<string>, returned: ReadonlySet<string>, complete: boolean): void {
+    const before = this.hasFailedCoverage || this.failedSubset.size > 0;
+    for (const id of requested) {
+      if (!returned.has(id) && !complete) continue;
+      this.owedRows.delete(id);
+      this.failedSubset.delete(id);
+    }
+    for (const id of returned) { this.owedRows.delete(id); this.failedSubset.delete(id); }
+    if (!this.owedNewest && !this.owedRows.size) this.cancelRetry();
+    const after = this.hasFailedCoverage || this.failedSubset.size > 0;
+    if (before !== after) this.onFailureChange?.(after);
+  }
+
+  private owe(ids: Iterable<string>): void {
+    const before = this.hasFailedCoverage || this.failedSubset.size > 0;
+    for (const id of ids) { this.owedRows.add(id); this.failedSubset.add(id); }
+    if (!before) this.onFailureChange?.(true);
+    this.scheduleRetry();
   }
 
   /** Re-read the newest loaded filed items, for a caller that needs fresh state. */
-  async refresh(retryOnFailure = false): Promise<void> {
+  async refresh(owed: readonly string[] = []): Promise<void> {
     const limit = Math.min(PAGE_LIMIT, this.filed.length);
     if (!limit || this.controller.signal.aborted) return;
     try { await this.page(limit, this.filed.slice(0, limit)); } catch {
-      // Keep the last known rows. A reconnect resync that fails waits for the shared retry.
-      if (retryOnFailure && !this.controller.signal.aborted) this.scheduleRetry('newest');
+      // Keep the last known rows. A resync that fails keeps its visible rows owed.
+      if (owed.length && !this.controller.signal.aborted) this.owe(owed);
     }
   }
 
   /** Refresh just the visible creator-scoped rows without moving history cursors. */
   async refreshVisible(ids: readonly string[]): Promise<void> {
     if (this.controller.signal.aborted || !ids.length) return;
-    // A newest list retry is already owed: read it now in place of the resync, one read for both.
-    if (this.retryWork === 'newest') {
+    const selected = ids.slice(0, PAGE_LIMIT);
+    // A newest list read is already owed: read it now, deep enough for the visible rows too.
+    if (this.owedNewest) {
       this.cancelRetry();
-      this.runNewestNow(ids.slice(0, PAGE_LIMIT));
+      for (const id of selected) this.owedRows.add(id);
+      this.runOwed(this.visibleOwed());
       return;
     }
-    // This read replaces a pending resync retry.
-    if (this.retryWork) this.cancelRetry();
-    if (!this.subsetSupported) return this.refresh(true);
-    return this.readSubset(new Set(ids.slice(0, PAGE_LIMIT)));
+    // This read stands in for a pending retry; anything still owed afterwards waits for a new one.
+    this.cancelRetry();
+    if (!this.subsetSupported) await this.refresh(selected);
+    else await this.readSubset(new Set(selected));
+    this.scheduleRetry();
   }
 
   private async readSubset(selected: ReadonlySet<string>): Promise<void> {
-    if (!this.subsetSupported) return this.refresh(true);
+    if (!this.subsetSupported) return this.refresh([...selected]);
     const signal = this.controller.signal;
     const generation = nextWorkItemActivityGeneration();
     try {
@@ -176,7 +205,7 @@ export class FiledWorkItems {
       if (signal.aborted) return;
       if (page.subsetUnsupported) {
         this.subsetSupported = false;
-        return this.refresh(true);
+        return this.refresh([...selected]);
       }
       const items = new Map(this.items);
       const returned = new Set<string>();
@@ -189,19 +218,15 @@ export class FiledWorkItems {
       if (!page.partial) for (const id of selected) if (!returned.has(id)) items.delete(id);
       this.items = items;
       this.publish(items, generation);
-      const wasFailed = this.hasFailedCoverage || this.failedSubset.size > 0;
-      for (const id of selected) {
-        if (page.partial && !returned.has(id)) this.failedSubset.add(id);
-        else this.failedSubset.delete(id);
+      const missing = page.partial ? [...selected].filter(id => !returned.has(id)) : [];
+      this.settle(selected, returned, !page.partial);
+      if (missing.length) {
+        const before = this.hasFailedCoverage || this.failedSubset.size > 0;
+        for (const id of missing) this.failedSubset.add(id);
+        if (!before) this.onFailureChange?.(true);
       }
-      const failed = this.hasFailedCoverage || this.failedSubset.size > 0;
-      if (wasFailed !== failed) this.onFailureChange?.(failed);
     } catch {
-      if (!signal.aborted) {
-        for (const id of selected) this.failedSubset.add(id);
-        this.onFailureChange?.(true);
-        this.scheduleRetry({ ids: [...selected] });
-      }
+      if (!signal.aborted) this.owe(selected);
     }
   }
 
@@ -345,6 +370,7 @@ export class FiledWorkItems {
       this.items = items;
       this.publish(items, generation);
     }
+    this.settle(rows.map(row => row.id), new Set(page.items.map(item => item.id)), !page.partial);
     return page;
   }
 

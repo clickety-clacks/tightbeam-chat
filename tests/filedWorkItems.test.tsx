@@ -511,7 +511,8 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
   function wired(active = false) {
     const list: Array<{ limit: number; before?: string; ids?: readonly string[] }> = [];
     const live = { item: 0, turn: 0 };
-    const state = { failList: false, total: 3 };
+    const state = { failList: false, total: 3, subset: true, only: undefined as number[] | undefined };
+    const warnings: boolean[] = [];
     const summary = (n: number): WorkItemSummary => ({ ...item(n), started: true, holders: ['agent:a'],
       ...(active ? { activeTurnSeqs: [] } : {}) });
     let emit: (change: { kind: 'turn'; workItemId: string; turnSeq: number; ended: boolean; assignmentId: string }) => void = () => {};
@@ -527,18 +528,33 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
         },
       } as never,
       refreshItems: ids => { if (ids) void reader.refreshVisible(ids); else void reader.refresh(); },
+      onVisibleChange: () => reader.visibleChanged(),
     });
     reader = new FiledWorkItems('selected', async (_key, options) => {
       list.push(options);
       if (state.failList) throw new Error('unavailable');
+      if (options.ids && !state.subset) return { items: [], oldestCursor: null, hasOlder: false, subsetUnsupported: true };
       const rows = options.ids ? options.ids.map(id => summary(Number(id.slice(3))))
-        : Array.from({ length: Math.min(options.limit, state.total) }, (_, k) => summary(state.total - k));
+        : (state.only ?? Array.from({ length: Math.min(options.limit, state.total) }, (_, k) => state.total - k)).map(summary);
       return { items: rows, oldestCursor: null, hasOlder: false };
-    }, items => pills.setItems(items), ids => pills.watch(ids));
+    }, items => pills.setItems(items), ids => pills.watch(ids), failed => warnings.push(failed), () => pills.visibility());
     const stop = () => { reader.stop(); pills.dispose(); };
-    return { list, live, state, pills, reader: () => reader, emit: (...a: Parameters<typeof emit>) => emit(...a), lose: () => lose(), stop };
+    const kinds = () => list.map(call => call.ids ? `subset:${call.ids.join(',')}` : `list:${call.limit}`);
+    return { list, kinds, live, state, warnings, pills, reader: () => reader, emit: (...a: Parameters<typeof emit>) => emit(...a), lose: () => lose(), stop };
   }
   const shown = (pills: WorkItemPills) => pills.getSnapshot().map(pill => pill.id);
+  const ids = (...ns: number[]) => new Set(ns.map(n => `wi_${n}`));
+  /** Load three rows, show two, then fail the visible resync after a reconnect. */
+  async function failedResync(run: ReturnType<typeof wired>, visible = [1, 2]) {
+    run.reader().sync(range(1, 3), 'newest');
+    await flush();
+    run.pills.setVisible(ids(...visible));
+    run.state.failList = true;
+    run.lose();
+    await vi.advanceTimersByTimeAsync(1_000);
+    run.state.failList = false;
+    expect(run.warnings.at(-1)).toBe(true);
+  }
 
   it('retries a list that fails on first load once after 30 s, however often history reloads', async () => {
     const run = wired();
@@ -558,63 +574,123 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
     } finally { run.stop(); }
   });
 
-  it('lets a reconnect resync run a pending newest retry at once, in place of its subset read', async () => {
+  it('lets a reconnect resync run a pending newest retry at once, deep enough for the visible rows', async () => {
     const run = wired();
     try {
       run.reader().sync(range(1, 3), 'newest');
       await flush();
-      run.pills.setVisible(new Set(['wi_1', 'wi_2', 'wi_3']));
+      run.pills.setVisible(ids(1, 2, 3));
       run.state.failList = true;
       run.state.total = 4;
       run.reader().sync(range(1, 4), 'newest');
       await flush();
-      expect(run.list).toHaveLength(2);
       run.state.failList = false;
       run.lose();
       await vi.advanceTimersByTimeAsync(1_000);
-      // One newest read, deep enough to return every visible row: no subset read, no per-item reads.
-      expect(run.list).toEqual([{ limit: 3, before: undefined }, { limit: 1, before: undefined }, { limit: 4, before: undefined }]);
+      expect(run.kinds()).toEqual(['list:3', 'list:1', 'list:4']);
       expect(run.pills.getSnapshot().filter(pill => pill.stale)).toEqual([]);
       await vi.advanceTimersByTimeAsync(120_000);
       expect([run.list.length, run.live.item, run.live.turn]).toEqual([3, 0, 0]);
     } finally { run.stop(); }
   });
 
-  it('retries a failed reconnect subset once after 30 s with the same visible IDs', async () => {
+  it('retries a failed combined read at the same depth', async () => {
     const run = wired();
     try {
       run.reader().sync(range(1, 3), 'newest');
       await flush();
-      run.pills.setVisible(new Set(['wi_1', 'wi_2']));
+      run.pills.setVisible(ids(1, 2, 3));
       run.state.failList = true;
-      run.lose();
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(run.list.at(-1)).toEqual({ limit: 2, ids: ['wi_1', 'wi_2'] });
-      run.state.failList = false;
-      await vi.advanceTimersByTimeAsync(29_999);
-      expect(run.list).toHaveLength(2);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(run.list.at(-1)).toEqual({ limit: 2, ids: ['wi_1', 'wi_2'] });
-      await vi.advanceTimersByTimeAsync(120_000);
-      expect([run.list.length, run.live.item, run.live.turn]).toEqual([3, 0, 0]);
-    } finally { run.stop(); }
-  });
-
-  it('drops a pending subset retry once a newest read covers those rows', async () => {
-    const run = wired();
-    try {
-      run.reader().sync(range(1, 3), 'newest');
-      await flush();
-      run.pills.setVisible(new Set(['wi_1']));
-      run.state.failList = true;
-      run.lose();
-      await vi.advanceTimersByTimeAsync(1_000);
-      run.state.failList = false;
       run.state.total = 4;
       run.reader().sync(range(1, 4), 'newest');
       await flush();
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(run.list.map(call => call.ids ? 'subset' : 'newest')).toEqual(['newest', 'subset', 'newest']);
+      run.lose();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(run.kinds()).toEqual(['list:3', 'list:1', 'list:4']);
+      run.state.failList = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(run.kinds()).toEqual(['list:3', 'list:1', 'list:4', 'list:4']);
+      expect(run.warnings.at(-1)).toBe(false);
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect([run.list.length, run.live.item, run.live.turn]).toEqual([4, 0, 0]);
+    } finally { run.stop(); }
+  });
+
+  it.each([
+    ['an unchanged history reload', async (run: ReturnType<typeof wired>) => { run.reader().sync(range(1, 3), 'newest'); await flush(); }, 'list:3,subset:wi_1,wi_2'],
+    ['a newest page with only another row', async (run: ReturnType<typeof wired>) => {
+      run.state.total = 4; run.state.only = [4]; run.reader().sync(range(1, 4), 'newest'); await flush(); run.state.only = undefined;
+    }, 'list:3,subset:wi_1,wi_2,list:1'],
+  ])('keeps a failed resync owed through %s and retries it once at 30 s', async (_, between, prefix) => {
+    const run = wired();
+    try {
+      await failedResync(run);
+      await between(run);
+      expect(run.kinds().join(',')).toBe(prefix);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(run.kinds().at(-1)).toBe('subset:wi_1,wi_2');
+      expect(run.warnings.at(-1)).toBe(false);
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect([run.list.length, run.live.item, run.live.turn]).toEqual([prefix.split(',').length + 1, 0, 0]);
+    } finally { run.stop(); }
+  });
+
+  it.each([
+    ['a newest page that returns the affected row', [1], async (run: ReturnType<typeof wired>) => {
+      run.state.total = 4; run.state.only = [4, 3, 2, 1]; run.reader().sync(range(1, 4), 'newest'); await flush();
+    }],
+    ['an explicit refresh that returns both rows', [1, 2], async (run: ReturnType<typeof wired>) => { await run.reader().refresh(); }],
+  ])('settles the warning and the retry from %s', async (_, visible, between) => {
+    const run = wired();
+    try {
+      await failedResync(run, visible);
+      const before = run.list.length;
+      await between(run);
+      expect(run.list.length).toBe(before + 1);
+      expect(run.warnings.at(-1)).toBe(false);
+      await vi.advanceTimersByTimeAsync(151_000);
+      expect([run.list.length, run.live.item, run.live.turn]).toEqual([before + 1, 0, 0]);
+    } finally { run.stop(); }
+  });
+
+  it('keeps a failed legacy resync owed and retries it as one list read deep enough for its rows', async () => {
+    const run = wired();
+    try {
+      run.state.subset = false;
+      run.reader().sync(range(1, 3), 'newest');
+      await flush();
+      run.pills.setVisible(ids(1, 2, 3));
+      run.lose();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(run.kinds()).toEqual(['list:3', 'subset:wi_1,wi_2,wi_3', 'list:3']);
+      run.state.failList = true;
+      await run.reader().refreshVisible(['wi_1', 'wi_2', 'wi_3']);
+      expect(run.kinds().at(-1)).toBe('list:3');
+      run.state.failList = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(run.kinds()).toEqual(['list:3', 'subset:wi_1,wi_2,wi_3', 'list:3', 'list:3', 'list:3']);
+      expect(run.warnings.at(-1)).toBe(false);
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect([run.list.length, run.live.item, run.live.turn]).toEqual([5, 0, 0]);
+    } finally { run.stop(); }
+  });
+
+  it.each(['the pills leave view', 'the page is hidden'])('fetches nothing at the retry while %s, and retries once shown again', async kind => {
+    const run = wired();
+    try {
+      await failedResync(run);
+      run.state.failList = true;
+      if (kind === 'the pills leave view') run.pills.setVisible(ids(3));
+      else run.pills.setVisible(ids(1, 2), false);
+      await vi.advanceTimersByTimeAsync(91_000);
+      expect(run.kinds()).toEqual(['list:3', 'subset:wi_1,wi_2']);
+      run.state.failList = false;
+      run.pills.setVisible(ids(1, 2));
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(run.list).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(run.kinds().at(-1)).toBe('subset:wi_1,wi_2');
+      expect(run.warnings.at(-1)).toBe(false);
     } finally { run.stop(); }
   });
 
@@ -623,7 +699,7 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
     try {
       run.reader().sync(range(1, 3), 'newest');
       await flush();
-      run.pills.setVisible(new Set(['wi_1']));
+      run.pills.setVisible(ids(1));
       run.state.failList = true;
       run.state.total = 4;
       run.reader().sync(range(1, 4), 'newest');

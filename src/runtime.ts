@@ -390,6 +390,7 @@ class SessionRuntime implements ChatRuntime {
         else void this.refreshWorkItems();
       },
       onFiledRead: item => this.filedWorkItems?.adopt(item),
+      onVisibleChange: () => this.filedWorkItems?.visibleChanged(),
     }) : undefined;
     if (pills) this.workItemPills = { pills, transport: transport.workItemPills! };
     if (transport.readFiledWorkItems) this.filedWorkItems = new FiledWorkItems(sessionKey,
@@ -402,7 +403,7 @@ class SessionRuntime implements ChatRuntime {
         if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') {
           this.publish({ workItemPillsFetchFailed });
         }
-      }));
+      }), pills && (() => pills.visibility()));
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibilityChange);
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', this.onPageHide);

@@ -113,6 +113,8 @@ export interface WorkItemPillsOptions {
   readonly refreshItems: (visibleIds?: readonly string[]) => void;
   /** An item filed while watching was read; the page can use its title too. */
   readonly onFiledRead?: (summary: WorkItemSummary) => void;
+  /** The pills in view changed. */
+  readonly onVisibleChange?: () => void;
   readonly now?: () => number;
 }
 
@@ -222,6 +224,12 @@ export class WorkItemPills {
     this.visible = ids;
     this.pageVisible = pageVisible;
     this.pump();
+    this.options.onVisibleChange?.();
+  }
+
+  /** What is in view now, for a list retry that must fetch only visible rows. */
+  visibility(): { readonly ids: ReadonlySet<string>; readonly pageVisible: boolean } {
+    return { ids: this.visible, pageVisible: this.pageVisible };
   }
 
   /** A tap read this item; use it rather than reading it again. */
