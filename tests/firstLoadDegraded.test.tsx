@@ -100,7 +100,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-describe('first load against a degraded Gateway', () => {
+// Each scenario steps up to 90 simulated seconds in 50 ms increments.
+describe('first load against a degraded Gateway', { timeout: 60_000 }, () => {
   it('shows the transcript after the slower of the session and history reads, not their sum', async () => {
     const result = await measure('slow', {
       session: { latency: 3_000 }, tail: { latency: 3_000 }, recordEvents: { latency: 2_000 }, list: { latency: 1_000 },
