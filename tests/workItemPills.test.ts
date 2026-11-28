@@ -487,20 +487,48 @@ describe('states from the one read', () => {
         expect([gateway.pageReads, gateway.itemReads.length, gateway.turnReads.length]).toEqual([2, 0, 1]);
       });
 
-      it('drops the retry when the newer complete tap lands after a 404 lookup kept it', async () => {
+      it.each(['an idle holder', 'a current wait', 'a holder replacement'])('cancels the pending retry when %s lands after a 404 lookup kept it', async kind => {
         const { gateway, item } = await tapB();
         gateway.see(1);
         await settle();
         expect(gateway.turnReads).toEqual([22]);
         expect(gateway.pill(1).state).toBe('working');
-        gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [], [], undefined, [idleB], []);
+        if (kind === 'a holder replacement') {
+          gateway.items.set(item.id, { ...item, holders: ['agent:c'], rowVersion: 2 });
+          gateway.readPage();
+        } else gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [], [], undefined, [idleB], []);
         expect(gateway.pill(1).state).toBe('held');
-        await pass(60_000);
-        expect(gateway.turnReads).toEqual([22, 22]);
+        await pass(1_800_000);
         expect(gateway.pill(1).state).toBe('held');
-        await pass(820_000);
+        expect([gateway.pageReads, gateway.itemReads.length, gateway.turnReads.length])
+          .toEqual([kind === 'a holder replacement' ? 3 : 2, 0, 1]);
+      });
+
+      it('withdraws an expired tap claim without ending the turn while lookups stay inconclusive', async () => {
+        const gateway = await strip(1, { holders: ['agent:b'], activeTurnSeqs: [] });
+        const item = gateway.items.get('wi_1')!;
+        gateway.see(1);
+        gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [22], [22], undefined,
+          [{ holder: 'agent:b', running: [22], complete: true }], [22]);
+        gateway.missingTurns.add(22);
+        gateway.disconnect();
+        await pass(1_000);
+        expect(gateway.turnReads).toEqual([22]);
+        expect(gateway.pill(1).state).toBe('working');
+        expect(gateway.pill(1).lapsedTurns).toBeUndefined();
+        await pass(598_000);
+        expect(gateway.pill(1).state).toBe('working');
+        await pass(1_001);
         expect(gateway.pill(1).state).toBe('held');
-        expect([gateway.pageReads, gateway.itemReads.length, gateway.turnReads.length]).toEqual([2, 0, 2]);
+        expect(gateway.pill(1).lapsedTurns?.has(22)).toBe(true);
+        expect(gateway.pill(1).endedTurns?.has(22)).not.toBe(true);
+        await pass(420_000);
+        expect(gateway.pill(1).state).toBe('held');
+        expect(gateway.pill(1).lapsedTurns?.has(22)).toBe(true);
+        const atSeventeen = gateway.turnReads.length;
+        await pass(900_000);
+        expect(gateway.pill(1).lapsedTurns?.has(22)).toBe(true);
+        expect([gateway.pageReads, gateway.itemReads.length, atSeventeen, gateway.turnReads.length]).toEqual([2, 0, 5, 5]);
       });
 
       it('keeps a turn its own lookup confirmed when a newer tap sees the holder idle', async () => {

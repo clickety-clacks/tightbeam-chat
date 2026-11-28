@@ -31,7 +31,7 @@ function chat(items: readonly WorkItemSummary[], options: {
   pills?: boolean; failList?: boolean | 'network'; partialList?: number; message?: string;
   emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean; idleOnTap?: boolean; questionOnTap?: boolean;
   waitOnNotice?: boolean; turnJobRef?: null; waitMissing?: boolean; assignmentMissing?: boolean; agentQuestion?: boolean;
-  turnAnswer?: 'no status' | 'no row';
+  turnAnswer?: 'no status' | 'no row' | 'other item';
 } = {}) {
   const counts: Record<string, number> = {};
   const endedTurns = new Set<number>();
@@ -53,6 +53,7 @@ function chat(items: readonly WorkItemSummary[], options: {
       count('turn');
       if (options.turnAnswer === 'no row') return undefined;
       if (options.turnAnswer === 'no status') return { seq, workItemId: null, status: null };
+      if (options.turnAnswer === 'other item') return { seq, workItemId: uuid(7), status: 'running' };
       return { seq, workItemId: options.turnJobRef === null ? null : uuid(1), status: endedTurns.has(seq) ? 'delivered' : 'running' };
     },
     readCards: async (id) => {
@@ -520,6 +521,27 @@ describe('the sheet', () => {
     await waitFor(() => expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now'));
     expect(within(dialog).getByText('Working now', { exact: true })).toBeTruthy();
     expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(1);
+    expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 });
+  }, 12_000);
+
+  it('withdraws the open sheet’s running claim when the tap’s evidence lapses without an end', async () => {
+    const options: Parameters<typeof chat>[1] = { runningOnTap: true, turnJobRef: null };
+    const items = [summary(1)];
+    const run = chat(items, options);
+    const [pill] = await pills();
+    await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
+    fireEvent.click(pill);
+    const dialog = screen.getByRole('dialog');
+    await within(dialog).findByText('Working now', { exact: true });
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(1);
+    options.turnAnswer = 'other item';
+    items[0] = { ...items[0] };
+    await run.lose();
+    const tapped = { cards: 1, questions: 1, 'agent questions': 1, breathing: 1, name: 1 };
+    await waitFor(() => expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 }), { timeout: 5_000 });
+    await waitFor(() => expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Assigned'));
+    expect(within(dialog).getByText('Assigned', { exact: true })).toBeTruthy();
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(0);
     expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 });
   }, 12_000);
 

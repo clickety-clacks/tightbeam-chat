@@ -316,7 +316,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     && tap.item.holders.every(holder => item.holders.includes(holder)) ? tap : undefined;
   const currentGroups = data?.groups.flatMap(group => {
     const steps = group.steps.filter(step =>
-      step.kind !== 'running' || step.turnSeq === undefined || !pill?.endedTurns?.has(step.turnSeq));
+      step.kind !== 'running' || step.turnSeq === undefined ||
+        (!pill?.endedTurns?.has(step.turnSeq) && !pill?.lapsedTurns?.has(step.turnSeq)));
     return steps.length ? [{ ...group, steps }] : [];
   }) ?? [];
   const groups = currentGroups.flatMap(group => {
