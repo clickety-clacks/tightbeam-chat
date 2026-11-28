@@ -3,7 +3,7 @@ import { composerModelText } from './runningModel';
 import { uncoveredRecordEvents, recordEventPresentation, titledRecordEvents } from './sessionRecordEvents';
 import type { SessionRecordEvent } from './types';
 import { Component, createContext, forwardRef, memo, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
-  type ClipboardEvent as ReactClipboardEvent, type FormEvent, type HTMLAttributes, type ImgHTMLAttributes,
+  type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent, type FormEvent, type HTMLAttributes, type ImgHTMLAttributes,
   type ErrorInfo, type ReactNode, type TableHTMLAttributes } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -1592,6 +1592,12 @@ const Composer = forwardRef<ComposerHandle, {
     addAttachments(Array.from(files).map(file => ({ bytes: file, filename: file.name || 'Selected file' })));
   };
 
+  const keepComposerFocus = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    // Blurring the textarea can dismiss the keyboard and move the composer
+    // between pointerdown and click. Keep the target in place until activation.
+    if (event.isPrimary && event.button === 0 && document.activeElement === input.current) event.preventDefault();
+  };
+
   const openFilePicker = (kind: 'photo' | 'file') => {
     setAttachmentOptionsOpen(false);
     const picker = kind === 'photo' ? photoInput.current : fileInput.current;
@@ -2049,11 +2055,11 @@ const Composer = forwardRef<ComposerHandle, {
       </button>}
       <button ref={attachmentControl} type="button" className="tb-chat-attachment-control"
         aria-label="Add attachment" aria-expanded={attachmentOptionsOpen} aria-controls={attachmentOptionsId}
-        onClick={() => setAttachmentOptionsOpen(open => !open)}><span aria-hidden="true">+</span></button>
+        onPointerDown={keepComposerFocus} onClick={() => setAttachmentOptionsOpen(open => !open)}><span aria-hidden="true">+</span></button>
       {attachmentOptionsOpen && <div className="tb-chat-attachment-options" id={attachmentOptionsId} role="group" aria-label="Add to message">
-        <button type="button" onClick={() => openFilePicker('photo')}>Photo</button>
-        <button type="button" onClick={() => openFilePicker('file')}>File</button>
-        <button type="button" onClick={() => void startCamera()}>Camera</button>
+        <button type="button" onPointerDown={keepComposerFocus} onClick={() => openFilePicker('photo')}>Photo</button>
+        <button type="button" onPointerDown={keepComposerFocus} onClick={() => openFilePicker('file')}>File</button>
+        <button type="button" onPointerDown={keepComposerFocus} onClick={() => void startCamera()}>Camera</button>
       </div>}
       {!suppressStatus && statusOpen && <div className="tb-chat-status-popup" id={statusId} role="dialog" aria-label="Connection details">
         <div className="tb-chat-popup-heading"><StatusIcon state={state} />
