@@ -3431,21 +3431,24 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     ['Activity history', state.recordEventsError],
     ['Reply ordering', state.turnEventsError],
   ].filter((entry): entry is [string, string] => Boolean(entry[1]));
-  const reconnecting = retryingSnapshot || (historyDetails.length > 0 && statusText(state) === 'Reconnecting');
+  const needsReconnect = state.sessionNotFound || state.sessionError || state.conversationError;
+  const reconnecting = retryingSnapshot || (!needsReconnect && historyDetails.length > 0 &&
+    state.liveConnectionState === 'reconnecting');
   const terminalNotice = state.status === 'unauthorized' ? 'Chat is no longer authorized. The message was not sent.'
     : state.status === 'unsupported' ? 'This conversation is not supported.'
     : state.sessionNotFound ? 'This conversation no longer exists.' : undefined;
-  const needsReconnect = state.sessionNotFound || state.sessionError || state.conversationError;
+  const [historyDetailsOpen, setHistoryDetailsOpen] = useState(false);
   const noticeText = terminalNotice ?? (reconnecting ? 'Reconnecting…'
     : state.loadingOlder && historyDetails.length === 0 ? 'Loading earlier messages…'
     : historyDetails.length ? "Some history couldn't load"
     : state.toolCallsEnabled && state.toolCallsLoading ? 'Loading tool history…' : undefined);
   const showRuntimeNotice = Boolean(noticeText);
+  useEffect(() => { if (!showRuntimeNotice) setHistoryDetailsOpen(false); }, [showRuntimeNotice]);
   const runtimeNoticeIsError = Boolean(terminalNotice || (!reconnecting && historyDetails.length));
   const showConfiguredConversationLink = !reconnecting && configuredConversationHref &&
     (needsReconnect || terminalNotice);
   const retryHistory = () => {
-    if (needsReconnect) {
+    if (needsReconnect || reconnecting) {
       void runtime.rebuild({ restart: true });
       return;
     }
@@ -3718,15 +3721,17 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       <div className="tb-chat-runtime-notice-summary">
         <span className={runtimeNoticeIsError ? 'tb-chat-caption-danger' : 'tb-chat-caption-neutral'}
           role={runtimeNoticeIsError ? 'alert' : 'status'}>{noticeText}</span>
-        {!reconnecting && (state.sessionNotFound || (!terminalNotice && historyDetails.length > 0)) &&
+        {(reconnecting || state.sessionNotFound || (!terminalNotice && historyDetails.length > 0)) &&
           <button type="button" onClick={retryHistory}>Retry</button>}
       </div>
-      {!reconnecting && (historyDetails.length > 0 || showConfiguredConversationLink) &&
-        <details className="tb-chat-runtime-notice-details">
-          <summary>Details</summary>
-          {historyDetails.map(([label, detail]) => <p key={label}>{label}: {formatVisibleIds(detail)}</p>)}
-          {showConfiguredConversationLink && <a href={configuredConversationHref}>Open the configured conversation</a>}
-        </details>}
+      {(historyDetails.length > 0 || showConfiguredConversationLink || (reconnecting && state.liveError)) &&
+        <button type="button" aria-expanded={historyDetailsOpen}
+          onClick={() => setHistoryDetailsOpen(open => !open)}>Details</button>}
+      {historyDetailsOpen && <div className="tb-chat-runtime-notice-details">
+        {historyDetails.map(([label, detail]) => <p key={label}>{label}: {formatVisibleIds(detail)}</p>)}
+        {reconnecting && state.liveError && <p>Connection: {formatVisibleIds(state.liveError)}</p>}
+        {showConfiguredConversationLink && <a href={configuredConversationHref}>Open the configured conversation</a>}
+      </div>}
     </div>}
     <div className="tb-chat-viewport" data-latest-control-visible={reading.showLatest && !reading.hideLatestControl ? 'true' : undefined}
       ref={viewport} onScroll={handleScroll} role="log" tabIndex={-1}

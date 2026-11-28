@@ -117,7 +117,7 @@ body {
   background: none;
   text-decoration: underline;
 }
-.tb-chat-runtime-notice-details summary { cursor: pointer; }
+.tb-chat-runtime-notice-details { flex-basis: 100%; }
 .tb-chat-runtime-notice-details p { margin: .3rem 0; }
 .tb-chat-runtime-notice + .tb-chat-viewport { --tb-chat-safe-area-top: 0px; }
 .tb-chat-latest-user-prompt {
