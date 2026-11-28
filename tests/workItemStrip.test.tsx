@@ -29,7 +29,7 @@ class Visible {
 
 function chat(items: readonly WorkItemSummary[], options: {
   pills?: boolean; failList?: boolean | 'network'; partialList?: number; message?: string;
-  emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string;
+  emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean;
 } = {}) {
   const counts: Record<string, number> = {};
   const count = (name: string) => { counts[name] = (counts[name] ?? 0) + 1; };
@@ -50,9 +50,12 @@ function chat(items: readonly WorkItemSummary[], options: {
       count('cards');
       const item = items.find((row) => row.id === id);
       if (!item || options.missingOnTap) return undefined;
-      return { item, cards: item.started ? [{ id: 'asg_1', open: item.holders.length > 0, holderKey: 'agent:a' }] : [] }; },
+      const cards = options.runningOnTap ? item.holders.map((holderKey, index) => ({ id: `asg_${index + 1}`, open: true, holderKey }))
+        : item.started ? [{ id: 'asg_1', open: item.holders.length > 0, holderKey: 'agent:a' }] : [];
+      return { item, cards }; },
     readBreathing: async (kind) => {
       count('breathing');
+      if (options.runningOnTap) return { reason: 'running_turn', holders: [] };
       if (options.waitOnItem && kind === 'work-item') return { reason: 'idle', holders: ['agent:b'] };
       if (options.waitOnItem && kind === 'session') return { reason: 'pending_wake', holders: [],
         wake: { wakeId: 'packaging', sessionKey: 'agent:b', dueAt: wakeDueAt, createdAt: 1 } };
@@ -166,6 +169,26 @@ describe('the strip', () => {
     await waitFor(async () => expect((await pills())[0].textContent).toBe('Item 1Working now'));
     expect(run.counts.turn).toBe(1);
     expect((await pills())[0].querySelector('.tb-chat-work-ring')).not.toBeNull();
+  });
+
+  it('uses the existing tap reads to show active work on the pill without a turn notice', async () => {
+    const item = summary(1, { holders: ['agent:a', 'agent:b'] });
+    const run = chat([item, summary(2, { started: false, holders: [] })], { runningOnTap: true });
+    await pills();
+    expect(run.counts).toEqual({ page: 1 });
+    fireEvent.click(screen.getByRole('button', { name: 'Product: Item 1. Assigned' }));
+    const dialog = screen.getByRole('dialog');
+    expect(await within(dialog).findByText('Working now', { exact: true })).toBeTruthy();
+    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(2);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: 'Product: Item 1. Working now' }).querySelector('.tb-chat-work-ring')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Product: Item 2. No direct assignment' })).toBeTruthy();
+    const counts = { page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 2, name: 2 };
+    expect(run.counts).toEqual(counts);
+    await run.emit({ kind: 'turn', workItemId: item.id, turnSeq: 4, ended: true });
+    expect(screen.getByRole('button', { name: 'Product: Item 1. Assigned' })).toBeTruthy();
+    expect(run.counts).toEqual(counts);
+    expect(run.send).not.toHaveBeenCalled();
   });
 
   it('adds one filed while the page is open, from one item read and no list read', async () => {

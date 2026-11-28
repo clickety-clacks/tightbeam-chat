@@ -264,7 +264,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       if (controller.signal.aborted) return;
       setNow(Date.now());
       setState(data ? { status: 'ready', data } : { status: 'gone' });
-      if (data) pills.acceptRead(data.item, seen);
+      if (data) pills.acceptRead(data.item, seen, foundState(data) === 'working');
     }, () => { if (!controller.signal.aborted) setState({ status: 'failed' }); });
     return () => controller.abort();
   }, [attempt, id, names, pills, transport]);
