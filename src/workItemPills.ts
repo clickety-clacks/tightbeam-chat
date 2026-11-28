@@ -1,3 +1,4 @@
+import type { HolderActivity } from './workItemChain';
 import { nextWorkItemActivityGeneration } from './workItemActivity';
 import type { WorkItemSummary } from './types';
 
@@ -69,6 +70,7 @@ interface Entry {
   nextConfirmAt?: number;
   independentTurns: Set<number>;
   tapGeneration?: number;
+  tapHolders?: Map<number, string>;
   stale: boolean;
   /** Advances with every notice, so a read cannot clear a change it did not see. */
   changes: number;
@@ -207,7 +209,7 @@ export class WorkItemPills {
 
   /** A tap read this item; use it rather than reading it again. */
   acceptRead(summary: WorkItemSummary, seen: number, running: readonly number[], assignmentRunning?: readonly number[],
-    generation = nextWorkItemActivityGeneration()): void {
+    generation = nextWorkItemActivityGeneration(), holders?: readonly HolderActivity[]): void {
     const entry = this.entries.get(summary.id);
     if (!entry) return;
     const current = entry.changes === seen &&
@@ -222,7 +224,20 @@ export class WorkItemPills {
       // Tap evidence can drive the label, but must not seed turn rechecks.
       if (generation >= (entry.tapGeneration ?? 0)) {
         entry.tapGeneration = generation;
-        entry.tapRunning = new Set(running.filter(seq => !entry.endedTurns?.has(seq)));
+        const currentTurns = holders ? new Set((entry.tapRunningUntil ?? 0) > this.now() ? entry.tapRunning : undefined)
+          : new Set<number>();
+        if (holders) {
+          entry.tapHolders ??= new Map();
+          for (const observation of holders) {
+            if (observation.complete) {
+              for (const seq of currentTurns) if (entry.tapHolders.get(seq) === observation.holder) currentTurns.delete(seq);
+            }
+            for (const seq of observation.running) if (!entry.endedTurns?.has(seq)) entry.tapHolders.set(seq, observation.holder);
+          }
+          for (const seq of entry.tapHolders.keys()) if (!currentTurns.has(seq) && !running.includes(seq)) entry.tapHolders.delete(seq);
+        }
+        for (const seq of running) if (!entry.endedTurns?.has(seq)) currentTurns.add(seq);
+        entry.tapRunning = currentTurns;
         entry.tapRunningUntil = entry.tapRunning.size ? this.now() + RING_RECHECK_MS : undefined;
       }
     }
@@ -278,9 +293,12 @@ export class WorkItemPills {
     for (const entry of this.entries.values()) {
       entry.stale = true;
       entry.changes += 1;
+      const tapTurns = (entry.tapRunningUntil ?? 0) > this.now() ? entry.tapRunning ?? [] : [];
+      for (const seq of [...entry.runningTurns, ...tapTurns]) {
+        entry.independentTurns.add(seq);
+        entry.unreadTurns.add(seq);
+      }
       entry.tapRunningUntil = undefined;
-      if (entry.aggregateTurns) entry.unreadTurns.clear();
-      else for (const seq of entry.runningTurns) entry.unreadTurns.add(seq);
       entry.runningTurns.clear();
       entry.turnRetries.clear();
     }
@@ -548,6 +566,13 @@ export class WorkItemPills {
                 entry.independentTurns.add(seq);
                 entry.unreadTurns.add(seq);
               }
+            }
+          }
+        } else {
+          for (const seq of pending) {
+            if (!entry.endedTurns?.has(seq) && !entry.batchTurns.has(seq)) {
+              entry.independentTurns.add(seq);
+              entry.unreadTurns.add(seq);
             }
           }
         }

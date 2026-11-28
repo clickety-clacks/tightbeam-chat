@@ -20,6 +20,7 @@ class FakeGateway {
   connections = 0;
   failReads = false;
   refuseAggregate = false;
+  holdAggregate?: Promise<void>;
   refuseConnections = false;
   silent = false;
   private emit: ((frame: unknown) => void) | undefined;
@@ -36,6 +37,7 @@ class FakeGateway {
         const [, kind, id] = /\/api\/pills\/([a-z-]+)\/(.+)$/.exec(url.pathname)!;
         if (kind === 'work-item') {
           this.itemReads.push(id);
+          if (url.searchParams.has('activeTurnSeqs')) await this.holdAggregate;
           if (this.refuseAggregate && url.searchParams.has('activeTurnSeqs')) {
             return new Response(JSON.stringify({ error: { code: 'invalid_filter' } }), { status: 400 });
           }
@@ -270,6 +272,57 @@ describe('states from the one read', () => {
     await pass(250);
     expect(gateway.turnReads).toEqual([44]);
     expect(gateway.pill(1).state).toBe('working');
+  });
+
+  it('requeues an unresolved start after rejecting an older aggregate', async () => {
+    const gateway = await strip(1, { activeTurnSeqs: [] });
+    gateway.see(1);
+    let release!: () => void;
+    gateway.holdAggregate = new Promise(resolve => { release = resolve; });
+    gateway.turn(44, 1, 'running');
+    await pass(250);
+    gateway.readPage();
+    release();
+    await settle();
+    await pass(250);
+    expect(gateway.pill(1).state).toBe('working');
+    expect(gateway.itemReads).toEqual(['wi_1']);
+    expect(gateway.turnReads).toEqual([44]);
+    expect(gateway.pageReads).toBe(2);
+  });
+
+  it('rechecks independent confirmed and offscreen queued turns after reconnect', async () => {
+    const gateway = await strip(2, { activeTurnSeqs: [] });
+    gateway.see(1);
+    for (const [id, seq] of [[1, 41], [2, 42]]) {
+      gateway.turns.set(seq, { workItemId: `wi_${id}`, status: 'running' });
+      gateway.notice('turn.started', { workItemId: `wi_${id}`, turnSeq: seq });
+    }
+    await settle();
+    expect(gateway.turnReads).toEqual([41]);
+    gateway.disconnect();
+    await pass(1_000);
+    expect(gateway.refreshScopes).toEqual([['wi_1']]);
+    expect(gateway.turnReads).toEqual([41, 41]);
+    expect(gateway.pill(1).state).toBe('working');
+    gateway.see(2);
+    await settle();
+    expect(gateway.turnReads).toEqual([41, 41, 42]);
+    expect(gateway.itemReads).toEqual([]);
+    expect(gateway.pageReads).toBe(2);
+  });
+
+  it('lets only complete holder observations remove that holder’s tap evidence', async () => {
+    const gateway = await strip(1, { activeTurnSeqs: [] });
+    const item = summary(1);
+    const tap = (running: readonly number[], holders: Parameters<WorkItemPills['acceptRead']>[5]) =>
+      gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), running, undefined, undefined, holders);
+    tap([11, 22], [{ holder: 'a', running: [11], complete: true }, { holder: 'b', running: [22], complete: true }]);
+    tap([], [{ holder: 'a', running: [], complete: true }, { holder: 'b', running: [], complete: false }]);
+    expect(gateway.pill(1).state).toBe('working');
+    tap([], [{ holder: 'b', running: [], complete: true }]);
+    expect(gateway.pill(1).state).toBe('held');
+    expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
   });
 
   it('honors ends received after watch but before the first page resolves', async () => {

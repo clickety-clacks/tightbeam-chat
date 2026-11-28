@@ -83,6 +83,12 @@ export type ChainStep =
 
 export interface ChainGroup { readonly agent: string; readonly steps: readonly ChainStep[] }
 
+export interface HolderActivity {
+  readonly holder: string;
+  readonly running: readonly number[];
+  readonly complete: boolean;
+}
+
 export interface WorkItemSheetData {
   readonly item: WorkItemSummary;
   /** Undefined when the list could not be read, so its absence is never shown as none. */
@@ -90,6 +96,7 @@ export interface WorkItemSheetData {
   readonly groups: readonly ChainGroup[];
   readonly moreHolders: number;
   readonly assignmentRunning?: readonly number[];
+  readonly holderActivity?: readonly HolderActivity[];
   readonly reads: number;
 }
 
@@ -268,9 +275,21 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
   const groups = onePerChain(followed);
   const seen = new Set(shown.map((card) => card.holderKey ?? card.id));
   const moreHolders = new Set(open.map((card) => card.holderKey ?? card.id).filter((key) => !seen.has(key))).size;
-  const assignmentRunning = assignmentActivity.size === open.length
+  const holderActivity = [...new Set(open.flatMap(card => card.holderKey ?? []))].map(holder => {
+    const observed = followed.filter(row => row.holder === holder);
+    return {
+      holder,
+      complete: observed.length === open.filter(card => card.holderKey === holder).length &&
+        observed.every(({ group }) => group.steps.length > 0 &&
+          group.steps.every(step => step.kind !== 'unreadable' && step.kind !== 'limit' &&
+            step.kind !== 'loop' && !(step.kind === 'running' && step.tied && step.turnSeq === undefined))),
+      running: observed.flatMap(({ group: { steps: [first] } }) =>
+        first?.kind === 'running' && first.tied && first.turnSeq !== undefined ? [first.turnSeq] : []),
+    };
+  });
+  const assignmentRunning = assignmentActivity.size === open.length && holderActivity.every(row => row.complete)
     ? [...assignmentActivity.values()].filter((seq): seq is number => seq !== null) : undefined;
-  return { item, questions, groups, moreHolders, reads, ...(assignmentRunning && { assignmentRunning }) };
+  return { item, questions, groups, moreHolders, reads, holderActivity, ...(assignmentRunning && { assignmentRunning }) };
 }
 
 /** An agent's several cards repeat what it is doing. Show each chain once, and what it did not tie to this item only if nothing is tied. */
