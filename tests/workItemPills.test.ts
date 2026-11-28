@@ -576,6 +576,35 @@ describe('states from the one read', () => {
         expect([gateway.pageReads, gateway.itemReads.length, gateway.turnReads.length]).toEqual([2, 0, 1]);
       });
 
+      it('retires a start notice the aggregate answered, so failed lookups stop when the tap lapses', async () => {
+        const gateway = await strip(1, { activeTurnSeqs: [] });
+        const item = gateway.items.get('wi_1')!;
+        gateway.see(1);
+        gateway.items.set(item.id, { ...item, activeTurnSeqs: [22] });
+        gateway.turn(22, 1, 'running');
+        await pass(250);
+        expect(gateway.itemReads).toEqual(['wi_1']);
+        expect(gateway.pill(1).state).toBe('working');
+        gateway.pills.acceptRead(item, gateway.pills.changesSeen(item.id), [22], undefined, undefined,
+          [{ holder: 'agent:a', running: [22], complete: true }], [22]);
+        gateway.items.set(item.id, { ...item, activeTurnSeqs: [] });
+        gateway.failTurns.add(22);
+        gateway.disconnect();
+        await pass(1_000);
+        expect(gateway.refreshScopes).toEqual([['wi_1']]);
+        expect(gateway.turnReads).toEqual([22]);
+        await pass(3_899_000);
+        expect(gateway.pill(1).state).toBe('held');
+        expect(gateway.pill(1).lapsedTurns?.has(22)).toBe(true);
+        expect(gateway.pill(1).endedTurns?.has(22)).not.toBe(true);
+        expect(gateway.turnReads).toHaveLength(5);
+        gateway.see();
+        await pass(600_000);
+        gateway.see(1);
+        await pass(600_000);
+        expect([gateway.pageReads, gateway.itemReads.length, gateway.turnReads.length]).toEqual([2, 1, 5]);
+      });
+
       it('keeps retrying a failed lookup a start notice asked for', async () => {
         const gateway = await strip(1);
         gateway.see(1);

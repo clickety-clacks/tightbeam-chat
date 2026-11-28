@@ -605,6 +605,8 @@ export class WorkItemPills {
             entry.activityGeneration = generation;
             entry.batchTurns = new Set(summary.activeTurnSeqs.filter(seq => !entry.endedTurns?.has(seq)));
             for (const seq of pending) {
+              // The aggregate answered the notice for every start it establishes.
+              if (entry.batchTurns.has(seq) || entry.endedTurns?.has(seq)) entry.noticePending.delete(seq);
               if (!entry.endedTurns?.has(seq) && !entry.batchTurns.has(seq)) {
                 // The aggregate only covers open assignments. Confirm any other
                 // item-linked start against the turn itself under the same budget.
@@ -615,6 +617,7 @@ export class WorkItemPills {
           }
         } else {
           for (const seq of pending) {
+            if (entry.batchTurns.has(seq) || entry.endedTurns?.has(seq)) entry.noticePending.delete(seq);
             if (!entry.endedTurns?.has(seq) && !entry.batchTurns.has(seq)) {
               entry.independentTurns.add(seq);
               entry.unreadTurns.add(seq);
@@ -652,7 +655,8 @@ export class WorkItemPills {
         entry.unreadTurns.add(seq);
         entry.turnRetries.set(seq, { at: this.now() + delay, delay });
       }
-      this.pump();
+      // Publish, so evidence that lapsed meanwhile reaches the pill and the open sheet.
+      this.publish();
     };
     this.options.transport.readTurn(seq, this.lifetime.signal).then((turn) => {
       entry.readingTurns.delete(seq);
