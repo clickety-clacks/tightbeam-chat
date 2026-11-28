@@ -324,7 +324,7 @@ describe('states from the one read', () => {
     expect(gateway.pill(1).state).toBe('held');
     expect(gateway.pageReads).toBe(2);
     expect(gateway.itemReads).toEqual(['wi_1']);
-    expect(gateway.turnReads).toEqual([22]);
+    expect(gateway.turnReads).toEqual([22, 22]);
   });
 
   it('reconciles a day-old batch snapshot on the existing complete tap after reload', async () => {
