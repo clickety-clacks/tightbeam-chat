@@ -2583,6 +2583,11 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     priorArrivalContext.sessionKey === state.sessionKey && priorArrivalContext.generation === state.generation &&
     priorArrivalContext.recoveryRevision === recoveryRevision;
   const scrollPinnedPromptsHandle = useRef<ScrollPinnedPromptsHandle>(null);
+  // With scroll pinning on, the pinned layer measures each prompt row for its shrink and push-off
+  // and copies the row for its full view, and it shortens long prompts itself. Clipping the row
+  // too would change that geometry and put an inoperable button in the copy, so the ten-line
+  // clamp applies only when pinning is off.
+  const clampOwnPrompts = longPromptClamp === true && !scrollPinnedPrompts;
   const pinnedPromptBottom = useCallback((scrollKey: string) =>
     scrollPinnedPromptsHandle.current?.settledBottom(scrollKey), []);
   const reading = useReadingPosition(state.status === 'ready', readingRevision, box =>
@@ -2641,6 +2646,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   }, [state.sends]);
   const root = useRef<HTMLElement>(null);
   const runtimeNotice = useRef<HTMLDivElement>(null);
+  const historyRetry = useRef<ChatRuntime | null>(null);
   const stickyPromptOverlay = useRef<HTMLDivElement>(null);
   const stickyPromptMeasurement = useRef<HTMLDivElement>(null);
   const promptHandoffAnimation = useRef<Animation | null>(null);
@@ -3482,20 +3488,34 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const showConfiguredConversationLink = !reconnecting && configuredConversationHref &&
     (needsReconnect || terminalNotice);
   const retryHistory = async () => {
-    const toolError = state.toolCallsEnabled ? state.toolCallsError : undefined;
-    // An outstanding tool failure participates in this retry even if its
-    // standalone warning is still inside the display grace period.
-    if (toolError) setToolCallsErrorAfterGrace(toolError);
-    if (pillFailureInNotice) runtime.retryWorkItemList?.();
-    if (needsReconnect || reconnecting) {
-      await runtime.rebuild({ restart: true });
-      if (state.historyError && runtime.getSnapshot().historyError) await loadOlder();
-      return;
+    if (historyRetry.current === runtime) return;
+    historyRetry.current = runtime;
+    try {
+      const toolError = state.toolCallsEnabled ? state.toolCallsError : undefined;
+      // Include tool failures whose standalone warning is still in its grace period.
+      if (toolError) setToolCallsErrorAfterGrace(toolError);
+      const pills = pillFailureInNotice ? runtime.retryWorkItemList?.() : undefined;
+      if (needsReconnect || reconnecting) {
+        const retryWork: Promise<unknown>[] = [];
+        const rebuild = async () => {
+          await runtime.rebuild({ restart: true, retryWork });
+          // Dispatch the repaired older page as soon as the snapshot is ready.
+          if (state.historyError && runtime.getSnapshot().historyError) await loadOlder();
+        };
+        await Promise.allSettled([pills, rebuild()]);
+        await Promise.allSettled(retryWork);
+      } else {
+        await Promise.allSettled([
+          pills,
+          state.historyError && !state.loadingOlder ? loadOlder() : undefined,
+          toolError ? runtime.retryToolCalls?.() : undefined,
+          state.recordEventsError ? runtime.retryRecordEvents?.() : undefined,
+          state.turnEventsError ? runtime.retryTurnEvents?.() : undefined,
+        ]);
+      }
+    } finally {
+      if (historyRetry.current === runtime) historyRetry.current = null;
     }
-    if (state.historyError && !state.loadingOlder) void loadOlder();
-    if (toolError) runtime.retryToolCalls?.();
-    if (state.recordEventsError) runtime.retryRecordEvents?.();
-    if (state.turnEventsError) runtime.retryTurnEvents?.();
   };
   useLayoutEffect(() => {
     const box = viewport.current;
@@ -3660,7 +3680,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             readAttachment={runtime.readAttachment}
             preservePosition={preserveReadingPosition} reconcileLayout={reading.reconcileViewportLayout}
             onRetryRender={retryTranscript} onRestoreFailedMessage={restoreFailedMessage} canEditResend={canEditResend}
-            promptTargetPrefix={promptTargetPrefix} longPromptClamp={longPromptClamp} />;
+            promptTargetPrefix={promptTargetPrefix} longPromptClamp={clampOwnPrompts} />;
         }
         const { send } = item;
         const time = localTimestamp(send.submittedAt);
@@ -3718,7 +3738,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           aria-label={formatVisibleIds(announcement)}
           data-send-state={send.reconciled ? 'solid' : refused ? 'refused' : timedOut ? 'timed-out' : uncertain ? 'uncertain' : 'ghosted'}>
           <div className="tb-chat-bubble-body">
-            {longPromptClamp ? <PromptClamp conversation={send.sessionKey} identity={`send:${sendIdentity(send)}`}
+            {clampOwnPrompts ? <PromptClamp conversation={send.sessionKey} identity={`send:${sendIdentity(send)}`}
               beforeExpand={reading.preserveVisiblePosition}><MarkdownBody content={stripProvenanceMarkup(send.content)} /></PromptClamp>
               : <MarkdownBody content={stripProvenanceMarkup(send.content)} />}
           </div>
@@ -3752,7 +3772,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     revealingActivityItems, finishActivityReveal, reading.registerRow, reading.preserveVisiblePosition,
     reading.reconcileViewportLayout, preserveReadingPosition, expandRun,
     renderMessage, agentName, state.status, runtime, retryTranscript, restoreFailedMessage,
-    pendingSendClock, promptTargetPrefix, sendsByIdentity, longPromptClamp, host.composerHidden, host.restoreRequested, host.ready,
+    pendingSendClock, promptTargetPrefix, sendsByIdentity, clampOwnPrompts, host.composerHidden, host.restoreRequested, host.ready,
     state.sessionKey, projection.compactionsDuringFailedTurn]);
 
   return <ActivitySummaryProvider transport={activitySummaries}

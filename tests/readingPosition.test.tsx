@@ -2728,11 +2728,11 @@ describe('conversation reading position', () => {
     expect(body.textContent).toContain('Long line 30');
   });
 
-  it.each([false, true])('shows the reader\'s own long prompts at ten lines with an expand button (pinned prompts=%s)', pinned => {
+  it('shows the reader\'s own long prompts at ten lines with an expand button', () => {
     mockPromptClampLayout();
     const rows = initialRows.map(row => row.id === 'message-3' ? { ...row, content: longText }
       : row.id === 'message-4' ? { ...row, role: 'assistant' as const, sender: 'assistant', content: longText } : row);
-    const { box } = setup(rows, undefined, pinned, true);
+    const { box } = setup(rows, undefined, false, true);
     const own = box.querySelector<HTMLElement>('[data-scroll-key="message-3"]')!;
     const agent = box.querySelector<HTMLElement>('[data-scroll-key="message-4"]')!;
     const short = box.querySelector<HTMLElement>('[data-scroll-key="message-2"]')!;
@@ -2785,21 +2785,29 @@ describe('conversation reading position', () => {
     expect(anchor.getBoundingClientRect().top).toBeCloseTo(before, 0);
   });
 
-  it('with scroll-pinned prompts, a pinned card keeps its own summary of the full text, whatever the prompt\'s clamp shows', async () => {
+  it('with scroll-pinned prompts on, leaves prompt rows and the pinned summary exactly as with the clamp off', () => {
+    // #362: the ten-line clamp is off while prompts pin, so it changes neither the rows the
+    // pinned cards sit in nor what a card shows. Ids made by useId differ between mounts.
+    const sameIds = (html: string) => html.replace(/[:«]r[0-9a-z]+[:»]|_r_[0-9a-z]+_/g, ':id:');
     mockPromptClampLayout();
-    const rows = initialRows.map(row => ({ ...row, content: longText }));
-    const { box } = setup(rows, undefined, true, true);
-    const card = pinSomePrompt(box);
-    const original = card.closest<HTMLElement>('article')!;
-    const summary = () => original.querySelector<HTMLElement>('.tb-chat-pinned-card .tb-chat-pinned-summary-text')!;
-    // The card is text only: it carries no copy of the bubble, its clamp or its button.
-    expect(card.querySelector('.tb-chat-prompt-clamp, .tb-chat-prompt-expand')).toBeNull();
-    expect(summary().textContent).toContain('Long line 30');
-    expect(original.querySelector(':scope > .tb-chat-bubble-body .tb-chat-prompt-clamp')!.getAttribute('data-clamped')).toBe('true');
-    fireEvent.click(original.querySelector('button.tb-chat-prompt-expand')!, { clientX: 5000, clientY: 5000 });
-    expect(original.querySelector('.tb-chat-prompt-clamp')!.getAttribute('data-expanded')).toBe('true');
-    await act(async () => { await Promise.resolve(); });
-    expect(summary().textContent).toContain('Long line 30');
+    const snapshot = (longPromptClamp: boolean) => {
+      const rows = initialRows.map(row => ({ ...row, content: longText }));
+      const { box } = setup(rows, undefined, true, longPromptClamp);
+      const card = pinSomePrompt(box);
+      const result = {
+        rows: [...box.querySelectorAll<HTMLElement>('.tb-chat-bubble-human')].map(row => sameIds(row.outerHTML)),
+        pinned: card.closest<HTMLElement>('article')?.dataset.scrollKey,
+        summary: card.querySelector('.tb-chat-pinned-summary-text')!.textContent,
+      };
+      cleanup();
+      return result;
+    };
+    const off = snapshot(false);
+    const on = snapshot(true);
+    expect(on).toEqual(off);
+    expect(on.summary).toContain('Long line 30');
+    expect(on.rows.join('')).not.toContain('tb-chat-prompt-clamp');
+    expect(on.rows.join('')).not.toContain('Show full message');
   });
 
   it.each([false, true])('ends a person\'s message with one sender-and-time line (pinned prompts=%s)', pinned => {
