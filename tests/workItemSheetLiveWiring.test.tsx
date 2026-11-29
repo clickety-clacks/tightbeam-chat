@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkItems } from '../src/WorkItemStrip';
 import { WorkItemPills } from '../src/workItemPills';
 import { createWorkItemPillsTransport } from '../src/workItemPillsTransport';
+import { AgentNames } from '../src/workItemChain';
+import { WorkItemSheetLive } from '../src/workItemSheetLive';
 import type { WorkItemSummary } from '../src/types';
 
 const ID = 'wi_00000000-0000-4000-8000-000000000001';
@@ -233,5 +235,42 @@ describe('the open dialog on a live connection', () => {
     gateway.notice('sheet-session:agent:a', 'wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
     await pass(1_000);
     expect(gateway.since(mark)).toEqual([]);
+  });
+
+  it('gives up the dialog’s last subscriptions so the strip and dialog never exceed the cap of 100', async () => {
+    const gateway = new Gateway();
+    const id = (n: number) => `wi_00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const summaries = (count: number) => new Map(Array.from({ length: count }, (_, n) => [id(n + 1), item({ id: id(n + 1) })]));
+    const pills = new WorkItemPills({ transport: gateway.transport, refreshItems: () => {} });
+    await act(async () => { await pills.watch(summaries(93).keys()); pills.setItems(summaries(93)); });
+    const live = new WorkItemSheetLive({ id: id(1), reads: gateway.transport, names: new AgentNames(), onItem: () => {},
+      changesSeen: () => 0, onRebuild: () => {} });
+    const handle = pills.openSheet(id(1), live);
+    handle.setSessions(['agent:1', 'agent:2', 'agent:3', 'agent:4', 'agent:5', 'agent:6']);
+    await pass(0);
+    const active = () => {
+      const open = new Set<string>();
+      let most = 0;
+      for (const frame of gateway.frames) {
+        if (frame.type === 'subscribe') open.add(String(frame.subscriptionId));
+        if (frame.type === 'unsubscribe') open.delete(String(frame.subscriptionId));
+        most = Math.max(most, open.size);
+      }
+      return { open, most };
+    };
+    expect(active().open.size).toBe(100);
+    await act(async () => { await pills.watch(summaries(96).keys()); });
+    const { open, most } = active();
+    expect(most).toBe(100);
+    expect(open.size).toBe(100);
+    expect(gateway.log.filter(line => line.startsWith('unsubscribe'))).toEqual([
+      'unsubscribe sheet-session:agent:6', 'unsubscribe sheet-session:agent:5', 'unsubscribe sheet-session:agent:4']);
+    // Asking again for the same agents does not take back what the strip now uses.
+    handle.setSessions(['agent:1', 'agent:2', 'agent:3', 'agent:4', 'agent:5', 'agent:6']);
+    await pass(0);
+    expect(active().open.size).toBe(100);
+    expect(active().most).toBe(100);
+    handle.close();
+    pills.dispose();
   });
 });

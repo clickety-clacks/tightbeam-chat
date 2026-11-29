@@ -357,6 +357,19 @@ export class WorkItemPills {
     }
   }
 
+  /** Keep at most `room` of the open dialog's subscriptions; what it can no longer follow is shown as possibly changed. */
+  private trimSheet(room: number): void {
+    const sheet = this.sheet;
+    const connection = this.connection;
+    if (!sheet || sheet.connection !== connection || !connection?.unsubscribe) return;
+    const ids = [...sheet.subscribed.keys()];
+    for (const subscriptionId of ids.slice(Math.max(0, room)).reverse()) {
+      sheet.subscribed.delete(subscriptionId);
+      connection.unsubscribe(subscriptionId);
+      sheet.live.unfollowed(subscriptionId.startsWith('sheet-session:') ? subscriptionId.slice('sheet-session:'.length) : null);
+    }
+  }
+
   /** Subscribe what the open dialog needs and drop what it no longer does, within the connection's cap. */
   private subscribeSheet(): Promise<void> {
     const sheet = this.sheet;
@@ -369,6 +382,7 @@ export class WorkItemPills {
     for (const subscriptionId of [...sheet.subscribed.keys()]) {
       if (!wanted.has(subscriptionId)) { sheet.subscribed.delete(subscriptionId); connection.unsubscribe(subscriptionId); }
     }
+    this.trimSheet(room);
     for (const [subscriptionId, filters] of [...wanted].slice(0, room)) {
       if (sheet.subscribed.has(subscriptionId)) continue;
       const ready = connection.subscribe(subscriptionId, filters);
@@ -512,6 +526,9 @@ export class WorkItemPills {
   private watchWanted(): Promise<void>[] {
     const connection = this.connection;
     if (!connection) return [];
+    // The strip's pills come first: the open dialog gives up subscriptions, last first, to stay within the cap.
+    const adding = [...this.wanted].filter(id => !this.watched.has(id)).length;
+    this.trimSheet(MAX_WORK_ITEM_PILLS - this.watched.size - adding);
     for (const id of this.wanted) {
       if (this.watched.has(id)) continue;
       const ready = connection.watch(id).then(() => { if (this.connection === connection) this.ready.add(id); });

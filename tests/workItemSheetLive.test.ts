@@ -389,6 +389,29 @@ describe('what a row changes', () => {
     expect(run.group('agent:a')!.steps).toEqual([]);
   });
 
+  it.each(['before the read starts', 'while it is in flight'])('never shows a card-tied turn whose end arrived %s', async (when) => {
+    const run = harness({ manual: true });
+    run.live.setBase(opening());
+    run.send('turn.started', { turnSeq: 31, sessionKey: 'agent:a', assignmentId: 'asg_a' });
+    if (when === 'while it is in flight') await run.settle();
+    run.send('turn.ended', { turnSeq: 31, sessionKey: 'agent:a', assignmentId: 'asg_a' });
+    await run.settle();
+    expect(run.calls).toEqual(['turn 31']);
+    run.pending[0].answer.resolve({ seq: 31, workItemId: null, status: 'running', sessionKey: 'agent:a' });
+    await run.settle();
+    expect(run.group('agent:a')!.steps[0]).toMatchObject({ kind: 'wait' });
+  });
+
+  it('marks agents it can no longer follow as possibly changed', () => {
+    const run = harness();
+    run.live.setBase(opening());
+    run.live.unfollowed('agent:b');
+    expect(run.group('agent:b')).toMatchObject({ stale: true });
+    expect(run.group('agent:a')!.stale).toBeUndefined();
+    run.live.unfollowed(null);
+    expect(run.group('agent:a')).toMatchObject({ stale: true });
+  });
+
   it('drops a holder whose last card closed and counts one who joined', async () => {
     const run = harness();
     run.live.setBase(opening());

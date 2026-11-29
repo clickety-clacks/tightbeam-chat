@@ -68,6 +68,8 @@ export const SHEET_SESSION_CLASSES = ['turn.started', 'turn.ended', 'wake.', 'as
 export const MAX_SHEET_SESSIONS = 6;
 export const SHEET_COALESCE_MS = 250;
 const MAX_EARLY_NOTICES = 50;
+/** Ended turns remembered for turn reads still pending; far more than one dialog can show. */
+const MAX_ENDED_TURNS = 256;
 const UNKNOWN_AGENT = 'An agent';
 const FULL_ITEM = /^(?:wi:)?(wi_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
@@ -195,6 +197,13 @@ export class WorkItemSheetLive {
     else if (className === 'session.retired') this.onSessionNotice(refs);
   }
 
+  /** One agent's notices (or, for null, the item's own) no longer reach the dialog; its shown chains may go out of date. */
+  unfollowed(sessionKey: string | null): void {
+    if (this.disposed || !this.base) return;
+    for (const holder of this.shownHolders()) if (sessionKey === null || holder === sessionKey) this.stale.add(holder);
+    this.publish();
+  }
+
   /** The page is shown or hidden; a hidden dialog reads nothing until it is shown again. */
   setActive(active: boolean): void {
     if (this.disposed || this.active === active) return;
@@ -297,16 +306,16 @@ export class WorkItemSheetLive {
   private onTurnNotice({ className, refs, via }: WorkItemSheetNotice): void {
     const seq = refs.turnSeq;
     if (seq === undefined) return;
-    const ended = className === 'turn.ended';
-    if (via === 'pill' || refs.workItemId === this.options.id) {
-      // The strip reads this item's own turns; the dialog only follows their ends.
-      if (ended && this.shownTurn(seq)) { this.endedTurns.add(seq); this.publish(); }
+    if (className === 'turn.ended') {
+      // Kept even for a turn not shown yet: its start may still be being read, and
+      // that answer must not show a turn that has already ended.
+      this.endedTurns.add(seq);
+      if (this.endedTurns.size > MAX_ENDED_TURNS) this.endedTurns.delete(this.endedTurns.values().next().value!);
+      if (this.shownTurn(seq)) this.publish();
       return;
     }
-    if (ended) {
-      if (this.shownTurn(seq)) { this.endedTurns.add(seq); this.publish(); }
-      return;
-    }
+    // The strip reads this item's own turns.
+    if (via === 'pill' || refs.workItemId === this.options.id) return;
     // A turn without this item's job reference is this item's only through one of its open cards.
     const card = refs.assignmentId ? this.cards.get(refs.assignmentId) : undefined;
     if (!card?.open) return;
