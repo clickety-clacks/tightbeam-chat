@@ -1,30 +1,34 @@
 /**
  * The pinned-prompt model (wi_181ae343, redesigned on wi_df0d8962).
  *
- * Every prompt has one compact card: its text in smaller type, clamped to the line cap (two
- * lines, one on a narrow pane). The card is the only thing that is ever pinned, and it cannot
- * be taller than the cap, so "pinned" and "capped" are one state, not two that must agree.
- * The original bubble is never pinned and never copied: it only scrolls.
+ * What the reader sees is the animation Chat has always had: a prompt reaching the top
+ * shrinks with its text scrolling inside, its text eases into its summary, it stops as the
+ * summary, and the next prompt pushes it off. What draws it is different.
  *
- * The card lives in a rail: a box that starts at the prompt's top and ends just above the
+ * Every prompt has one summary box: its text in smaller type, clamped to the line cap (two
+ * lines, one on a narrow pane). The box is the only thing that ever stops at the pin line,
+ * and it cannot be taller than the cap. The prompt itself is never copied: it only scrolls,
+ * and shrinking is simply the prompt leaving.
+ *
+ * The box lives in a rail: a box that starts at the prompt's top and ends just above the
  * next prompt (at the end of the conversation for the latest prompt). Inside its rail the
- * card is `position: sticky` at the pin line, so the browser places it, in step with its
- * own scrolling:
+ * summary box is `position: sticky` at the pin line, so the browser places it, in step with
+ * its own scrolling:
  *
  *   natural = promptTop - scroll
- *   cardTop = natural + clamp(pinLine - natural, 0, railHeight - cardHeight)
+ *   boxTop  = natural + clamp(pinLine - natural, 0, railHeight - boxHeight)
  *
- * That one clamp is the whole of positioning. Staying at the pin line, being pushed off by
+ * That one clamp is the whole of positioning. Stopping at the pin line, being pushed off by
  * the next prompt, scrolling back, jumps and overscroll are all the same expression, and
  * the browser evaluates it, not script. `stickyCardTop` below states it only so tests can
  * check the model and so a browser can be checked against it.
  *
- * Script decides one thing, with `isPinned`: whether a card is seen. It is seen exactly
- * when the browser is holding it away from its natural place and it covers everything of
- * its prompt that is still below it. Until then the reader is looking at the prompt itself;
- * from then on the card stands in for it (the stylesheet stops the prompt painting from the
- * same attribute that shows the card). A late answer costs a frame of the original
- * showing; it cannot misplace anything.
+ * Script derives one number per prompt from where the browser has put things, `pinEase`:
+ * 0 while the prompt shows its own text, rising to 1 over the last stretch of its shrink.
+ * The stylesheet turns it into the two opacities of the crossfade. At 1 the prompt has
+ * come to rest as its summary, and that is what pinned means: `isPinned` is `pinEase === 1`,
+ * one condition, not two states that must agree. A late answer from script costs a frame of
+ * a slightly stale fade; it cannot misplace anything.
  */
 
 /** A box's top and bottom edges in one shared coordinate space (any one, consistently). */
@@ -33,22 +37,36 @@ export interface Edges {
   readonly bottom: number;
 }
 
-/** Space kept between a pushed card and the prompt pushing it. */
+/** Space kept between a pushed summary box and the prompt pushing it. */
 export const PUSH_GAP = 8;
-/** Movement under this is not the browser holding the card: it is rounding. */
+/** Scroll distance over which a prompt's text eases into its summary, ending as it stops. */
+export const EASE_DISTANCE = 48;
+/** Movement under this is not the browser holding the box: it is rounding. */
 const HELD = .5;
 /**
- * A prompt this far past its card's bottom still counts as covered. Follow-scroll parks a
- * prompt's bottom exactly on its card's bottom, and browsers round scroll positions.
+ * The ease completes this far early. Follow-scroll parks a prompt's bottom exactly on its
+ * summary box's bottom, and browsers round scroll positions.
  */
-const COVER_SLACK = 1.5;
+const SETTLE_SLACK = 1.5;
 
 /**
- * Whether a prompt's card is seen: the browser is holding the card below the prompt's own
- * top (it is at the pin line, or being pushed off), and nothing of the prompt shows below it.
+ * How far a prompt's text has eased into its summary: 0 while the prompt shows its own text,
+ * 1 once it has come to rest as the summary. It rises over the last `EASE_DISTANCE` of the
+ * prompt's shrink (less for a prompt that has less than that to shrink), and only while the
+ * browser is holding the summary box below the prompt's own top.
  */
-export function isPinned(prompt: Edges, card: Edges): boolean {
-  return card.top - prompt.top > HELD && prompt.bottom <= card.bottom + COVER_SLACK;
+export function pinEase(prompt: Edges, box: Edges): number {
+  if (!(box.top - prompt.top > HELD)) return 0;
+  const boxHeight = box.bottom - box.top;
+  // What is left of the prompt below the box's top, beyond what the box will cover.
+  const excess = prompt.bottom - box.bottom - SETTLE_SLACK;
+  const span = Math.min(EASE_DISTANCE, Math.max(1, prompt.bottom - prompt.top - boxHeight));
+  return Math.min(1, Math.max(0, 1 - excess / span));
+}
+
+/** Pinned: the box has stopped as the summary. The same condition as a completed ease. */
+export function isPinned(prompt: Edges, box: Edges): boolean {
+  return pinEase(prompt, box) === 1;
 }
 
 /**

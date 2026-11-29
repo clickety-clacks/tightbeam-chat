@@ -2672,11 +2672,13 @@ describe('conversation reading position', () => {
     const card = pinSomePrompt(box);
     const original = card.closest<HTMLElement>('article')!;
     expect(chat.querySelector('.tb-chat-latest-user-prompt')).toBeNull();
-    // The original is never hidden or restyled: its card covers it.
-    expect(original.getAttribute('style')).toBeNull();
+    // The original stays in the page; its row only carries how far it has eased into its summary.
+    expect(original.hasAttribute('data-pinned-prompt')).toBe(true);
+    expect(original.style.getPropertyValue('--tb-chat-pin-ease')).toBe('1');
     fireEvent.click(card.querySelector('.tb-chat-pinned-dismiss')!);
     expect(chat.querySelector('.tb-chat-pinned-rail')).toBeNull();
-    expect(original.getAttribute('style')).toBeNull();
+    expect(original.hasAttribute('data-pinned-prompt')).toBe(false);
+    expect(original.style.getPropertyValue('--tb-chat-pin-ease')).toBe('');
     expect(window.localStorage.getItem('tb-chat:dismissed-prompt:reading')).toBe('true');
     readAt(box, 300);
     expect(chat.querySelector('.tb-chat-pinned-card')).toBeNull();

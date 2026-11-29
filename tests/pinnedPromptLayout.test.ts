@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PUSH_GAP, cardWindow, currentTurn, isPinned, railRest, stickyCardTop } from '../src/pinnedPromptLayout';
+import { EASE_DISTANCE, PUSH_GAP, cardWindow, currentTurn, isPinned, pinEase, railRest, stickyCardTop } from '../src/pinnedPromptLayout';
 
 // The model's claims, checked against the rule a browser applies to a sticky box inside its
 // containing block (`stickyCardTop`). The real-browser check of the same claims is the
@@ -25,7 +25,8 @@ function frame(scrollTop: number, prompts: readonly Prompt[], conversationEnd: n
     const railHeight = prompt.height + rest;
     const cardTop = stickyCardTop(scrollTop, prompt.top, railHeight, prompt.card, PIN_LINE);
     const card = { top: cardTop, bottom: cardTop + prompt.card };
-    return { prompt: edges, card, railBottom: edges.top + railHeight, pinned: isPinned(edges, card) };
+    return { prompt: edges, card, railBottom: edges.top + railHeight, pinned: isPinned(edges, card), ease: pinEase(edges, card),
+      height: prompt.height };
   });
 }
 
@@ -115,6 +116,39 @@ describe('pinned prompt model', () => {
     })).toEqual([]);
   });
 
+  it('eases a prompt\'s text into its summary only while it is held, and pins exactly when the ease completes', () => {
+    expect(sweep((shown, fail) => {
+      for (const [index, entry] of shown.entries()) {
+        if (!(entry.ease >= 0 && entry.ease <= 1)) fail(`card ${index} ease ${entry.ease}`);
+        // Pinned and fully eased are one condition, so a stopped box is always the summary.
+        if (entry.pinned !== (entry.ease === 1)) fail(`card ${index} pinned=${entry.pinned} ease=${entry.ease}`);
+        // A prompt in its natural place shows its own text, whatever its size.
+        if (entry.ease > 0 && entry.card.top - entry.prompt.top <= .5) fail(`card ${index} eases without being held`);
+        // The ease belongs to the end of the shrink: never while more than its distance is left to go.
+        if (entry.ease > 0 && entry.prompt.bottom - entry.card.bottom > EASE_DISTANCE + 1.5) fail(`card ${index} eases too early`);
+      }
+    })).toEqual([]);
+  });
+
+  it('eases smoothly: half a pixel of scrolling never changes a tall prompt\'s ease by more than its share', () => {
+    let previous: Shown | undefined;
+    let eased = 0;
+    expect(sweep((shown, fail) => {
+      if (previous && previous.length === shown.length && Math.abs(previous[0].prompt.top - shown[0].prompt.top - .5) < 1e-6) {
+        shown.forEach((entry, index) => {
+          // Prompts with the whole ease distance to shrink through. Shorter ones ease faster.
+          if (entry.height - (entry.card.bottom - entry.card.top) < EASE_DISTANCE) return;
+          const change = entry.ease - previous![index].ease;
+          if (change < -1e-9) fail(`card ${index} ease went back by ${change} while scrolling on`);
+          if (change > .5 / EASE_DISTANCE + 1e-9) fail(`card ${index} ease jumped by ${change}`);
+          if (entry.ease > 0 && entry.ease < 1) eased++;
+        });
+      }
+      previous = shown;
+    }, .5)).toEqual([]);
+    expect(eased).toBeGreaterThan(1000);
+  });
+
   it('moves a card no faster than the scroll, so nothing jumps', () => {
     let previous: Shown | undefined;
     expect(sweep((shown, fail) => {
@@ -145,8 +179,11 @@ describe('pinned prompt model', () => {
         const scrollTop = 500 + height - (PIN_LINE + 71) + rounding;
         expect(frame(scrollTop, prompts, 9000)[0].pinned).toBe(true);
       }
-      // A few pixels earlier the prompt still shows below where the card would be.
-      expect(frame(500 + height - (PIN_LINE + 71) - 3, prompts, 9000)[0].pinned).toBe(false);
+      // A few pixels earlier the prompt still shows below where the card would be, almost eased.
+      const before = frame(500 + height - (PIN_LINE + 71) - 3, prompts, 9000)[0];
+      expect(before.pinned).toBe(false);
+      expect(before.ease).toBeGreaterThan(0);
+      expect(before.ease).toBeLessThan(1);
     }
   });
 

@@ -201,33 +201,34 @@ body {
 }
 .tb-chat-latest-user-prompt-dismiss:hover { background: color-mix(in srgb, var(--tb-chat-human-surface) 78%, var(--tb-chat-text)); }
 
-/* Scroll-pinned prompts (CHAT_SCROLL_PINNED_PROMPTS). Each prompt's compact card is sticky
+/* Scroll-pinned prompts (CHAT_SCROLL_PINNED_PROMPTS). Each prompt's summary box is sticky
    inside a rail that runs from the prompt's top to just above the next prompt, so the browser
    places it in step with its own scrolling (see pinnedPromptLayout). Script sets how far the
-   rail runs and whether the card is seen; it never positions or animates anything. */
-/* The rail's row holds it in place, and paints over any earlier prompt's card. No
-   transition on that row: what it paints switches with its card, in the same frame. */
+   rail runs and one number per prompt, --tb-chat-pin-ease: how far the prompt's text has
+   eased into its summary. Nothing here is positioned or animated by script. */
+/* The rail's row holds it in place, and paints over any earlier prompt's box. No transition
+   on that row: how it looks follows the scroll position, frame by frame. */
 .tb-chat-bubble:has(> .tb-chat-pinned-rail) { position: relative; z-index: 1; transition: none; }
-/* While its card is seen, the prompt itself paints nothing: the card stands in for it. The
-   same attribute shows the one and hides the other, so no frame has both or neither. The
-   prompt stays in the page for layout and screen readers. */
-.tb-chat-bubble:has(> .tb-chat-pinned-rail > .tb-chat-pinned-card[data-pinned]) {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
+/* The prompt's own content gives way to its summary over the last stretch of its shrink. */
+.tb-chat-bubble:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail) { opacity: calc(1 - var(--tb-chat-pin-ease, 0)); }
+.tb-chat-bubble[data-pinned-prompt] > :not(.tb-chat-pinned-rail) { pointer-events: none; }
+/* Prototype option for the preview: the prompt's text goes out before the summary comes in,
+   so the two are never drawn over each other. */
+[data-tb-chat-pinned-fade="sequential"] .tb-chat-bubble:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail) {
+  opacity: clamp(0, calc(1 - 2 * var(--tb-chat-pin-ease, 0)), 1);
 }
-.tb-chat-bubble:has(> .tb-chat-pinned-rail > .tb-chat-pinned-card[data-pinned]) > :not(.tb-chat-pinned-rail) {
-  opacity: 0;
-  pointer-events: none;
-}
+[data-tb-chat-pinned-fade="sequential"] .tb-chat-pinned-summary-text { opacity: clamp(0, calc(2 * var(--tb-chat-pin-ease, 0) - 1), 1); }
 /* A rail needs its row to hold it, which the first rule here does with :has(). A browser
-   without :has() shows no cards at all rather than misplaced ones. */
+   without :has() shows no summary boxes at all rather than misplaced ones. */
 .tb-chat-pinned-rail { display: none; }
 @supports selector(:has(*)) {
   .tb-chat-pinned-rail { display: block; }
 }
 .tb-chat-pinned-rail {
   position: absolute;
+  /* Over the row's own surface and under its content, so the prompt's last lines show in
+     the box while they ease into the summary. */
+  z-index: -1;
   /* The row's border box, extended down by the rest of its turn. */
   top: calc(0px - var(--tb-chat-pinned-border-block, 1px));
   right: calc(0px - var(--tb-chat-pinned-border-inline, 1px));
@@ -242,9 +243,6 @@ body {
   box-sizing: border-box;
   padding: 1rem 1.25rem;
   border-radius: 28px 28px 4px 28px;
-  background: linear-gradient(135deg, var(--tb-chat-human-surface), var(--tb-chat-human-surface-end));
-  box-shadow: 0 4px 10px color-mix(in srgb, var(--tb-chat-shadow) 8%, transparent),
-    0 1px 2px color-mix(in srgb, var(--tb-chat-shadow) 5%, transparent);
   color: var(--tb-chat-text);
   font-size: .8125rem;
   font-weight: 400;
@@ -253,15 +251,19 @@ body {
   white-space: pre-wrap;
   user-select: none;
   -webkit-user-select: none;
-  /* Unseen until script finds it pinned. The prompt itself is in view until then. Static,
-     never animated: nothing here can run ahead of or behind the page. */
-  visibility: hidden;
 }
+/* Pinned: the box has stopped as the summary. It takes the bubble's own surface, lined up
+   with the prompt's last strip so nothing changes shade as it does. Static, never animated. */
 .tb-chat-pinned-card[data-pinned] {
-  visibility: visible;
   pointer-events: auto;
+  background: linear-gradient(135deg, var(--tb-chat-human-surface), var(--tb-chat-human-surface-end))
+    0 100% / 100% max(100%, var(--tb-chat-pinned-prompt-height, 100%)) no-repeat;
+  box-shadow: 0 4px 20px color-mix(in srgb, var(--tb-chat-shadow) 8%, transparent),
+    0 1px 3px color-mix(in srgb, var(--tb-chat-shadow) 5%, transparent);
 }
-/* The line cap. It belongs to the card itself, so nothing pinned can be taller: two lines,
+/* Its controls belong to the pinned box only. */
+.tb-chat-pinned-card:not([data-pinned]) > button { visibility: hidden; }
+/* The line cap. It belongs to the box itself, so nothing pinned can be taller: two lines,
    one on a narrow pane (the transcript sets --tb-chat-pin-lines from its usable width). */
 .tb-chat-pinned-summary-text {
   display: -webkit-box;
@@ -270,6 +272,7 @@ body {
   -webkit-line-clamp: var(--tb-chat-pin-lines, 2);
   max-height: calc(var(--tb-chat-pin-lines, 2) * 1.5em);
   max-height: calc(var(--tb-chat-pin-lines, 2) * 1lh);
+  opacity: var(--tb-chat-pin-ease, 0);
 }
 /* A pinned prompt is text only: each attached photo is an inline placeholder in the text. */
 .tb-chat-pinned-image-placeholder { color: var(--tb-chat-muted); }
@@ -1512,7 +1515,8 @@ body {
       inset 0 1px 0 var(--tb-chat-bubble-highlight);
   }
   .tb-chat-latest-user-prompt,
-  .tb-chat-latest-user-prompt-measurement {
+  .tb-chat-latest-user-prompt-measurement,
+  .tb-chat-pinned-card[data-pinned] {
     box-shadow: 0 4px 20px color-mix(in srgb, var(--tb-chat-shadow) 30%, transparent),
       0 1px 3px color-mix(in srgb, var(--tb-chat-shadow) 20%, transparent);
   }
