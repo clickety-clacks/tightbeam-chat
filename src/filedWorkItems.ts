@@ -200,7 +200,11 @@ export class FiledWorkItems {
   }
 
   private releaseUnanswerable(): void {
+    const before = this.hasFailedCoverage || this.failedSubset.size > 0;
     for (const id of [...this.owedRows]) if (!this.answerable(id)) { this.owedRows.delete(id); this.failedSubset.delete(id); }
+    // Released rows no longer hold the warning; independent page failures still do.
+    const after = this.hasFailedCoverage || this.failedSubset.size > 0;
+    if (before !== after) this.onFailureChange?.(after);
   }
 
   private owe(ids: Iterable<string>): void {

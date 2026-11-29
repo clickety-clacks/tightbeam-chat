@@ -860,6 +860,37 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
     } finally { run.stop(); }
   });
 
+  it('clears the warning when a legacy fallback fully covers a released row', async () => {
+    const run = wired();
+    try {
+      run.state.total = 52;
+      run.state.hasOlder = true;
+      run.state.older = [2, 1];
+      run.reader().sync(range(3, 52), 'newest');
+      await flush();
+      run.reader().sync(range(1, 52), 'older');
+      await flush();
+      run.pills.setVisible(ids(1));
+      run.state.failList = true;
+      run.lose();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(run.kinds().slice(2)).toEqual(['subset:wi_1']);
+      expect(run.warnings.at(-1)).toBe(true);
+      run.state.failList = false;
+      run.state.subset = false;
+      run.state.closed = ['wi_1'];
+      run.state.hasOlder = false;
+      run.state.only = [52, ...Array.from({ length: 48 }, (_, k) => 51 - k), 1];
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(run.kinds().slice(2)).toEqual(['subset:wi_1', 'subset:wi_1', 'list:50']);
+      expect(run.pills.getSnapshot().find(pill => pill.id === 'wi_1')?.state).toBe('done');
+      expect(run.warnings.at(-1)).toBe(false);
+      await vi.advanceTimersByTimeAsync(574_000);
+      expect(run.warnings.at(-1)).toBe(false);
+      expect([run.list.length, run.live.item, run.live.turn]).toEqual([5, 0, 0]);
+    } finally { run.stop(); }
+  });
+
   it('keeps a turn burst at one item read per window while a list retry is pending', async () => {
     const run = wired(true);
     try {
