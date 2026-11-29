@@ -401,4 +401,32 @@ describe('the open dialog on a live connection', () => {
       expect(dialog.innerHTML).toBe(before);
     });
   });
+
+  it('renders the same markup as the dialog without live updates, as on main', async () => {
+    const render1 = async (live: boolean) => {
+      const gateway = new Gateway();
+      gateway.questions = [{ id: 'dr_1', question: 'Ship it?', options: ['Yes'], assignmentId: 'asg_a', raiserId: null, raisedAt: 1, deadlineAt: null }];
+      const { readAssignment, readQuestion, readSession, ...plain } = gateway.transport;
+      void readAssignment; void readQuestion; void readSession;
+      const transport = live ? gateway.transport : plain;
+      const pills = new WorkItemPills({ transport, refreshItems: () => {} });
+      await act(async () => { await pills.watch([ID]); pills.setItems(new Map([[ID, gateway.current]])); });
+      const view = render(<WorkItems pills={pills} transport={transport} folded={false} onShown={() => {}} onOpen={() => {}}
+        onClose={() => {}} openId={ID} />);
+      const dialog = await until(() => screen.getByRole('dialog'));
+      await until(() => within(dialog).getByText('Ship it?'));
+      await pass(30_000);
+      // React's generated IDs and the clock differ between two renders; nothing else may.
+      const html = dialog.innerHTML.replace(/_r_\w+_/g, '_r_').replace(/\d\d:\d\d [AP]M/g, 'hh:mm');
+      expect(gateway.log.some(line => line === `subscribe sheet:${ID}`)).toBe(live);
+      view.unmount();
+      pills.dispose();
+      return html;
+    };
+    const without = await render1(false);
+    const withLive = await render1(true);
+    expect(withLive).toBe(without);
+    expect(withLive).not.toContain('Refresh');
+    expect(withLive).not.toContain('may have changed');
+  });
 });
