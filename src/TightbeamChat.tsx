@@ -3811,11 +3811,13 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           bubbles.length === 0 && localSends.length === 0 &&
           <p className="tb-chat-empty">No messages yet.</p>}
       </TranscriptRenderBoundary>
+      {/* Renders each card into its prompt's own row. Inside the transcript, after its rows, so
+          the rows are in the page when it measures and its cards' events reach the transcript. */}
+      {scrollPinnedPrompts && !latestPromptDismissed && <ScrollPinnedPrompts ref={scrollPinnedPromptsHandle}
+        prompts={scrollPinnedPromptList} viewport={viewport} getRow={reading.getRow}
+        onJump={jumpToPrompt} onDismiss={dismissLatestPrompt} />}
       </div>
     </div>
-    {scrollPinnedPrompts && !latestPromptDismissed && <ScrollPinnedPrompts ref={scrollPinnedPromptsHandle}
-      prompts={scrollPinnedPromptList} viewport={viewport} getRow={reading.getRow}
-      onJump={jumpToPrompt} onDismiss={dismissLatestPrompt} />}
     {!scrollPinnedPrompts && measurementPrompt && <div ref={stickyPromptMeasurement} className="tb-chat-latest-user-prompt-measurement"
       aria-hidden="true" inert>
       <button type="button" className="tb-chat-latest-user-prompt-jump" tabIndex={-1}>

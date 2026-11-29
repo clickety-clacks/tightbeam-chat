@@ -1,28 +1,25 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import {
-  effectiveSummaryHeight, pinnedPromptBreakpoints, pinnedPromptFrameAt, pinnedPromptKeyframes,
-  type PinnedPromptGeometry, type PinnedPromptOptions,
-} from './pinnedPromptLayout';
+import { createPortal, flushSync } from 'react-dom';
+import { cardWindow, currentTurn, isPinned, railRest, type Edges } from './pinnedPromptLayout';
 
 /**
- * Pinned user prompts driven directly by the scroll position (wi_181ae343, behind the
- * CHAT_SCROLL_PINNED_PROMPTS flag).
+ * Pinned user prompts (wi_181ae343, behind the CHAT_SCROLL_PINNED_PROMPTS flag), on the
+ * model in `pinnedPromptLayout` (wi_df0d8962).
  *
- * Each pinned prompt is drawn in a layer over the transcript at the original bubble's
- * own position and width. Where it is drawn comes from `pinnedPromptLayout`. Where the
- * browser has scroll timelines, every per-frame change (position, height, inner offset,
- * fade, and hiding an original with media) is a scroll-driven animation of transform,
- * opacity or filter, so the browser applies it in step with its own scrolling and no script
- * runs per frame. Elsewhere a scroll listener writes the same values. Script only reacts to
- * layout changes and to a prompt starting or stopping being pinned (which slots exist, which
- * are interactive, and which originals without media are hidden; see `animate`).
+ * Each prompt near the pin line gets a compact card: its text in smaller type, clamped to
+ * the line cap in style.css. The card is `position: sticky` inside a rail that starts at the
+ * prompt's own top and ends just above the next prompt. The browser places the card: at the
+ * pin line while its turn is under it, moving off with the turn's end when the next prompt
+ * arrives. Nothing here positions anything per scroll frame, and no scroll-driven animation
+ * exists, so there is no script or animation timing for the browser's scrolling to disagree
+ * with.
  *
- * Whether the copy itself is seen follows the model's pin state directly: its
- * `data-pinned`, styled in style.css, the same state that makes it pressable. It is not a
- * scroll-driven animation. WebKit runs scroll-driven opacity on its compositor and could
- * leave the copy unpainted during wheel scrolling, and a discrete property animated over
- * this range could switch a hair before the pin point, showing the copy and its dismiss
- * button while the original still owns the pin line.
+ * The rail and card are children of the prompt's own row. Their left edge, width and top
+ * are the row's by layout, and a later prompt's row paints over an earlier prompt's card.
+ * The original is never hidden or copied: an unseen card leaves the prompt itself in view.
+ *
+ * Script does two things. On layout changes it sets how far each rail runs past its row and
+ * where the pin line is. On scroll it sets whether each card is seen (`isPinned`).
  */
 
 export interface ScrollPinnedPrompt {
@@ -38,9 +35,9 @@ export interface ScrollPinnedPromptsHandle {
   /** Measure again after something outside the transcript moved the pin line. */
   readonly remeasure: () => void;
   /**
-   * Where, in scrollport coordinates, this prompt's natural bottom sits when it has just
-   * shrunk to its summary height: everything after it starts below the pinned copy there.
-   * Undefined when the prompt is not laid out.
+   * Where, in scrollport coordinates, this prompt's natural bottom sits when its card has
+   * just taken over: everything after the prompt starts below the card there. Undefined
+   * when the prompt is not laid out.
    */
   readonly settledBottom: (scrollKey: string) => number | undefined;
 }
@@ -53,40 +50,27 @@ interface Props {
   readonly onDismiss: () => void;
 }
 
-/** Scroll distance over which the full text fades into the summary. */
-const FADE_DISTANCE = 48;
-/** Space between a pushed prompt and the prompt pushing it. */
-const PUSH_GAP = 8;
-/** Marks an original bubble hidden while its copy is pinned (scroll-listener path only). */
-const HIDDEN_ORIGINAL = 'data-pinned-original';
-/** How far past the pin point the copy takes over from the original. */
-const PIN_HANDOVER = 0.01;
-/** The scroll range every pinned-prompt animation spans, far beyond any real conversation. */
-const ANIMATION_RANGE = 1e7;
 // Match Chat's compact layout cutoff, but use the transcript's usable pane width.
 const NARROW_SUMMARY_WIDTH = 540;
 
-interface Measured extends PinnedPromptGeometry {
+interface Target {
   readonly identity: string;
-  readonly scrollKey: string;
-  readonly left: number;
-  readonly width: number;
+  readonly row: HTMLElement;
 }
 
-interface Layout {
-  readonly prompts: readonly Measured[];
-  readonly byIdentity: ReadonlyMap<string, number>;
-  readonly options: PinnedPromptOptions;
-  /** The scroller's largest scrollTop when measured. */
-  readonly maxScroll: number;
+interface Laid {
+  readonly prompt: ScrollPinnedPrompt;
+  readonly row: HTMLElement;
 }
 
-/**
- * The scroll position the rules use: within 0..max. WebKit reports positions past either
- * end while the surface rubber-bands; the content is not further along than its end.
- */
-function clampScroll(scrollTop: number, maxScroll: number): number {
-  return Math.min(Math.max(0, scrollTop), Math.max(0, maxScroll));
+interface CardElements {
+  rail?: HTMLDivElement;
+  card?: HTMLDivElement;
+  text?: HTMLDivElement;
+  /** What the text was last filled from. */
+  filled?: string;
+  /** Undefined until the card has been placed once. */
+  pinned?: boolean;
 }
 
 /**
@@ -105,49 +89,15 @@ function ownSlide(row: HTMLElement): number {
   }
 }
 
-/**
- * Where an element inside the scroller starts, in scroll-content coordinates, read from
- * layout. The element's position relative to the transcript content is the difference of
- * two on-screen rects, so scrolling, rubber-band overscroll, a keyboard's page scroll and
- * the like cancel out; the content's own place in the scroller is its offset from the
- * scroller's padding edge (offsetTop), which scrolling never changes.
- */
-function contentTop(elementTop: number, contentScreenTop: number, contentOffset: number): number {
-  return elementTop - contentScreenTop + contentOffset;
+/** A row's edges in its flow place, whatever its arrival slide is doing. */
+function flowEdges(row: HTMLElement): Edges {
+  const bounds = row.getBoundingClientRect();
+  const slide = ownSlide(row);
+  return { top: bounds.top - slide, bottom: bounds.bottom - slide };
 }
 
-interface SlotElements {
-  slot?: HTMLDivElement;
-  body?: HTMLDivElement;
-  full?: HTMLDivElement;
-  summary?: HTMLDivElement;
-  /** The original row the full layer was copied from. */
-  copiedFrom?: HTMLElement;
-  copyObserver?: MutationObserver;
-  animations?: Animation[];
-  animationKey?: string;
-  /** The row the scroll-driven animations were made for. */
-  animatedRow?: HTMLElement;
-  /** Whether that row holds media, so its original is hidden by animation, not by pin state. */
-  animatedRowHasMedia?: boolean;
-  /** The original currently hidden by attribute. */
-  hiddenRow?: HTMLElement;
-  pinned?: boolean;
-}
-
-/** Content whose layout can depend on being painted (see `animate`). */
-const MEDIA = 'img, video, picture, canvas, iframe, .tb-chat-image-attachments, .tb-chat-attachments';
-
-type TimelineConstructor = new (options: { source: Element; axis: 'block' }) => AnimationTimeline;
-
-function scrollTimelineConstructor(): TimelineConstructor | undefined {
-  const candidate = (globalThis as { ScrollTimeline?: TimelineConstructor }).ScrollTimeline;
-  return typeof candidate === 'function' && typeof Element !== 'undefined' &&
-    typeof Element.prototype.animate === 'function' ? candidate : undefined;
-}
-
-function promptPhotos(row: HTMLElement) {
-  return Array.from(row.querySelectorAll<HTMLElement>('.tb-chat-image-attachment'));
+function promptImages(row: HTMLElement): number {
+  return row.querySelectorAll('.tb-chat-image-attachment').length;
 }
 
 /**
@@ -168,489 +118,187 @@ export function fillPinnedSummary(element: HTMLElement, text: string, images: nu
   element.replaceChildren(...parts);
 }
 
-function copyBubble(row: HTMLElement): HTMLElement {
-  const copy = row.cloneNode(true) as HTMLElement;
-  copy.removeAttribute('id');
-  for (const element of copy.querySelectorAll('[id]')) element.removeAttribute('id');
-  copy.removeAttribute('data-scroll-key');
-  copy.removeAttribute('data-record-key');
-  copy.removeAttribute('aria-label');
-  // A pinned original carries the attribute that hides it; the copy is made again whenever
-  // the original changes, including while it is pinned, and must never inherit that.
-  copy.removeAttribute(HIDDEN_ORIGINAL);
-  copy.classList.add('tb-chat-pinned-copy');
-  return copy;
+/** The card takes the row's own shape: its padding and corners. */
+function shapeCard(card: HTMLElement, rail: HTMLElement, row: HTMLElement): void {
+  const style = getComputedStyle(row);
+  rail.style.setProperty('--tb-chat-pinned-border-block', style.borderTopWidth || '0px');
+  rail.style.setProperty('--tb-chat-pinned-border-inline', style.borderLeftWidth || '0px');
+  card.style.padding = `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`;
+  card.style.borderRadius = `${style.borderTopLeftRadius} ${style.borderTopRightRadius} ${style.borderBottomRightRadius} ${style.borderBottomLeftRadius}`;
+}
+
+/** The height a prompt's card will have, for a prompt that has no card yet. */
+function measureCardHeight(row: HTMLElement, text: string): number {
+  const rail = document.createElement('div');
+  rail.className = 'tb-chat-pinned-rail';
+  const card = document.createElement('div');
+  card.className = 'tb-chat-pinned-card';
+  const summary = document.createElement('div');
+  summary.className = 'tb-chat-pinned-summary-text';
+  fillPinnedSummary(summary, text, promptImages(row));
+  card.append(summary);
+  rail.append(card);
+  row.append(rail);
+  shapeCard(card, rail, row);
+  const height = card.getBoundingClientRect().height;
+  rail.remove();
+  return height;
+}
+
+function sameTargets(a: readonly Target[], b: readonly Target[]): boolean {
+  return a.length === b.length && a.every((target, index) => target.identity === b[index].identity && target.row === b[index].row);
 }
 
 export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(function ScrollPinnedPrompts(
   { prompts, viewport, getRow, onJump, onDismiss }, ref) {
-  const layer = useRef<HTMLDivElement>(null);
-  const measure = useRef<HTMLDivElement>(null);
-  const layout = useRef<Layout>({ prompts: [], byIdentity: new Map(), options: { pinLine: 0, fadeDistance: FADE_DISTANCE, pushGap: PUSH_GAP }, maxScroll: 0 });
-  const slots = useRef(new Map<string, SlotElements>());
-  const timeline = useRef<AnimationTimeline | null | undefined>(undefined);
-  const [mounted, setMounted] = useState<readonly string[]>([]);
-  const mountedKey = useRef('');
-  const scheduleRefresh = useRef<() => void>(() => {});
-  const summaries = useRef(new WeakMap<HTMLElement, { key: string; summaryHeight: number; minimum: number }>());
-  const onJumpRef = useRef(onJump);
-  onJumpRef.current = onJump;
-  const promptsByIdentity = useRef(new Map<string, ScrollPinnedPrompt>());
+  /** The prompts that have a card now, each with the row it is mounted in. */
+  const [targets, setTargets] = useState<readonly Target[]>([]);
+  const targetsRef = useRef(targets);
+  const cards = useRef(new Map<string, CardElements>());
+  /** The pin line, in scrollport coordinates. */
+  const pinLine = useRef(10);
   const promptsRef = useRef(prompts);
-  if (promptsRef.current !== prompts || promptsByIdentity.current.size !== prompts.length) {
-    promptsRef.current = prompts;
-    promptsByIdentity.current = new Map(prompts.map(prompt => [prompt.identity, prompt]));
-  }
+  promptsRef.current = prompts;
+  /** Prompts that are laid out, in transcript order. Rebuilt on layout changes. */
+  const laid = useRef<readonly Laid[]>([]);
+  const scheduleMeasure = useRef<() => void>(() => {});
 
-  const scrollTimeline = useCallback((): AnimationTimeline | null => {
+  /** Layout changes only: the pin line, the line cap, each rail's reach and each card's text. */
+  const measure = useCallback(() => {
     const box = viewport.current;
-    if (timeline.current !== undefined) return timeline.current;
-    const Timeline = scrollTimelineConstructor();
-    try {
-      timeline.current = Timeline && box ? new Timeline({ source: box, axis: 'block' }) : null;
-    } catch {
-      timeline.current = null;
-    }
-    return timeline.current;
-  }, [viewport]);
-
-  /**
-   * Which prompts need a slot: those pinned now, the next two to arrive, and the one just
-   * pushed off above, so a copy is ready before it is needed whichever way the reader scrolls.
-   */
-  const wantedSlots = useCallback((scrollTop: number, extra = 0): string[] => {
-    const { prompts: measured, options } = layout.current;
-    let low = 0;
-    let high = measured.length;
-    while (low < high) {
-      const middle = low + Math.floor((high - low) / 2);
-      if (pinnedPromptBreakpoints(measured, middle, options).pin < scrollTop) low = middle + 1;
-      else high = middle;
-    }
-    const wanted: string[] = [];
-    let index = low - 1;
-    for (; index >= 0 && pinnedPromptFrameAt(scrollTop, measured, index, options); index--) {
-      wanted.unshift(measured[index].identity);
-    }
-    for (let above = 0; above <= extra && index - above >= 0; above++) wanted.unshift(measured[index - above].identity);
-    for (let index = low; index < Math.min(measured.length, low + 2 + extra); index++) wanted.push(measured[index].identity);
-    return wanted;
-  }, []);
-
-  /**
-   * Reads layout. Runs on layout changes only, never per scroll frame. Every prompt's box
-   * is read (one layout pass; the boxes place the pin points), but style, summary and
-   * running-animation checks run only for the prompts near the pin line.
-   */
-  const measureLayout = useCallback(() => {
-    const box = viewport.current;
-    const overlay = layer.current;
-    const root = overlay?.parentElement;
-    if (!box || !overlay || !root) return;
-    const rootBounds = root.getBoundingClientRect();
-    const boxBounds = box.getBoundingClientRect();
-    const portTop = boxBounds.top + box.clientTop;
-    const portLeft = boxBounds.left + box.clientLeft;
-    overlay.style.top = `${portTop - rootBounds.top}px`;
-    overlay.style.left = `${portLeft - rootBounds.left}px`;
-    const paneWidth = box.clientWidth;
-    const summaryLines = paneWidth <= NARROW_SUMMARY_WIDTH ? 1 : 2;
-    overlay.style.width = `${paneWidth}px`;
-    overlay.style.setProperty('--tb-chat-pinned-summary-lines', String(summaryLines));
-    overlay.style.height = `${box.clientHeight}px`;
-    const pinFromRoot = Number.parseFloat(root.style.getPropertyValue('--tb-chat-floating-prompt-top')) || 10;
+    if (!box) return;
+    const root = box.closest<HTMLElement>('.tb-chat') ?? box.parentElement;
+    const portTop = box.getBoundingClientRect().top + box.clientTop;
+    const pinFromRoot = Number.parseFloat(root?.style.getPropertyValue('--tb-chat-floating-prompt-top') ?? '') || 10;
     // The scrollport's top relative to the root does not change with scrolling.
-    const pinLine = pinFromRoot - (portTop - rootBounds.top);
-    const maxScroll = Math.max(0, box.scrollHeight - box.clientHeight);
-    const scrollTop = clampScroll(box.scrollTop, maxScroll);
-    const content = box.firstElementChild as HTMLElement | null;
-    const contentOffset = content && content.offsetParent === box ? content.offsetTop : 0;
-    // Read once per measure: every row's position is taken against this same snapshot.
-    const contentScreenTop = content?.getBoundingClientRect().top ?? 0;
-    const measured: Measured[] = [];
-    const rowsByIndex: HTMLElement[] = [];
-    // A prompt pins only at its summary height, so a summary not yet measured must never be
-    // taken as the full height: that would pin it with every line. Until it is measured near
-    // the pin line, it is taken as the capped summary of a text prompt at this pane width.
-    let capEstimate: number | undefined;
+    pinLine.current = pinFromRoot - (portTop - (root?.getBoundingClientRect().top ?? portTop));
+    const line = `${pinLine.current}px`;
+    if (box.style.getPropertyValue('--tb-chat-pin-line') !== line) box.style.setProperty('--tb-chat-pin-line', line);
+    const cap = box.clientWidth <= NARROW_SUMMARY_WIDTH ? '1' : '2';
+    if (box.style.getPropertyValue('--tb-chat-pin-lines') !== cap) box.style.setProperty('--tb-chat-pin-lines', cap);
+
+    // Prompts are in transcript order; a row that is not laid out, or not yet in its place,
+    // is left out rather than allowed to break that order.
+    const entries: Laid[] = [];
+    let previousTop = Number.NEGATIVE_INFINITY;
     for (const prompt of promptsRef.current) {
       const row = getRow(prompt.scrollKey);
-      if (!row) continue;
+      if (!row?.isConnected) continue;
       const bounds = row.getBoundingClientRect();
-      if (!Number.isFinite(bounds.top) || bounds.height <= 0) continue;
-      // Prompts are in transcript order; a row that is not laid out yet must not break it.
-      // Read from layout so the moment of measuring (a stretch past the end, the keyboard
-      // moving the page, an arrival slide) cannot shift a prompt's recorded place.
-      const top = (content && content.contains(row) ? contentTop(bounds.top, contentScreenTop, contentOffset)
-        : bounds.top - portTop + scrollTop) - ownSlide(row);
-      if (measured.length && top < measured[measured.length - 1].top) break;
-      rowsByIndex.push(row);
-      const known = summaries.current.get(row)?.summaryHeight;
-      if (known === undefined && capEstimate === undefined) capEstimate = capFor(row, bounds.width, summaryLines);
-      measured.push({ identity: prompt.identity, scrollKey: prompt.scrollKey, top, height: bounds.height,
-        summaryHeight: Math.min(bounds.height, known ?? capEstimate ?? bounds.height),
-        left: bounds.left - portLeft, width: bounds.width });
+      if (!Number.isFinite(bounds.top) || !(bounds.height > 0) || bounds.top < previousTop) continue;
+      previousTop = bounds.top;
+      entries.push({ prompt, row });
     }
-    const previousOptions = layout.current.options;
-    layout.current = { prompts: measured, byIdentity: new Map(measured.map((prompt, index) => [prompt.identity, index])),
-      options: { pinLine, fadeDistance: FADE_DISTANCE, pushGap: PUSH_GAP,
-        minSummaryHeight: previousOptions.minSummaryHeight ?? 0 }, maxScroll };
-    const near = new Set(wantedSlots(scrollTop, 1));
-    const ownAnimations = new Set([...slots.current.values()].flatMap(slot => slot.animations ?? []));
-    let minSummaryHeight = 0;
-    measured.forEach((prompt, index) => {
-      if (!near.has(prompt.identity)) return;
-      const row = rowsByIndex[index];
-      const text = promptsByIdentity.current.get(prompt.identity)?.text ?? '';
-      const summary = summaryFor(row, prompt.width, text, summaryLines);
-      if (summary) {
-        if (!minSummaryHeight) minSummaryHeight = summary.minimum;
-        measured[index] = { ...prompt, summaryHeight: summary.summaryHeight };
+    laid.current = entries;
+    const end = box.firstElementChild?.getBoundingClientRect().bottom ?? Number.NaN;
+    for (const target of targetsRef.current) {
+      const elements = cards.current.get(target.identity);
+      const index = entries.findIndex(entry => entry.row === target.row);
+      if (!elements?.rail || !elements.card || index < 0) continue;
+      const next = entries[index + 1]?.row;
+      const rest = `${railRest(flowEdges(target.row), next && flowEdges(next), end)}px`;
+      if (elements.rail.style.getPropertyValue('--tb-chat-pinned-rest') !== rest) {
+        elements.rail.style.setProperty('--tb-chat-pinned-rest', rest);
       }
-      for (const animation of row.getAnimations?.() ?? []) {
-        // An arrival slide moves the row while it plays; measure again once it settles.
-        if (animation.playState === 'running' && !ownAnimations.has(animation)) {
-          void animation.finished.then(() => scheduleRefresh.current(), () => {});
+      shapeCard(elements.card, elements.rail, target.row);
+      const text = entries[index].prompt.text;
+      const filled = `${promptImages(target.row)}\u0000${text}`;
+      if (elements.text && elements.filled !== filled) {
+        fillPinnedSummary(elements.text, text, promptImages(target.row));
+        elements.filled = filled;
+      }
+      for (const row of next ? [target.row, next] : [target.row]) {
+        for (const animation of row.getAnimations?.() ?? []) {
+          // An arrival slide moves the row while it plays; measure again once it settles.
+          if (animation.playState === 'running') void animation.finished.then(() => scheduleMeasure.current(), () => {});
         }
       }
-    });
-    layout.current = { ...layout.current, options: { ...layout.current.options, minSummaryHeight } };
+    }
   }, [getRow, viewport]);
 
-  /** The capped summary height of a text prompt shaped like `row`: `lines` lines plus padding. */
-  const capFor = useCallback((row: HTMLElement, width: number, lines: number): number | undefined => {
-    const probe = measure.current;
-    if (!probe) return undefined;
-    const style = getComputedStyle(row);
-    probe.style.width = `${width}px`;
-    probe.style.padding = `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`;
-    // More lines than the cap: the clamp in style.css limits them to the cap.
-    (probe.firstElementChild as HTMLElement).textContent = Array.from({ length: lines + 1 }, () => 'M').join('\n');
-    return probe.getBoundingClientRect().height;
-  }, []);
-
-  /** Measure the smaller, clamped text, with any photo placeholders, at the bubble's own width. */
-  const summaryFor = useCallback((row: HTMLElement, width: number, text: string, lines: number) => {
-    const probe = measure.current;
-    const style = getComputedStyle(row);
-    const padding = `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`;
-    const images = promptPhotos(row).length;
-    const key = `${lines}\u0000${images}\u0000${width}\u0000${padding}\u0000${style.fontSize}\u0000${text}`;
-    const cached = summaries.current.get(row);
-    if (cached?.key === key) return cached;
-    if (!probe) return undefined;
-    probe.style.width = `${width}px`;
-    probe.style.padding = padding;
-    const probeText = probe.firstElementChild as HTMLElement;
-    fillPinnedSummary(probeText, text, images);
-    const summaryStyle = getComputedStyle(probeText);
-    const lineHeight = Number.parseFloat(summaryStyle.lineHeight) ||
-      (Number.parseFloat(summaryStyle.fontSize) || 0) * 1.5;
-    const entry = { key, summaryHeight: probe.getBoundingClientRect().height,
-      minimum: lineHeight + (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0) };
-    summaries.current.set(row, entry);
-    return entry;
-  }, []);
-
-  // Where the original is hidden by an attribute (styled in style.css), it is never by inline
-  // style, so Chat's own row styles and animations are left alone. That is every original
-  // without scroll timelines, and originals without media with them (see `animate`).
-  const releaseRow = (slot: SlotElements) => {
-    slot.hiddenRow?.removeAttribute(HIDDEN_ORIGINAL);
-    slot.hiddenRow = undefined;
-  };
-
-  const cancelAnimations = (slot: SlotElements) => {
-    for (const animation of slot.animations ?? []) animation.cancel();
-    slot.animations = undefined;
-    slot.animationKey = undefined;
-    slot.animatedRow = undefined;
-  };
-
-  /** Writes the frame for the current scroll position. Used where scroll timelines are missing. */
-  const writeFrame = useCallback((identity: string, slot: SlotElements, scrollTop: number) => {
-    const { prompts: measured, byIdentity, options } = layout.current;
-    const index = byIdentity.get(identity);
-    const frame = index === undefined ? undefined : pinnedPromptFrameAt(scrollTop, measured, index, options);
-    const row = index === undefined ? undefined : getRow(promptsByIdentity.current.get(identity)?.scrollKey ?? '');
-    if (!slot.slot || !slot.body || !slot.full || !slot.summary) return;
-    if (!frame || !row) {
-      releaseRow(slot);
-      return;
-    }
-    slot.slot.style.transform = `translateY(${frame.top}px)`;
-    slot.body.style.transform = `translateY(${frame.innerOffset}px)`;
-    slot.full.style.opacity = String(1 - frame.fade);
-    slot.summary.style.opacity = String(frame.fade);
-    if (slot.hiddenRow !== row) {
-      releaseRow(slot);
-      row.setAttribute(HIDDEN_ORIGINAL, '');
-      slot.hiddenRow = row;
-    }
-  }, [getRow]);
-
-  /** Hands the frames to the browser as scroll-driven keyframes. */
-  const animate = useCallback((identity: string, slot: SlotElements, source: AnimationTimeline) => {
-    const { prompts: measured, byIdentity, options } = layout.current;
-    const index = byIdentity.get(identity);
-    const row = index === undefined ? undefined : getRow(promptsByIdentity.current.get(identity)?.scrollKey ?? '');
-    if (index === undefined || !row || !slot.slot || !slot.body || !slot.full || !slot.summary) {
-      cancelAnimations(slot);
-      return;
-    }
-    const keyframes = pinnedPromptKeyframes(measured, index, options);
-    const latest = !Number.isFinite(pinnedPromptBreakpoints(measured, index, options).gone);
-    const media = !!row.querySelector(MEDIA);
-    const key = JSON.stringify([keyframes, latest, measured[index].left, measured[index].width, media]);
-    if (slot.animationKey === key && slot.animatedRow === row && slot.animations?.length) return;
-    cancelAnimations(slot);
-    // Every animation spans the same range, from the top of the scroll range to far beyond any
-    // real scroll position, with explicit holds before the prompt pins and after it has gone.
-    // WebKit applies a scroll-driven animation's last keyframe whenever the timeline is at its
-    // end (the reader at the very bottom), even after the animation's own range and with no
-    // fill; with this range the timeline never reaches any animation's end.
-    const offset = (scrollTop: number) => Math.min(1, Math.max(0, scrollTop / ANIMATION_RANGE));
-    const first = keyframes[0];
-    const last = keyframes.at(-1)!;
-    type Values = { top: number; innerOffset: number; fade: number; shown: boolean };
-    const stops: Array<{ at: number; values: Values }> = [];
-    const away = (frame: typeof first.frame): Values => ({ top: frame.top, innerOffset: 0, fade: 0, shown: false });
-    if (first.scrollTop > 0) stops.push({ at: 0, values: away(first.frame) }, { at: first.scrollTop, values: away(first.frame) });
-    // At exactly the pin point the prompt is still in its natural place (as the model says),
-    // so the copy takes over a hair after it.
-    for (const [i, stop] of keyframes.entries()) {
-      const handover = Math.min(stop.scrollTop + PIN_HANDOVER, keyframes[1]?.scrollTop ?? Infinity);
-      stops.push({ at: i === 0 ? handover : stop.scrollTop, values: { ...stop.frame, shown: true } });
-    }
-    if (!latest) stops.push({ at: last.scrollTop, values: away(last.frame) });
-    stops.push({ at: ANIMATION_RANGE, values: latest ? { ...last.frame, shown: true } : away(last.frame) });
-    const timing = { timeline: source, rangeStart: '0px', rangeEnd: `${ANIMATION_RANGE}px` } as KeyframeAnimationOptions;
-    const frames = <T extends Keyframe>(make: (values: Values) => T) =>
-      stops.map(stop => ({ offset: offset(stop.at), ...make(stop.values) }));
-    slot.animations = [
-      // Position only. Whether the copy is seen follows its pin state (see the top of this file).
-      // Interpolate the absolute position on the same layout timeline as the next
-      // prompt. WebKit can paint a stale compositor transform during push-off,
-      // even while the computed transform has advanced with the scroll position.
-      slot.slot.animate(frames(values => ({ top: `${values.top}px` })), timing),
-      slot.body.animate(frames(values => ({ transform: `translateY(${values.innerOffset}px)` })), timing),
-      slot.full.animate(frames(values => ({ opacity: 1 - values.fade })), timing),
-      slot.summary.animate(frames(values => ({ opacity: values.fade })), timing),
-    ];
-    // The original stays in the transcript for layout and screen readers, unseen while its copy
-    // is shown. A filter, not opacity: Chat animates the row's own opacity (its arrival fade),
-    // and the two must not replace each other; filter opacity multiplies with it instead.
-    //
-    // Without media, the original is hidden by the same pin state that shows the copy (in
-    // onScroll), so the two change in the same frame. A scroll-driven filter runs on WebKit's
-    // compositor and lands as soon as the compositor scrolls, a frame or two before the copy
-    // appears, which blanked the prompt on large wheel steps across the pin line.
-    //
-    // With media, it stays a scroll-driven animation. Hidden by style before it has ever been
-    // painted, WebKit lays out a photo original narrower (its bubble shrinks to fit content the
-    // photo has not yet contributed), and the transcript would shift when it unpinned.
-    if (media) slot.animations.push(row.animate(frames(values => ({ filter: values.shown ? 'opacity(0)' : 'opacity(1)' })), timing));
-    slot.animationKey = key;
-    slot.animatedRow = row;
-    slot.animatedRowHasMedia = media;
-  }, [getRow]);
-
-  /** Copies the original bubble into the slot, and again whenever the original changes. */
-  const syncCopy = useCallback((identity: string, slot: SlotElements) => {
-    const prompt = promptsByIdentity.current.get(identity);
-    const row = prompt ? getRow(prompt.scrollKey) : undefined;
-    if (!slot.full || !row) return;
-    // Always the latest measurement: a copy made later (by the observer below) must use the
-    // bubble's current width, not the width when the observer was set up.
-    const current = () => layout.current.prompts[layout.current.byIdentity.get(identity) ?? -1];
-    const measured = current();
-    const place = () => {
-      if (!slot.slot || !measured) return;
-      slot.slot.style.left = `${measured.left}px`;
-      slot.slot.style.width = `${measured.width}px`;
-      slot.slot.style.height = `${measured.height}px`;
-      const style = getComputedStyle(row);
-      slot.slot.style.setProperty('--tb-chat-pinned-radius-top-left', style.borderTopLeftRadius);
-      slot.slot.style.setProperty('--tb-chat-pinned-radius-top-right', style.borderTopRightRadius);
-      slot.slot.style.setProperty('--tb-chat-pinned-radius-bottom-left', style.borderBottomLeftRadius);
-      slot.slot.style.setProperty('--tb-chat-pinned-radius-bottom-right', style.borderBottomRightRadius);
-      if (slot.summary) {
-        slot.summary.style.top = `${measured.height - measured.summaryHeight}px`;
-        slot.summary.style.height = `${measured.summaryHeight}px`;
-        slot.summary.style.padding = `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`;
-      }
-      // An existing copy follows a width change too, so it wraps as the stream does.
-      const copied = slot.full?.firstElementChild as HTMLElement | null | undefined;
-      if (copied) copied.style.width = `${measured.width}px`;
-    };
-    place();
-    if (slot.copiedFrom === row) return;
-    slot.copyObserver?.disconnect();
-    const copy = () => {
-      const bubble = copyBubble(row);
-      bubble.style.width = `${current()?.width ?? row.getBoundingClientRect().width}px`;
-      slot.full!.replaceChildren(bubble);
-      const summaryText = slot.summary?.firstElementChild as HTMLElement | null | undefined;
-      if (summaryText && prompt) {
-        const before = summaryText.textContent;
-        fillPinnedSummary(summaryText, prompt.text, promptPhotos(row).length);
-        // A photo arriving or leaving changes the summary's text, so measure it again.
-        if (summaryText.textContent !== before) scheduleRefresh.current();
-      }
-    };
-    copy();
-    slot.copiedFrom = row;
-    if (typeof MutationObserver !== 'undefined') {
-      slot.copyObserver = new MutationObserver(copy);
-      slot.copyObserver.observe(row, { subtree: true, childList: true, characterData: true, attributes: true,
-        // 'style' carries the prompt clamp's height, which changes when the bubble is resized.
-        attributeFilter: ['class', 'style', 'data-send-state', 'data-message-state', 'src', 'data-expanded', 'data-clamped'] });
-    }
-  }, [getRow]);
-
-  /** Applies the current layout to every slot. */
-  const render = useCallback(() => {
+  /** The prompts that should have a card at this scroll position. Reads only. */
+  const wantedTargets = useCallback((): readonly Target[] => {
     const box = viewport.current;
-    if (!box) return;
-    const source = scrollTimeline();
-    const scrollTop = clampScroll(box.scrollTop, layout.current.maxScroll);
-    for (const [identity, slot] of slots.current) {
-      syncCopy(identity, slot);
-      if (source) animate(identity, slot, source);
-      else writeFrame(identity, slot, scrollTop);
-    }
-  }, [animate, scrollTimeline, syncCopy, viewport, writeFrame]);
+    if (!box) return targetsRef.current;
+    const entries = laid.current;
+    const line = box.getBoundingClientRect().top + box.clientTop + pinLine.current;
+    const current = currentTurn(entries.length, index => entries[index].row.getBoundingClientRect().top, line);
+    const wanted = cardWindow(entries.length, current).map(index => ({ identity: entries[index].prompt.identity, row: entries[index].row }));
+    return sameTargets(targetsRef.current, wanted) ? targetsRef.current : wanted;
+  }, [viewport]);
 
-  /** Runs on scroll: cheap arithmetic, DOM writes only when a prompt starts or stops being pinned. */
-  const onScroll = useCallback(() => {
-    const box = viewport.current;
-    if (!box) return;
-    const scrollTop = clampScroll(box.scrollTop, layout.current.maxScroll);
-    const wanted = wantedSlots(scrollTop);
-    const key = wanted.join('\u0000');
-    if (key !== mountedKey.current) {
-      mountedKey.current = key;
-      setMounted(wanted);
-    }
-    const { prompts: measured, byIdentity, options } = layout.current;
-    const source = timeline.current;
-    for (const [identity, slot] of slots.current) {
-      const index = byIdentity.get(identity);
-      const frame = index === undefined ? undefined : pinnedPromptFrameAt(scrollTop, measured, index, options);
-      const pinned = frame !== undefined;
-      if (!source) writeFrame(identity, slot, scrollTop);
-      else {
-        const byPinState = pinned && slot.animatedRow && slot.animatedRowHasMedia === false ? slot.animatedRow : undefined;
-        if (slot.hiddenRow !== byPinState) {
-          releaseRow(slot);
-          byPinState?.setAttribute(HIDDEN_ORIGINAL, '');
-          slot.hiddenRow = byPinState;
-        }
+  /** Whether each card is seen. The browser has already put it where it belongs. */
+  const showPinned = useCallback(() => {
+    for (const target of targetsRef.current) {
+      const elements = cards.current.get(target.identity);
+      const card = elements?.card;
+      if (!elements || !card) continue;
+      const pinned = isPinned(target.row.getBoundingClientRect(), card.getBoundingClientRect());
+      if (elements.pinned === pinned) continue;
+      // A card that is already pinned when it is first placed (a jump, a reload, its row
+      // being replaced) is simply there: only a change the reader scrolls through fades.
+      const instant = elements.pinned === undefined && pinned;
+      elements.pinned = pinned;
+      if (instant) card.style.transition = 'none';
+      card.toggleAttribute('data-pinned', pinned);
+      if (instant) {
+        void card.offsetHeight;
+        card.style.transition = '';
       }
-      if (slot.pinned === pinned || !slot.slot) continue;
-      slot.pinned = pinned;
-      // Only a pinned copy can be pressed or read; otherwise the original is in view.
-      slot.slot.toggleAttribute('data-pinned', pinned);
-      slot.slot.toggleAttribute('inert', !pinned);
-      if (pinned) slot.slot.removeAttribute('aria-hidden');
-      else slot.slot.setAttribute('aria-hidden', 'true');
     }
-  }, [viewport, wantedSlots, writeFrame]);
+  }, []);
 
   const refresh = useCallback(() => {
-    measureLayout();
-    render();
-    onScroll();
-  }, [measureLayout, onScroll, render]);
+    measure();
+    const wanted = wantedTargets();
+    if (wanted !== targetsRef.current) {
+      targetsRef.current = wanted;
+      setTargets(wanted);
+    }
+    showPinned();
+  }, [measure, showPinned, wantedTargets]);
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
 
   useImperativeHandle(ref, () => ({
     remeasure: refresh,
     settledBottom: (scrollKey: string) => {
-      if (!layout.current.prompts.some(prompt => prompt.scrollKey === scrollKey)) measureLayout();
-      const { prompts: measured, options } = layout.current;
-      const prompt = measured.find(candidate => candidate.scrollKey === scrollKey);
-      return prompt ? Math.min(options.pinLine, prompt.top) + effectiveSummaryHeight(prompt, options.minSummaryHeight)
-        : undefined;
+      const row = getRow(scrollKey);
+      if (!viewport.current || !row?.isConnected) return undefined;
+      const target = targetsRef.current.find(candidate => candidate.row === row);
+      const elements = target && cards.current.get(target.identity);
+      if (elements?.card && elements.filled !== undefined) return pinLine.current + elements.card.getBoundingClientRect().height;
+      const prompt = promptsRef.current.find(candidate => candidate.scrollKey === scrollKey);
+      return prompt ? pinLine.current + measureCardHeight(row, prompt.text) : undefined;
     },
-  }), [measureLayout, refresh]);
+  }), [getRow, refresh, viewport]);
 
+  // After every render: rows may have been added, replaced or resized, and new cards mounted.
   useLayoutEffect(() => {
     refresh();
-  }, [refresh, prompts]);
-
-  // Newly mounted slots need their summaries, copy and animations before the next paint.
-  useLayoutEffect(() => {
-    refresh();
-  }, [mounted, refresh]);
-
-  // The copy lets touches through so the transcript scrolls under the finger. A tap that
-  // lands inside a pinned copy's visible bubble means "take me to the original".
-  const onTranscriptClick = useCallback((event: MouseEvent) => {
-    const box = viewport.current;
-    if (!box || event.defaultPrevented || event.button !== 0) return;
-    const bounds = box.getBoundingClientRect();
-    const x = event.clientX - bounds.left - box.clientLeft;
-    const y = event.clientY - bounds.top - box.clientTop;
-    const { prompts: measured, options } = layout.current;
-    for (const identity of mountedKey.current ? mountedKey.current.split('\u0000') : []) {
-      const index = layout.current.byIdentity.get(identity);
-      const frame = index === undefined ? undefined : pinnedPromptFrameAt(clampScroll(box.scrollTop, layout.current.maxScroll), measured, index, options);
-      const prompt = promptsByIdentity.current.get(identity);
-      if (!frame || !prompt || index === undefined) continue;
-      const { left, width } = measured[index];
-      if (x < left || x > left + width || y < frame.top || y > frame.top + frame.height) continue;
-      event.preventDefault();
-      event.stopPropagation();
-      // Keep the layer transparent to pointer input so wheels and touch pans
-      // scroll natively. Only a completed click needs to be routed to the copy, and a
-      // pinned copy is text only, so a tap on it means "take me to the original".
-      onJumpRef.current(prompt);
-      return;
-    }
-  }, [viewport]);
+  });
 
   useEffect(() => {
     const box = viewport.current;
     if (!box) return;
+    const onScroll = () => {
+      const wanted = wantedTargets();
+      if (wanted !== targetsRef.current) {
+        targetsRef.current = wanted;
+        // Mount the new cards within this scroll frame, so a jump shows its card at once.
+        flushSync(() => setTargets(wanted));
+      }
+      showPinned();
+    };
     box.addEventListener('scroll', onScroll, { passive: true });
-    const document = box.ownerDocument;
-    // WebKit can emit a click after selecting text. Only a primary press that
-    // stayed within tap slop may be routed to the pinned overlay.
-    let press: { id: number; x: number; y: number; slop: number; dragged: boolean } | undefined;
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.isPrimary === false) return;
-      press = event.button === 0 && event.target instanceof Node && box.contains(event.target)
-        ? { id: event.pointerId, x: event.clientX, y: event.clientY,
-          slop: event.pointerType === 'touch' ? 8 : 4, dragged: false }
-        : undefined;
-    };
-    const onPointerMove = (event: PointerEvent) => {
-      if (press && press.id === event.pointerId &&
-        Math.hypot(event.clientX - press.x, event.clientY - press.y) > press.slop) press.dragged = true;
-    };
-    const onPointerCancel = (event: PointerEvent) => {
-      if (press?.id === event.pointerId) press = undefined;
-    };
-    const onClick = (event: MouseEvent) => {
-      const gesture = press;
-      press = undefined;
-      if (event.detail === 0 || !gesture || gesture.dragged ||
-        Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > gesture.slop) return;
-      onTranscriptClick(event);
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('pointermove', onPointerMove, true);
-    document.addEventListener('pointercancel', onPointerCancel, true);
-    box.addEventListener('click', onClick, true);
     let frame = 0;
     const schedule = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => { frame = 0; refresh(); });
     };
-    scheduleRefresh.current = schedule;
+    scheduleMeasure.current = schedule;
     // A transcript resize (a streaming reply, an image loading) is measured in the same frame,
-    // before it is drawn: waiting a frame left a pinned copy's geometry, and so its push-off
-    // point, one layout behind while content kept changing.
+    // before it is drawn, so a rail never ends short of its turn in a painted frame.
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => {
       if (frame) { cancelAnimationFrame(frame); frame = 0; }
       refresh();
@@ -658,80 +306,70 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     observer?.observe(box);
     if (box.firstElementChild) observer?.observe(box.firstElementChild);
     window.addEventListener('resize', schedule);
-    void document.fonts?.ready.then(schedule);
+    void box.ownerDocument.fonts?.ready.then(schedule);
     return () => {
       box.removeEventListener('scroll', onScroll);
-      box.removeEventListener('click', onClick, true);
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('pointermove', onPointerMove, true);
-      document.removeEventListener('pointercancel', onPointerCancel, true);
       observer?.disconnect();
       window.removeEventListener('resize', schedule);
       if (frame) cancelAnimationFrame(frame);
-      scheduleRefresh.current = () => {};
+      scheduleMeasure.current = () => {};
+      box.style.removeProperty('--tb-chat-pin-line');
+      box.style.removeProperty('--tb-chat-pin-lines');
     };
-  }, [onScroll, onTranscriptClick, refresh, viewport]);
+  }, [refresh, showPinned, viewport, wantedTargets]);
 
-  useEffect(() => () => {
-    for (const slot of slots.current.values()) {
-      cancelAnimations(slot);
-      releaseRow(slot);
-      slot.copyObserver?.disconnect();
-    }
-    slots.current.clear();
-  }, []);
+  // A photo arriving in a row changes its card's text even when the row keeps its size.
+  useEffect(() => {
+    if (typeof MutationObserver === 'undefined') return;
+    const isRail = (node: Node) => node instanceof Element && node.classList.contains('tb-chat-pinned-rail');
+    const observer = new MutationObserver(records => {
+      const foreign = records.some(record => {
+        const owner = record.target instanceof Element ? record.target : record.target.parentElement;
+        if (owner?.closest('.tb-chat-pinned-rail')) return false;
+        return [...record.addedNodes, ...record.removedNodes].some(node => !isRail(node));
+      });
+      if (foreign) refreshRef.current();
+    });
+    for (const target of targets) observer.observe(target.row, { subtree: true, childList: true });
+    return () => observer.disconnect();
+  }, [targets]);
 
-  // Ref callbacks are kept per slot part so React does not detach and reattach them on every render.
-  const slotRefs = useRef(new Map<string, (element: HTMLDivElement | null) => void>());
-  const slotRef = (identity: string, part: 'slot' | 'body' | 'full' | 'summary') => {
+  // Ref callbacks are kept per card part so React does not detach and reattach them on every render.
+  const partRefs = useRef(new Map<string, (element: HTMLDivElement | null) => void>());
+  const partRef = (identity: string, part: 'rail' | 'card' | 'text') => {
     const cacheKey = `${part}\u0000${identity}`;
-    let callback = slotRefs.current.get(cacheKey);
-    if (!callback) slotRefs.current.set(cacheKey, callback = attachSlotPart(identity, part));
+    let callback = partRefs.current.get(cacheKey);
+    if (!callback) {
+      partRefs.current.set(cacheKey, callback = element => {
+        let elements = cards.current.get(identity);
+        if (element) {
+          if (!elements) cards.current.set(identity, elements = {});
+          elements[part] = element;
+          return;
+        }
+        if (!elements) return;
+        elements[part] = undefined;
+        if (part === 'text') elements.filled = undefined;
+        if (part === 'card') elements.pinned = undefined;
+        if (!elements.rail && !elements.card && !elements.text) cards.current.delete(identity);
+      });
+    }
     return callback;
   };
-  const attachSlotPart = (identity: string, part: 'slot' | 'body' | 'full' | 'summary') => (element: HTMLDivElement | null) => {
-    let slot = slots.current.get(identity);
-    if (!slot) {
-      if (!element) return;
-      slots.current.set(identity, slot = {});
-    }
-    if (element) {
-      slot[part] = element;
-      return;
-    }
-    if (part === 'slot') {
-      cancelAnimations(slot);
-      releaseRow(slot);
-      slot.copyObserver?.disconnect();
-      slots.current.delete(identity);
-      for (const name of ['slot', 'body', 'full', 'summary']) slotRefs.current.delete(`${name}\u0000${identity}`);
-    } else {
-      slot[part] = undefined;
-    }
-  };
 
-  return <div ref={layer} className="tb-chat-pinned-layer">
-    <div ref={measure} className="tb-chat-pinned-summary tb-chat-pinned-summary-measure" aria-hidden="true">
-      <div className="tb-chat-pinned-summary-text" />
-    </div>
-    {mounted.map(identity => {
-      const prompt = promptsByIdentity.current.get(identity);
-      if (!prompt) return null;
-      return <div key={identity} ref={slotRef(identity, 'slot')} className="tb-chat-pinned-slot"
-        data-prompt-identity={identity} aria-hidden="true" inert>
-        <div className="tb-chat-pinned-window">
-          <div ref={slotRef(identity, 'body')} className="tb-chat-pinned-body">
-            <div ref={slotRef(identity, 'full')} className="tb-chat-pinned-full" aria-hidden="true" inert />
-            <div ref={slotRef(identity, 'summary')} className="tb-chat-pinned-summary">
-              <div className="tb-chat-pinned-summary-text" aria-hidden="true" inert>{prompt.text}</div>
-            </div>
-            <button type="button" className="tb-chat-pinned-jump" aria-label="Jump to user prompt"
-              aria-controls={prompt.targetId} onClick={() => onJump(prompt)} />
-          </div>
-        </div>
+  const byIdentity = new Map(prompts.map(prompt => [prompt.identity, prompt]));
+  return <>{targets.map(target => {
+    const prompt = byIdentity.get(target.identity);
+    if (!prompt || !target.row.isConnected) return null;
+    // Announcements belong to the transcript's messages, not to a prompt's own card.
+    return createPortal(<div ref={partRef(target.identity, 'rail')} className="tb-chat-pinned-rail" aria-live="off">
+      <div ref={partRef(target.identity, 'card')} className="tb-chat-pinned-card" data-prompt-identity={target.identity}>
+        <div ref={partRef(target.identity, 'text')} className="tb-chat-pinned-summary-text" aria-hidden="true" />
+        <button type="button" className="tb-chat-pinned-jump" aria-label="Jump to user prompt"
+          aria-controls={prompt.targetId} onClick={() => onJump(prompt)} />
         <button type="button" className="tb-chat-pinned-dismiss" aria-label="Dismiss user prompt preview"
           onClick={onDismiss}>×</button>
-      </div>;
-    })}
-  </div>;
+      </div>
+    </div>, target.row, target.identity);
+  })}</>;
 });

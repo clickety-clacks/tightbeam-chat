@@ -108,6 +108,8 @@ const rowHeightOverrides = new Map<string, number>();
 // How far iOS has moved the page on screen (for example while the keyboard opens).
 let rootScreenShift = 0;
 const messageBodyTailSpace = 29;
+/** Height of a pinned prompt's card (its capped summary) in this hand-laid layout. */
+const pinnedCardHeight = 50;
 const expectedReplyTopInset = 57;
 const expectedVisibleMessageTail = 16;
 let latestPromptOverlayHeight = 0;
@@ -199,6 +201,16 @@ beforeEach(() => {
       if (latestPromptOverlayHeight === 0) return rect(0, 0);
       const top = Number.parseFloat(this.parentElement?.style.getPropertyValue('--tb-chat-floating-prompt-top') || '10') || 0;
       return rect(top, latestPromptOverlayHeight);
+    }
+    if (this.classList.contains('tb-chat-pinned-rail') || this.classList.contains('tb-chat-pinned-card')) {
+      // Stand in for the browser: a rail is its row's box plus the reach the component set,
+      // and a card is where a sticky box sits inside that rail.
+      const rowBounds = this.closest<HTMLElement>('article[data-record-key]')!.getBoundingClientRect();
+      const rail = this.closest<HTMLElement>('.tb-chat-pinned-rail')!;
+      const railHeight = rowBounds.height + (Number.parseFloat(rail.style.getPropertyValue('--tb-chat-pinned-rest')) || 0);
+      if (this === rail) return rect(rowBounds.top, railHeight);
+      const pinLine = Number.parseFloat(document.querySelector<HTMLElement>('.tb-chat-viewport')?.style.getPropertyValue('--tb-chat-pin-line') || '10') || 0;
+      return rect(rowBounds.top + Math.max(0, Math.min(pinLine - rowBounds.top, railHeight - pinnedCardHeight)), pinnedCardHeight);
     }
     if (this.classList.contains('tb-chat-scroll-latest')) {
       const composerHidden = this.parentElement?.classList.contains('tb-chat-host-composer-hidden');
@@ -463,11 +475,14 @@ describe('conversation reading position', () => {
     const firstReply = box.querySelector<HTMLElement>('[data-scroll-key="message-20"]')!;
     const viewportTop = box.getBoundingClientRect().top;
     const promptBounds = prompt.getBoundingClientRect();
-    // The smaller summary sets the pinned bottom. The reply starts below it.
-    const summaryHeight = chat.querySelector('.tb-chat-pinned-summary-measure')!.getBoundingClientRect().height;
+    // The prompt's card sets the pinned bottom. The reply starts below it, and parked there
+    // the card is what the reader sees.
+    const card = prompt.querySelector<HTMLElement>('.tb-chat-pinned-card')!;
     expect(chat.querySelector('.tb-chat-latest-user-prompt')).toBeNull();
-    expect(promptBounds.bottom).toBeCloseTo(viewportTop + 10 + summaryHeight);
+    expect(promptBounds.bottom).toBeCloseTo(viewportTop + 10 + pinnedCardHeight);
     expect(firstReply.getBoundingClientRect().top).toBeGreaterThan(promptBounds.bottom);
+    expect(card.hasAttribute('data-pinned')).toBe(true);
+    expect(card.getBoundingClientRect().top).toBeCloseTo(viewportTop + 10);
   });
 
   it.each([false, true])('keeps the prompt tail and first reply line below top overlays (runtime notice=%s)', runtimeNoticeVisible => {
@@ -2645,24 +2660,26 @@ describe('conversation reading position', () => {
   function pinSomePrompt(box: HTMLElement): HTMLElement {
     for (let position = 0; position <= 2000; position += 25) {
       readAt(box, position);
-      const slot = document.querySelector<HTMLElement>('.tb-chat-pinned-slot[data-pinned]');
-      if (slot) return slot;
+      const card = document.querySelector<HTMLElement>('.tb-chat-pinned-card[data-pinned]');
+      if (card) return card;
     }
     throw new Error('No prompt pinned while scrolling.');
   }
 
-  it('with scroll-pinned prompts, dismissing removes the pinned copy, gives every original back and is remembered', () => {
+  it('with scroll-pinned prompts, dismissing removes every card, leaves each original as it was and is remembered', () => {
     const { box } = setup(initialRows, undefined, true);
     const chat = box.closest<HTMLElement>('.tb-chat')!;
-    pinSomePrompt(box);
+    const card = pinSomePrompt(box);
+    const original = card.closest<HTMLElement>('article')!;
     expect(chat.querySelector('.tb-chat-latest-user-prompt')).toBeNull();
-    expect(box.querySelectorAll('[data-pinned-original]').length).toBe(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss user prompt preview' }));
-    expect(chat.querySelector('.tb-chat-pinned-layer')).toBeNull();
-    expect(box.querySelectorAll('[data-pinned-original]').length).toBe(0);
+    // The original is never hidden or restyled: its card covers it.
+    expect(original.getAttribute('style')).toBeNull();
+    fireEvent.click(card.querySelector('.tb-chat-pinned-dismiss')!);
+    expect(chat.querySelector('.tb-chat-pinned-rail')).toBeNull();
+    expect(original.getAttribute('style')).toBeNull();
     expect(window.localStorage.getItem('tb-chat:dismissed-prompt:reading')).toBe('true');
     readAt(box, 300);
-    expect(chat.querySelector('.tb-chat-pinned-slot')).toBeNull();
+    expect(chat.querySelector('.tb-chat-pinned-card')).toBeNull();
   });
 
   it('with scroll-pinned prompts, switching conversation leaves no pinned copy or hidden original behind', () => {
@@ -2671,17 +2688,14 @@ describe('conversation reading position', () => {
     const adapter = { open: () => runtime };
     const view = render(<TightbeamChat sessionKey="reading" adapter={adapter} scrollPinnedPrompts />);
     const box = screen.getByRole('log');
-    pinSomePrompt(box);
-    const hidden = box.querySelector<HTMLElement>('[data-pinned-original]')!;
-    expect(hidden).not.toBeNull();
+    const card = pinSomePrompt(box);
+    const original = card.closest<HTMLElement>('article')!;
     view.rerender(<TightbeamChat sessionKey="reading-other" adapter={adapter} scrollPinnedPrompts />);
-    expect(hidden.hasAttribute('data-pinned-original')).toBe(false);
     // The new conversation may pin one of its own prompts; nothing of the old one remains.
     const current = screen.getByRole('log');
-    expect(document.querySelectorAll('.tb-chat-pinned-slot[data-pinned]').length).toBeLessThanOrEqual(1);
-    expect([...document.querySelectorAll('[data-pinned-original]')]
-      .every(element => element !== hidden && current.contains(element))).toBe(true);
-    expect(document.querySelectorAll('.tb-chat-pinned-layer').length).toBeLessThanOrEqual(1);
+    expect(card.isConnected).toBe(false);
+    expect(original.querySelector('.tb-chat-pinned-rail')).toBeNull();
+    expect([...document.querySelectorAll('.tb-chat-pinned-rail')].every(rail => current.contains(rail))).toBe(true);
   });
 
   function mockPromptClampLayout() {
@@ -2769,25 +2783,21 @@ describe('conversation reading position', () => {
     expect(anchor.getBoundingClientRect().top).toBeCloseTo(before, 0);
   });
 
-  it('with scroll-pinned prompts, the pinned copy shows the prompt as the stream does, collapsed then expanded', async () => {
+  it('with scroll-pinned prompts, a pinned card keeps its own summary of the full text, whatever the prompt\'s clamp shows', async () => {
     mockPromptClampLayout();
     const rows = initialRows.map(row => ({ ...row, content: longText }));
     const { box } = setup(rows, undefined, true, true);
-    pinSomePrompt(box);
-    const slot = document.querySelector<HTMLElement>('.tb-chat-pinned-slot[data-pinned]')!;
-    const id = slot.dataset.promptIdentity!.match(/message-\d+/)![0];
-    const original = box.querySelector<HTMLElement>(`[data-scroll-key="${id}"]`)!;
-    expect(slot.querySelector('.tb-chat-pinned-full .tb-chat-prompt-clamp')!.getAttribute('data-clamped')).toBe('true');
-    // The pinned card keeps its own three-line summary of the full text.
-    expect(slot.querySelector('.tb-chat-pinned-summary')!.textContent).toContain('Long line 30');
-    // Click the stream's own button, away from any pinned copy (a tap on a copy jumps to its original).
+    const card = pinSomePrompt(box);
+    const original = card.closest<HTMLElement>('article')!;
+    const summary = () => original.querySelector<HTMLElement>('.tb-chat-pinned-card .tb-chat-pinned-summary-text')!;
+    // The card is text only: it carries no copy of the bubble, its clamp or its button.
+    expect(card.querySelector('.tb-chat-prompt-clamp, .tb-chat-prompt-expand')).toBeNull();
+    expect(summary().textContent).toContain('Long line 30');
+    expect(original.querySelector(':scope > .tb-chat-bubble-body .tb-chat-prompt-clamp')!.getAttribute('data-clamped')).toBe('true');
     fireEvent.click(original.querySelector('button.tb-chat-prompt-expand')!, { clientX: 5000, clientY: 5000 });
     expect(original.querySelector('.tb-chat-prompt-clamp')!.getAttribute('data-expanded')).toBe('true');
     await act(async () => { await Promise.resolve(); });
-    const current = [...document.querySelectorAll<HTMLElement>('.tb-chat-pinned-slot')]
-      .find(candidate => candidate.dataset.promptIdentity === slot.dataset.promptIdentity)!;
-    expect(current.querySelector('.tb-chat-pinned-full .tb-chat-prompt-clamp')!.getAttribute('data-expanded')).toBe('true');
-    expect(current.querySelector('.tb-chat-pinned-full .tb-chat-prompt-expand')).toBeNull();
+    expect(summary().textContent).toContain('Long line 30');
   });
 
   it.each([false, true])('ends a person\'s message with one sender-and-time line (pinned prompts=%s)', pinned => {
@@ -2796,10 +2806,11 @@ describe('conversation reading position', () => {
     expect(prompt.lastElementChild?.className).toBe('tb-chat-bubble-meta');
     expect(prompt.querySelector(':scope > .tb-chat-bubble-sender')).toBeNull();
     if (pinned) {
-      const slot = pinSomePrompt(box);
-      const copy = slot.querySelector<HTMLElement>('.tb-chat-pinned-full > .tb-chat-pinned-copy')!;
-      expect(copy.lastElementChild?.className).toBe('tb-chat-bubble-meta');
-      expect([...copy.lastElementChild!.children].map(child => child.className)).toEqual(['tb-chat-bubble-sender', 'tb-chat-time']);
+      // A prompt with a card still ends its own content with that line; the card adds none.
+      const card = pinSomePrompt(box);
+      const own = [...card.closest('article')!.children].filter(child => !child.classList.contains('tb-chat-pinned-rail'));
+      expect(own.at(-1)?.className).toBe('tb-chat-bubble-meta');
+      expect(card.querySelector('.tb-chat-bubble-meta, .tb-chat-bubble-sender, .tb-chat-time')).toBeNull();
     }
   });
 
