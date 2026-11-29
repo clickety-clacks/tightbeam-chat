@@ -4,7 +4,7 @@
  * Every prompt has one compact card: its text in smaller type, clamped to the line cap (two
  * lines, one on a narrow pane). The card is the only thing that is ever pinned, and it cannot
  * be taller than the cap, so "pinned" and "capped" are one state, not two that must agree.
- * The original bubble is never pinned, never copied and never hidden: it only scrolls.
+ * The original bubble is never pinned and never copied: it only scrolls.
  *
  * The card lives in a rail: a box that starts at the prompt's top and ends just above the
  * next prompt (at the end of the conversation for the latest prompt). Inside its rail the
@@ -21,8 +21,10 @@
  *
  * Script decides one thing, with `isPinned`: whether a card is seen. It is seen exactly
  * when the browser is holding it away from its natural place and it covers everything of
- * its prompt that is still below it. Until then the reader is looking at the prompt itself.
- * A late answer costs a frame of the original showing; it cannot misplace anything.
+ * its prompt that is still below it. Until then the reader is looking at the prompt itself;
+ * from then on the card stands in for it (the stylesheet stops the prompt painting from the
+ * same attribute that shows the card). A late answer costs a frame of the original
+ * showing; it cannot misplace anything.
  */
 
 /** A box's top and bottom edges in one shared coordinate space (any one, consistently). */

@@ -16,7 +16,9 @@ import { cardWindow, currentTurn, isPinned, railRest, type Edges } from './pinne
  *
  * The rail and card are children of the prompt's own row. Their left edge, width and top
  * are the row's by layout, and a later prompt's row paints over an earlier prompt's card.
- * The original is never hidden or copied: an unseen card leaves the prompt itself in view.
+ * The original is never copied, moved or measured for drawing. A seen card stands in for
+ * it: style.css stops the row painting from the card's own `data-pinned`, so the two switch
+ * in the same frame, and an unseen card leaves the prompt itself in view.
  *
  * Script does two things. On layout changes it sets how far each rail runs past its row and
  * where the pin line is. On scroll it sets whether each card is seen (`isPinned`).
@@ -69,7 +71,6 @@ interface CardElements {
   text?: HTMLDivElement;
   /** What the text was last filled from. */
   filled?: string;
-  /** Undefined until the card has been placed once. */
   pinned?: boolean;
 }
 
@@ -235,16 +236,8 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       if (!elements || !card) continue;
       const pinned = isPinned(target.row.getBoundingClientRect(), card.getBoundingClientRect());
       if (elements.pinned === pinned) continue;
-      // A card that is already pinned when it is first placed (a jump, a reload, its row
-      // being replaced) is simply there: only a change the reader scrolls through fades.
-      const instant = elements.pinned === undefined && pinned;
       elements.pinned = pinned;
-      if (instant) card.style.transition = 'none';
       card.toggleAttribute('data-pinned', pinned);
-      if (instant) {
-        void card.offsetHeight;
-        card.style.transition = '';
-      }
     }
   }, []);
 

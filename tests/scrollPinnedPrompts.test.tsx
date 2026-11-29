@@ -305,7 +305,7 @@ describe('pinned prompt cards', () => {
     expect(screen.getAllByRole('button', { name: 'Jump to user prompt' }).length).toBeGreaterThan(0);
   });
 
-  it('moves a card to its prompt\'s new row when the row is replaced, already seen and without a fade', () => {
+  it('moves a card to its prompt\'s new row when the row is replaced, already seen', () => {
     const view = mount();
     scrollTo(500);
     expect(seen('A')).toBe(true);
@@ -318,7 +318,6 @@ describe('pinned prompt cards', () => {
     const card = cardFor('A')!;
     expect(replacement.contains(card)).toBe(true);
     expect(card.hasAttribute('data-pinned')).toBe(true);
-    expect(card.style.transition).toBe('');
   });
 
   it('leaves nothing behind when it goes away', () => {
@@ -347,14 +346,24 @@ describe('pinned prompt styles', () => {
     expect(text).toContain('overflow: hidden');
   });
 
-  it('leaves placement to the browser: a sticky card, unseen until pinned, with no scroll-driven animation', () => {
+  it('leaves placement to the browser: a sticky card, unseen until pinned, with nothing animated', () => {
     const card = rule('.tb-chat-pinned-card');
     expect(card).toContain('position: sticky');
     expect(card).toContain('top: calc(var(--tb-chat-pin-line, 10px) - var(--tb-chat-viewport-padding-top, 0px))');
     expect(card).toContain('visibility: hidden');
+    expect(card).not.toMatch(/transition|animation|opacity/);
     expect(rule('.tb-chat-pinned-card[data-pinned]')).toContain('visibility: visible');
-    expect(css).not.toContain('data-pinned-original');
     const source = readFileSync(resolve(import.meta.dirname, '../src/ScrollPinnedPrompts.tsx'), 'utf8');
     expect(source).not.toMatch(/\.animate\(|ScrollTimeline|cloneNode/);
+  });
+
+  it('stops a prompt painting from the same attribute that shows its card, and from nothing else', () => {
+    const seen = '.tb-chat-bubble:has(> .tb-chat-pinned-rail > .tb-chat-pinned-card[data-pinned])';
+    expect(rule(seen)).toContain('background: transparent');
+    expect(rule(`${seen} > :not(.tb-chat-pinned-rail)`)).toContain('opacity: 0');
+    // The row keeps its box (layout, screen readers): never display or visibility.
+    expect(rule(seen)).not.toMatch(/display|visibility/);
+    expect(css).not.toContain('data-pinned-original');
+    expect(rule('.tb-chat-bubble:has(> .tb-chat-pinned-rail)')).toContain('transition: none');
   });
 });

@@ -205,8 +205,21 @@ body {
    inside a rail that runs from the prompt's top to just above the next prompt, so the browser
    places it in step with its own scrolling (see pinnedPromptLayout). Script sets how far the
    rail runs and whether the card is seen; it never positions or animates anything. */
-/* The rail's row holds it in place, and paints over any earlier prompt's card. */
-.tb-chat-bubble:has(> .tb-chat-pinned-rail) { position: relative; z-index: 1; }
+/* The rail's row holds it in place, and paints over any earlier prompt's card. No
+   transition on that row: what it paints switches with its card, in the same frame. */
+.tb-chat-bubble:has(> .tb-chat-pinned-rail) { position: relative; z-index: 1; transition: none; }
+/* While its card is seen, the prompt itself paints nothing: the card stands in for it. The
+   same attribute shows the one and hides the other, so no frame has both or neither. The
+   prompt stays in the page for layout and screen readers. */
+.tb-chat-bubble:has(> .tb-chat-pinned-rail > .tb-chat-pinned-card[data-pinned]) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.tb-chat-bubble:has(> .tb-chat-pinned-rail > .tb-chat-pinned-card[data-pinned]) > :not(.tb-chat-pinned-rail) {
+  opacity: 0;
+  pointer-events: none;
+}
 .tb-chat-pinned-rail {
   position: absolute;
   /* The row's border box, extended down by the rest of its turn. */
@@ -234,19 +247,13 @@ body {
   white-space: pre-wrap;
   user-select: none;
   -webkit-user-select: none;
-  /* Unseen until script finds it pinned. The prompt itself is in view until then. */
+  /* Unseen until script finds it pinned. The prompt itself is in view until then. Static,
+     never animated: nothing here can run ahead of or behind the page. */
   visibility: hidden;
-  opacity: 0;
-  transition: opacity .12s ease, visibility 0s linear .12s;
 }
 .tb-chat-pinned-card[data-pinned] {
   visibility: visible;
-  opacity: 1;
   pointer-events: auto;
-  transition: opacity .12s ease, visibility 0s;
-}
-@media (prefers-reduced-motion: reduce) {
-  .tb-chat-pinned-card, .tb-chat-pinned-card[data-pinned] { transition: none; }
 }
 /* The line cap. It belongs to the card itself, so nothing pinned can be taller: two lines,
    one on a narrow pane (the transcript sets --tb-chat-pin-lines from its usable width). */
