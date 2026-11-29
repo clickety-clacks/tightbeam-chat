@@ -222,15 +222,16 @@ describe('filed work item reads', () => {
     gateway.unreadable = 0;
     reader.retryFailed();
     await flush();
+    // The partial older page is replayed once on its own at 30 s, then backs off to 60 s.
     expect(gateway.calls).toEqual([
-      { limit: 1 }, { limit: 1, before: '2' }, { limit: 1 },
+      { limit: 1 }, { limit: 1, before: '2' }, { limit: 1, before: '2' }, { limit: 1 },
       { limit: 1 }, { limit: 1, before: '2' },
     ]);
     expect(items().has('wi_3')).toBe(true);
     expect(items().has('wi_1')).toBe(false);
     expect(failures).toEqual([true]);
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(gateway.calls).toHaveLength(5);
+    expect(gateway.calls).toHaveLength(6);
     reader.stop();
   });
 
@@ -243,7 +244,8 @@ describe('filed work item reads', () => {
     await flush();
     reader.retryFailed();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(gateway.calls).toEqual([{ limit: 1 }, { limit: 1, before: '2' }, { limit: 1, before: '2' }]);
+    // The explicit Retry, then one automatic older replay at 30 s; never a newest read.
+    expect(gateway.calls).toEqual([{ limit: 1 }, { limit: 1, before: '2' }, { limit: 1, before: '2' }, { limit: 1, before: '2' }]);
     expect(failures).toEqual([true]);
     reader.stop();
   });
@@ -319,7 +321,7 @@ describe('filed work item reads', () => {
     expect(gateway.calls).toHaveLength(1);
   });
 
-  it('stops below a failed older range until a later reload reads it, keeping newer titles', async () => {
+  it('stops below a failed older range, retrying only that range, until a read covers it, keeping newer titles', async () => {
     const { gateway, reader, items } = setup(110);
     gateway.unreadable = 95;
     reader.sync(range(100, 110), 'newest');
@@ -328,12 +330,13 @@ describe('filed work item reads', () => {
     reader.sync(range(80, 110), 'older');
     reader.sync(range(70, 110), 'older');
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(gateway.calls).toEqual([{ limit: 11, before: undefined }, { limit: 10, before: '100' }]);
+    // The failed range alone is re-read once at 30 s (still failing); nothing reads below it.
+    expect(gateway.calls).toEqual([{ limit: 11, before: undefined }, { limit: 10, before: '100' }, { limit: 10, before: '100' }]);
     expect(items().size).toBe(11);
     gateway.unreadable = 0;
     reader.sync(range(70, 110), 'newest');
     await flush();
-    expect(gateway.calls.slice(2)).toEqual([{ limit: 30, before: '100' }]);
+    expect(gateway.calls.slice(3)).toEqual([{ limit: 30, before: '100' }]);
     expect(items().size).toBe(41);
   });
 
@@ -464,13 +467,15 @@ describe('filed work item reads', () => {
     await flush();
     expect(gateway.calls).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(30_000);
+    // The partial page is replayed at 30 s; its newest four rows already bring the new filing.
+    expect(gateway.calls.at(-1)).toEqual({ limit: 4, before: undefined });
+    expect(items().has('wi_5')).toBe(true);
     reader.sync(range(1, 5), 'newest');
     await flush();
-    expect(gateway.calls.at(-1)).toEqual({ limit: 1, before: undefined });
     expect(failures).toEqual([true]);
     gateway.omitted.clear();
     await reader.refresh();
-    expect(gateway.calls.map(call => call.limit)).toEqual([4, 4, 4, 1, 5]);
+    expect(gateway.calls.map(call => call.limit)).toEqual([4, 4, 4, 4, 5]);
     expect(failures).toEqual([true, false]);
   });
 
@@ -932,10 +937,12 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       run.state.omit = [];
       run.state.closed = ['wi_1'];
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(run.kinds()).toEqual(['list:3', 'list:1', 'list:4', 'subset:wi_1']);
+      // The omitted row by subset, and the partial page itself replayed in the same pass.
+      expect(run.kinds()).toEqual(['list:3', 'list:1', 'list:4', 'subset:wi_1', 'list:4']);
       expect(run.pills.getSnapshot().find(pill => pill.id === 'wi_1')?.state).toBe('done');
+      expect(run.warnings.at(-1)).toBe(false);
       await vi.advanceTimersByTimeAsync(575_000);
-      expect([run.list.length, run.live.item, run.live.turn]).toEqual([4, 0, 0]);
+      expect([run.list.length, run.live.item, run.live.turn]).toEqual([5, 0, 0]);
     } finally { run.stop(); }
   });
 
@@ -984,8 +991,10 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       run.state.failList = false;
       run.state.closed = ['wi_1'];
       await vi.advanceTimersByTimeAsync(604_000);
-      // No list retry can reach row 1, so none is sent; the pill's own read shows it closed.
-      expect(run.list).toHaveLength(4);
+      // The failed newest(50) page is replayed once on its own and succeeds; no list retry
+      // chases row 1, which the pill's own read shows closed.
+      expect(run.list).toHaveLength(5);
+      expect(run.kinds().at(-1)).toBe('list:50');
       expect([run.live.item, run.live.turn]).toEqual([1, 0]);
       expect(run.pills.getSnapshot().find(pill => pill.id === 'wi_1')?.state).toBe('done');
     } finally { run.stop(); }

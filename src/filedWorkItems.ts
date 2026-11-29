@@ -188,6 +188,9 @@ export class FiledWorkItems {
             // Settle the owed newest attempt before manual partial pages can update failedAt.
             if (Date.now() - this.failedAt >= RETRY_AFTER_MS) this.owedNewest = false;
           }, () => this.failed(true));
+          // A replayed partial page must not hold back a new filing's load the way an ordinary
+          // partial read does; replays have their own backoff.
+          const gate = this.failedAt;
           for (const before of pending) {
             const request = this.failedPageRequests.get(before);
             if (!request || attempts.has(before)) continue;
@@ -197,6 +200,7 @@ export class FiledWorkItems {
               : this.readOlderPage(before, request.limit, request.rows, before === this.cursor && !this.cursorPastFloor);
             await read.catch(() => {});
           }
+          this.failedAt = gate;
         }
       } finally {
         this.manualRetryAttempts = undefined;
@@ -249,7 +253,7 @@ export class FiledWorkItems {
       this.failedSubset.delete(id);
     }
     for (const id of returned) { this.owedRows.delete(id); this.failedSubset.delete(id); }
-    if (!this.owedNewest && !this.owedRows.size) this.cancelRetry();
+    if (!this.owedNewest && !this.owedRows.size && !this.replayDebt()) this.cancelRetry();
     // A partial answer leaves rows owed: keep one bounded retry armed for them.
     else if (!this.retrying) this.scheduleRetry();
     const after = this.hasFailedCoverage || this.failedSubset.size > 0;
@@ -476,6 +480,8 @@ export class FiledWorkItems {
     }
     if (page.partial) this.rememberFailedPage(before, limit, rows);
     this.updateCoverage(page, rows, before, newest, oldest);
+    // Arm the shared retry now that the partial page counts as failed coverage.
+    if (page.partial && !this.retrying) this.scheduleRetry();
     if (this.failedPageRequests.size && !page.partial) {
       for (const cursor of this.failedPageRequests.keys()) {
         if (!this.failedPages.has(cursor) && !this.partialPages.has(cursor)) this.failedPageRequests.delete(cursor);
