@@ -306,10 +306,18 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       window.removeEventListener('resize', schedule);
       if (frame) cancelAnimationFrame(frame);
       scheduleMeasure.current = () => {};
-      box.style.removeProperty('--tb-chat-pin-line');
-      box.style.removeProperty('--tb-chat-pin-lines');
     };
   }, [refresh, showPinned, viewport, wantedTargets]);
+
+  // The pin line and line cap written on the transcript go only when this goes.
+  useEffect(() => {
+    const box = viewport.current;
+    return () => {
+      box?.style.removeProperty('--tb-chat-pin-line');
+      box?.style.removeProperty('--tb-chat-pin-lines');
+    };
+    // The transcript element does not change during this component's life.
+  }, []);
 
   // A photo arriving in a row changes its card's text even when the row keeps its size.
   useEffect(() => {

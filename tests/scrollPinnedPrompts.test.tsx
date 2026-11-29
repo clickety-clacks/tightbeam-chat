@@ -32,6 +32,9 @@ let paneWidth = 800;
 let root: HTMLElement;
 let viewport: HTMLElement;
 const rows = new Map<string, HTMLElement>();
+// As in Chat, the component is given one viewport ref and one row lookup for its whole life.
+const viewportRef: { current: HTMLElement | null } = { current: null };
+const getRow = (key: string) => rows.get(key);
 
 function rect(top: number, height: number, left = 0, width = 400): DOMRect {
   return { top, bottom: top + height, left, right: left + width, width, height, x: left, y: top,
@@ -65,6 +68,7 @@ beforeEach(() => {
   for (const key of ['A', 'B', 'C']) content.append(addRow(key));
   root.append(viewport);
   document.body.append(root);
+  viewportRef.current = viewport;
   Object.defineProperty(viewport, 'scrollTop', { configurable: true, get: () => scrollTop, set: value => { scrollTop = value; } });
   Object.defineProperty(viewport, 'clientWidth', { configurable: true, get: () => paneWidth });
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -97,8 +101,8 @@ function mount(handlers: { onJump?: (prompt: ScrollPinnedPrompt) => void; onDism
   list: ScrollPinnedPrompt[] = prompts, handle?: { current: ScrollPinnedPromptsHandle | null }) {
   const host = document.createElement('div');
   root.append(host);
-  return render(<ScrollPinnedPrompts ref={handle} prompts={list} viewport={{ current: viewport }}
-    getRow={key => rows.get(key)} onJump={handlers.onJump ?? (() => {})} onDismiss={handlers.onDismiss ?? (() => {})} />,
+  return render(<ScrollPinnedPrompts ref={handle} prompts={list} viewport={viewportRef}
+    getRow={getRow} onJump={handlers.onJump ?? (() => {})} onDismiss={handlers.onDismiss ?? (() => {})} />,
   { container: host });
 }
 
@@ -312,8 +316,8 @@ describe('pinned prompt cards', () => {
     const old = rows.get('A')!;
     const replacement = addRow('A');
     old.replaceWith(replacement);
-    view.rerender(<ScrollPinnedPrompts prompts={[...prompts]} viewport={{ current: viewport }}
-      getRow={key => rows.get(key)} onJump={() => {}} onDismiss={() => {}} />);
+    view.rerender(<ScrollPinnedPrompts prompts={[...prompts]} viewport={viewportRef}
+      getRow={getRow} onJump={() => {}} onDismiss={() => {}} />);
     expect(old.querySelector('.tb-chat-pinned-rail')).toBeNull();
     const card = cardFor('A')!;
     expect(replacement.contains(card)).toBe(true);
