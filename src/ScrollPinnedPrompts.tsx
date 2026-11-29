@@ -16,14 +16,14 @@ import { cardWindow, currentTurn, pinEase, railRest, type Edges } from './pinned
  *
  * The rail and box are children of the prompt's own row. Their left edge, width and top
  * are the row's by layout, and a later prompt's row paints over an earlier prompt's box.
- * The prompt is never copied or moved. It shrinks by scrolling off the top of the
- * transcript. With the held edge switched on (see EDGE_OPTION), style.css cuts the
- * transcript at the pin line instead: one fixed cut, never placed per frame, so the
- * shrinking prompt's top edge stays there and cannot move, and two corner pieces, held at
- * the pin line by the browser like the box, give that edge the bubble's round corners. Over its last stretch
- * the prompt's own text fades out and then the summary's text fades in, in the same place;
- * and when it has gone as far as the box, the box takes on the bubble's surface: from
- * there on the box is the pinned prompt.
+ * The prompt is never copied or moved. It shrinks by scrolling under the pin line, where
+ * style.css cuts the whole transcript: one fixed cut, never placed per frame, so the
+ * shrinking prompt's top edge stays there and cannot move. That edge keeps the bubble's
+ * round corners because the row's surface, border and shadow are painted by layers in the
+ * rail that the browser holds at the pin line, as it holds the box; outside the corners
+ * nothing is painted at all. Over its last stretch the prompt's own text fades out and then
+ * the summary's text fades in, in the same place; and when it has gone as far as the box,
+ * the box takes on the bubble's surface: from there on the box is the pinned prompt.
  *
  * Script does two things. On layout changes it sets how far each rail runs past its row and
  * where the pin line is. On scroll it sets one number per prompt, how far its text has
@@ -81,17 +81,7 @@ interface CardElements {
   row?: HTMLElement;
   /** The ease last written to the row. */
   ease?: number;
-  /** Whether the row is marked as held: the browser is holding its box below its own top. */
-  held?: boolean;
 }
-
-/**
- * Prototype option, read from the nearest ancestor that sets it, so the preview can show both
- * until the held edge has been measured in WebKit. Unset or `slides`: no cut, and a
- * shrinking prompt slides off the transcript's own top. `sticks`: the transcript is cut at
- * the pin line, so a shrinking prompt's top edge stays there.
- */
-const EDGE_OPTION = 'data-tb-chat-pinned-edge';
 
 /**
  * How far a row's own running animation (Chat's arrival slide) has moved it, so its place in
@@ -142,30 +132,25 @@ export function fillPinnedSummary(element: HTMLElement, text: string, images: nu
 function restoreRow(elements: CardElements): void {
   elements.row?.style.removeProperty('--tb-chat-pin-ease');
   elements.row?.removeAttribute('data-pinned-prompt');
-  elements.row?.removeAttribute('data-pinned-held');
   elements.row = undefined;
   elements.ease = undefined;
-  elements.held = undefined;
 }
 
-/** The box takes the row's own shape: its padding and corners. */
+/** The box and the rail's layers take the row's own shape: its padding, border widths and corners. */
 function shapeCard(card: HTMLElement, rail: HTMLElement, row: HTMLElement): void {
   const style = getComputedStyle(row);
   rail.style.setProperty('--tb-chat-pinned-border-block', style.borderTopWidth || '0px');
   rail.style.setProperty('--tb-chat-pinned-border-inline', style.borderLeftWidth || '0px');
   card.style.padding = `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`;
-  card.style.borderRadius = `${style.borderTopLeftRadius} ${style.borderTopRightRadius} ${style.borderBottomRightRadius} ${style.borderBottomLeftRadius}`;
-  // The corner pieces take the corners the box will be drawn with: a browser tightens the
-  // corners of a box too short or too narrow to hold them.
-  const radius = (value: string) => Number.parseFloat(value) || 0;
-  const [topLeft, topRight, bottomRight, bottomLeft] = [style.borderTopLeftRadius, style.borderTopRightRadius,
-    style.borderBottomRightRadius, style.borderBottomLeftRadius].map(radius);
-  const box = card.getBoundingClientRect();
-  const fit = (space: number, a: number, b: number) => a + b > 0 && space > 0 ? space / (a + b) : 1;
-  const scale = Math.min(1, fit(box.height, topLeft, bottomLeft), fit(box.height, topRight, bottomRight),
-    fit(box.width, topLeft, topRight), fit(box.width, bottomLeft, bottomRight));
-  rail.style.setProperty('--tb-chat-pinned-cap-left', `${topLeft * scale}px`);
-  rail.style.setProperty('--tb-chat-pinned-cap-right', `${topRight * scale}px`);
+  const corners = [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius];
+  if (corners.some(corner => !corner)) return;
+  rail.style.setProperty('--tb-chat-pinned-radius', corners.join(' '));
+  // A browser tightens every corner of a box too short to hold them all. The box keeps the
+  // prompt's top corners whole, as the held surface has them, and gives way at the bottom.
+  const [topLeft, topRight, bottomRight, bottomLeft] = corners.map(corner => Number.parseFloat(corner) || 0);
+  const height = card.getBoundingClientRect().height;
+  const under = (bottom: number, top: number) => Math.max(0, Math.min(bottom, height - top));
+  card.style.borderRadius = `${topLeft}px ${topRight}px ${under(bottomRight, topRight)}px ${under(bottomLeft, topLeft)}px`;
 }
 
 /** The height a prompt's card will have, for a prompt that has no card yet. */
@@ -217,8 +202,8 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     pinLine.current = Math.round(portTop + wanted) - portTop;
     const line = `${pinLine.current}px`;
     if (box.style.getPropertyValue('--tb-chat-pin-line') !== line) box.style.setProperty('--tb-chat-pin-line', line);
-    const edge = box.closest(`[${EDGE_OPTION}]`)?.getAttribute(EDGE_OPTION) === 'sticks' ? 'sticks' : 'slides';
-    if (box.getAttribute('data-pinned-edge') !== edge) box.setAttribute('data-pinned-edge', edge);
+    // Marks the transcript as one that pins prompts: style.css cuts it at the pin line.
+    if (!box.hasAttribute('data-pinned-prompts')) box.setAttribute('data-pinned-prompts', '');
     const cap = box.clientWidth <= NARROW_SUMMARY_WIDTH ? '1' : '2';
     if (box.style.getPropertyValue('--tb-chat-pin-lines') !== cap) box.style.setProperty('--tb-chat-pin-lines', cap);
 
@@ -246,8 +231,8 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
         elements.rail.style.setProperty('--tb-chat-pinned-rest', rest);
       }
       shapeCard(elements.card, elements.rail, target.row);
-      // The pinned box paints the bubble's own surface, lined up with the prompt's last strip.
-      elements.card.style.setProperty('--tb-chat-pinned-prompt-height', `${target.row.getBoundingClientRect().height}px`);
+      // The prompt's own height: the pinned box's surface and the outline at the prompt's bottom are sized by it.
+      elements.rail.style.setProperty('--tb-chat-pinned-prompt-height', `${target.row.getBoundingClientRect().height}px`);
       if (elements.row !== target.row) {
         restoreRow(elements);
         elements.row = target.row;
@@ -290,12 +275,6 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       const prompt = target.row.getBoundingClientRect();
       const box = card.getBoundingClientRect();
       const ease = Math.round(pinEase(prompt, box) * 1000) / 1000;
-      // Held: the browser is holding the box below the row's own top, so the row is under the cut.
-      const held = box.top - prompt.top > .5;
-      if (elements.held !== held) {
-        target.row.toggleAttribute('data-pinned-held', held);
-        elements.held = held;
-      }
       if (elements.ease === ease) continue;
       if (ease > 0) target.row.style.setProperty('--tb-chat-pin-ease', String(ease));
       else target.row.style.removeProperty('--tb-chat-pin-ease');
@@ -376,13 +355,13 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     };
   }, [refresh, showPinned, viewport, wantedTargets]);
 
-  // The pin line and line cap written on the transcript go only when this goes.
+  // The pin line, line cap and cut written on the transcript go only when this goes.
   useEffect(() => {
     const box = viewport.current;
     return () => {
       box?.style.removeProperty('--tb-chat-pin-line');
       box?.style.removeProperty('--tb-chat-pin-lines');
-      box?.removeAttribute('data-pinned-edge');
+      box?.removeAttribute('data-pinned-prompts');
     };
     // The transcript element does not change during this component's life.
   }, []);
@@ -432,7 +411,10 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     if (!prompt || !target.row.isConnected) return null;
     // Announcements belong to the transcript's messages, not to a prompt's own card.
     return createPortal(<div ref={partRef(target.identity, 'rail')} className="tb-chat-pinned-rail" aria-live="off">
-      <div className="tb-chat-pinned-caps" aria-hidden="true"><i /><i /></div>
+      {/* The row's surface, and over it its border and shadow, held at the pin line by the browser (see style.css). */}
+      <div className="tb-chat-pinned-surface" aria-hidden="true"><div><div /></div></div>
+      <div className="tb-chat-pinned-outline" aria-hidden="true"><div><div /></div></div>
+      <div className="tb-chat-pinned-outline-end" aria-hidden="true"><div /></div>
       <div ref={partRef(target.identity, 'card')} className="tb-chat-pinned-card" data-prompt-identity={target.identity}>
         <div ref={partRef(target.identity, 'text')} className="tb-chat-pinned-summary-text" aria-hidden="true" />
         <button type="button" className="tb-chat-pinned-jump" aria-label="Jump to user prompt"

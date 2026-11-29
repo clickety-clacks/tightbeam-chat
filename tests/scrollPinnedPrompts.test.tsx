@@ -249,31 +249,23 @@ describe('pinned prompt cards', () => {
     expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-ease')).toBe('');
   });
 
-  it('names the top edge and marks a prompt the browser is holding, placing nothing itself', () => {
-    const handle = createRef<ScrollPinnedPromptsHandle>();
-    mount({}, prompts, handle);
-    // By default a shrinking prompt slides off the transcript's own top: no cut.
-    expect(viewport.getAttribute('data-pinned-edge')).toBe('slides');
+  it('marks the transcript for its one fixed cut and gives a prompt its layers, placing nothing itself', () => {
+    mount();
+    // The stylesheet cuts a marked transcript at the pin line. Script only marks it and names the line.
+    expect(viewport.hasAttribute('data-pinned-prompts')).toBe(true);
     expect(viewport.style.getPropertyValue('--tb-chat-pin-line')).toBe('10px');
-    const caps = cardFor('A')!.parentElement!.querySelector('.tb-chat-pinned-caps')!;
-    expect(caps.children.length).toBe(2);
-    expect(caps.nextElementSibling).toBe(cardFor('A'));
-    // A prompt whose top has gone under the cut is marked, so its corner pieces show; one in its own place is not.
-    expect(rows.get('A')!.hasAttribute('data-pinned-held')).toBe(false);
-    scrollTo(200);
-    expect(rows.get('A')!.hasAttribute('data-pinned-held')).toBe(true);
-    expect(rows.get('B')!.hasAttribute('data-pinned-held')).toBe(false);
-    // Still nothing on the row that places, clips or moves it.
+    // Under the box in the rail: the layers that paint the row's surface, then its border and shadow.
+    const rail = cardFor('A')!.parentElement!;
+    expect([...rail.children].map(child => child.className)).toEqual([
+      'tb-chat-pinned-surface', 'tb-chat-pinned-outline', 'tb-chat-pinned-outline-end', 'tb-chat-pinned-card']);
+    expect(rail.querySelectorAll('[aria-hidden="true"]').length).toBeGreaterThanOrEqual(3);
+    // Nothing on the row places, clips, marks or moves it: at rest, or held under the cut.
+    const marks = () => [...rows.get('A')!.attributes].map(attribute => attribute.name).filter(name => name.startsWith('data-pinned'));
     expect(rows.get('A')!.style.length).toBe(0);
-    scrollTo(0);
-    expect(rows.get('A')!.hasAttribute('data-pinned-held')).toBe(false);
-    // The prototype's held edge: the stylesheet cuts the whole transcript at the pin line. Script
-    // only names the edge and the pin line; nothing changes per scroll frame.
-    root.setAttribute('data-tb-chat-pinned-edge', 'sticks');
-    act(() => handle.current!.remeasure());
-    expect(viewport.getAttribute('data-pinned-edge')).toBe('sticks');
+    expect(marks()).toEqual([]);
     scrollTo(200);
     expect(rows.get('A')!.style.length).toBe(0);
+    expect(marks()).toEqual([]);
   });
 
   it('hands off from one prompt to the next with the push gap, and back', () => {
@@ -388,12 +380,11 @@ describe('pinned prompt cards', () => {
     view.unmount();
     expect(document.querySelectorAll('.tb-chat-pinned-rail').length).toBe(0);
     expect(viewport.getAttribute('style') ?? '').not.toContain('--tb-chat-pin');
-    expect(viewport.hasAttribute('data-pinned-edge')).toBe(false);
+    expect(viewport.hasAttribute('data-pinned-prompts')).toBe(false);
     for (const row of rows.values()) {
       expect(row.children.length).toBe(1);
       expect(row.getAttribute('style') ?? '').toBe('');
       expect(row.hasAttribute('data-pinned-prompt')).toBe(false);
-      expect(row.hasAttribute('data-pinned-held')).toBe(false);
     }
   });
 });
@@ -425,15 +416,29 @@ describe('pinned prompt styles', () => {
     expect(source).not.toMatch(/\.animate\(|ScrollTimeline|cloneNode|clip-path|style\.(transform|top|left|height)\s*=/);
   });
 
-  it('locks the top edge with one fixed cut of the transcript, and rounds it with pieces the browser holds', () => {
+  it('locks the top edge with one fixed cut of the transcript, and rounds it with layers the browser holds', () => {
     // A static shape on the scroller: it takes the pin line and nothing that changes with the scroll.
-    expect(rule('.tb-chat-viewport[data-pinned-edge="sticks"]')).toContain('clip-path: inset(var(--tb-chat-pin-line, 0px) 0 0 0)');
-    const caps = rule('.tb-chat-pinned-caps');
-    expect(caps).toContain('position: sticky');
-    expect(caps).toContain('top: calc(var(--tb-chat-pin-line, 10px) - var(--tb-chat-viewport-padding-top, 0px))');
-    expect(caps).toContain('visibility: hidden');
-    expect(rule('.tb-chat-viewport[data-pinned-edge="sticks"] .tb-chat-bubble[data-pinned-held]:not([data-pinned-prompt]) .tb-chat-pinned-caps'))
-      .toContain('visibility: visible');
+    expect(css).toContain('\n  .tb-chat-viewport[data-pinned-prompts] { clip-path: inset(var(--tb-chat-pin-line, 0px) 0 0 0); }');
+    // The row keeps its surface and border colour as values and paints neither, nor its shadow.
+    const row = rule('.tb-chat-bubble:has(> .tb-chat-pinned-rail)');
+    expect(row).toContain('background-size: 0 0');
+    expect(row).toContain('border-image: linear-gradient(transparent, transparent) 1');
+    expect(row).toContain('box-shadow: none');
+    // Its surface: a face held at the pin line like the box, inside a clip that is the row's own box.
+    const clip = rule('.tb-chat-pinned-surface');
+    expect(clip).toContain('overflow: clip');
+    expect(clip).toContain('background: inherit');
+    const held = rule('.tb-chat-pinned-outline > div > div');
+    expect(held).toContain('position: sticky');
+    expect(held).toContain('top: calc(var(--tb-chat-pin-line, 10px) - var(--tb-chat-viewport-padding-top, 0px))');
+    expect(rule('.tb-chat-pinned-surface > div > div')).toContain('background-size: auto');
+    // Its border and shadow: held the same way above the bottom corners, in the row's own place at them.
+    expect(rule('.tb-chat-pinned-outline-end > div')).toContain('border-color: inherit');
+    expect(rule('.tb-chat-pinned-outline-end > div')).toContain('box-shadow: var(--tb-chat-pinned-shadow,');
+    // The corners are cut out, not covered: nothing here paints the page's colour.
+    const section = css.slice(css.indexOf('/* Scroll-pinned prompts'), css.indexOf('\n.tb-chat-scroll-latest {'));
+    expect(section.length).toBeGreaterThan(2000);
+    expect(section).not.toContain('var(--tb-chat-background)');
     // No rule moves a row, and none clips one.
     expect(css).not.toMatch(/\.tb-chat-bubble[^{]*pinned[^{]*\{[^}]*(clip-path|transform|translate)/);
   });
@@ -453,7 +458,9 @@ describe('pinned prompt styles', () => {
     const pinned = rule('.tb-chat-pinned-card[data-pinned]');
     expect(pinned).toContain('var(--tb-chat-human-surface)');
     expect(pinned).toContain('var(--tb-chat-pinned-prompt-height, 100%)');
-    expect(rule('.tb-chat-bubble[data-pinned-prompt]')).toContain('background: transparent');
+    const pinnedRow = rule('.tb-chat-bubble[data-pinned-prompt]:has(> .tb-chat-pinned-rail)');
+    expect(pinnedRow).toContain('background: transparent');
+    expect(pinnedRow).toContain('--tb-chat-pinned-shadow: none');
     expect(css).not.toContain('data-pinned-original');
     expect(css).not.toMatch(/\.tb-chat-bubble[^{]*pinned[^{]*\{[^}]*(display: none|visibility: hidden)/);
   });
