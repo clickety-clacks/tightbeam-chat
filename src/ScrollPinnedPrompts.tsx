@@ -16,10 +16,11 @@ import { cardWindow, currentTurn, pinEase, railRest, type Edges } from './pinned
  *
  * The rail and box are children of the prompt's own row. Their left edge, width and top
  * are the row's by layout, and a later prompt's row paints over an earlier prompt's box.
- * The prompt is never copied or moved. It shrinks by scrolling under the transcript's top
- * edge, which style.css cuts at the pin line: one fixed cut, never placed per frame, so the
- * shrinking prompt's top edge cannot move. Two corner pieces, held at the pin line by the
- * browser like the box, give that edge the bubble's round corners. Over its last stretch
+ * The prompt is never copied or moved. It shrinks by scrolling off the top of the
+ * transcript. With the held edge switched on (see EDGE_OPTION), style.css cuts the
+ * transcript at the pin line instead: one fixed cut, never placed per frame, so the
+ * shrinking prompt's top edge stays there and cannot move, and two corner pieces, held at
+ * the pin line by the browser like the box, give that edge the bubble's round corners. Over its last stretch
  * the prompt's own text fades out and then the summary's text fades in, in the same place;
  * and when it has gone as far as the box, the box takes on the bubble's surface: from
  * there on the box is the pinned prompt.
@@ -86,9 +87,9 @@ interface CardElements {
 
 /**
  * Prototype option, read from the nearest ancestor that sets it, so the preview can show both
- * until the held edge has been measured in WebKit. Unset or `sticks`: the transcript is cut
- * at the pin line, so a shrinking prompt's top edge stays there. `slides`: no cut, and a
- * shrinking prompt slides off the transcript's own top.
+ * until the held edge has been measured in WebKit. Unset or `slides`: no cut, and a
+ * shrinking prompt slides off the transcript's own top. `sticks`: the transcript is cut at
+ * the pin line, so a shrinking prompt's top edge stays there.
  */
 const EDGE_OPTION = 'data-tb-chat-pinned-edge';
 
@@ -216,7 +217,7 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     pinLine.current = Math.round(portTop + wanted) - portTop;
     const line = `${pinLine.current}px`;
     if (box.style.getPropertyValue('--tb-chat-pin-line') !== line) box.style.setProperty('--tb-chat-pin-line', line);
-    const edge = box.closest(`[${EDGE_OPTION}]`)?.getAttribute(EDGE_OPTION) === 'slides' ? 'slides' : 'sticks';
+    const edge = box.closest(`[${EDGE_OPTION}]`)?.getAttribute(EDGE_OPTION) === 'sticks' ? 'sticks' : 'slides';
     if (box.getAttribute('data-pinned-edge') !== edge) box.setAttribute('data-pinned-edge', edge);
     const cap = box.clientWidth <= NARROW_SUMMARY_WIDTH ? '1' : '2';
     if (box.style.getPropertyValue('--tb-chat-pin-lines') !== cap) box.style.setProperty('--tb-chat-pin-lines', cap);

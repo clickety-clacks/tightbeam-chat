@@ -249,11 +249,11 @@ describe('pinned prompt cards', () => {
     expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-ease')).toBe('');
   });
 
-  it('cuts the transcript at the pin line and marks a prompt under the cut, placing nothing itself', () => {
+  it('names the top edge and marks a prompt the browser is holding, placing nothing itself', () => {
     const handle = createRef<ScrollPinnedPromptsHandle>();
     mount({}, prompts, handle);
-    // The cut is the stylesheet's, switched on for the whole transcript; script only names the pin line.
-    expect(viewport.getAttribute('data-pinned-edge')).toBe('sticks');
+    // By default a shrinking prompt slides off the transcript's own top: no cut.
+    expect(viewport.getAttribute('data-pinned-edge')).toBe('slides');
     expect(viewport.style.getPropertyValue('--tb-chat-pin-line')).toBe('10px');
     const caps = cardFor('A')!.parentElement!.querySelector('.tb-chat-pinned-caps')!;
     expect(caps.children.length).toBe(2);
@@ -267,10 +267,13 @@ describe('pinned prompt cards', () => {
     expect(rows.get('A')!.style.length).toBe(0);
     scrollTo(0);
     expect(rows.get('A')!.hasAttribute('data-pinned-held')).toBe(false);
-    // The prototype's other edge: no cut, and a shrinking prompt slides off the transcript's own top.
-    root.setAttribute('data-tb-chat-pinned-edge', 'slides');
+    // The prototype's held edge: the stylesheet cuts the whole transcript at the pin line. Script
+    // only names the edge and the pin line; nothing changes per scroll frame.
+    root.setAttribute('data-tb-chat-pinned-edge', 'sticks');
     act(() => handle.current!.remeasure());
-    expect(viewport.getAttribute('data-pinned-edge')).toBe('slides');
+    expect(viewport.getAttribute('data-pinned-edge')).toBe('sticks');
+    scrollTo(200);
+    expect(rows.get('A')!.style.length).toBe(0);
   });
 
   it('hands off from one prompt to the next with the push gap, and back', () => {
