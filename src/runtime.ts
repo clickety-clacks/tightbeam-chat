@@ -391,6 +391,7 @@ class SessionRuntime implements ChatRuntime {
       },
       onFiledRead: item => this.filedWorkItems?.adopt(item),
       onVisibleChange: () => this.filedWorkItems?.visibleChanged(),
+      coveredByList: id => this.filedWorkItems?.covers(id) === true,
     }) : undefined;
     if (pills) this.workItemPills = { pills, transport: transport.workItemPills! };
     if (transport.readFiledWorkItems) this.filedWorkItems = new FiledWorkItems(sessionKey,
