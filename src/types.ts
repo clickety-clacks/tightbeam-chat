@@ -617,7 +617,11 @@ export interface ChatRuntime {
   /** Reflect an accepted attempt that reached a caught-up snapshot without its row. */
   markHostSendUncertain(clientMessageId: string, reason: 'accepted-unreconciled'): void;
   /** Restart bypasses an in-flight attempt for explicit manual recovery. */
-  rebuild(options?: { restart?: boolean; waitForHistory?: boolean }): Promise<void>;
+  rebuild(options?: {
+    restart?: boolean;
+    /** Collects the feed opening and optional history reads this rebuild starts. */
+    retryWork?: Promise<unknown>[];
+  }): Promise<void>;
   dispose(): void;
 }
 

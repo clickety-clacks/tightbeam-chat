@@ -2390,7 +2390,7 @@ it('rebuilds record-event history after feed recovery, merges overlap and keeps 
   runtime.dispose();
 });
 
-it('can keep explicit rebuild completion pending until its optional history settles', async () => {
+it('reports optional history to retry work without delaying rebuild completion', async () => {
   const transport = new ControlledTransport();
   const activity = vi.fn(async () => ({ items: [], oldestCursor: null, hasOlder: false }));
   const runtime = createTightbeamAdapter(Object.assign(transport, { readRecordEvents: activity }), profile).open(sessionKey);
@@ -2402,12 +2402,37 @@ it('can keep explicit rebuild completion pending until its optional history sett
       return { items: [], oldestCursor: null, hasOlder: false };
     });
     let settled = false;
-    const retry = runtime.rebuild({ restart: true, waitForHistory: true }).then(() => { settled = true; });
-    await vi.waitFor(() => expect(runtime.getSnapshot().recordEventsLoading).toBe(true));
+    const retryWork: Promise<unknown>[] = [];
+    await runtime.rebuild({ restart: true, retryWork });
+    const work = Promise.allSettled(retryWork).then(() => { settled = true; });
+    expect(runtime.getSnapshot().recordEventsLoading).toBe(true);
+    await Promise.resolve();
     expect(settled).toBe(false);
     gate.resolve();
-    await retry;
+    await work;
     expect(runtime.getSnapshot().recordEventsLoading).toBe(false);
+  } finally {
+    runtime.dispose();
+  }
+});
+
+it('keeps retry work pending while the feed opening is held after a failed session read', async () => {
+  const transport = new ControlledTransport();
+  const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
+  try {
+    await runtime.rebuild();
+    transport.readyGate = deferred<void>();
+    transport.readSessionHook = () => { throw new Error('Session unavailable'); };
+    let settled = false;
+    const retryWork: Promise<unknown>[] = [];
+    await runtime.rebuild({ restart: true, retryWork });
+    const work = Promise.allSettled(retryWork).then(() => { settled = true; });
+    await vi.waitFor(() => expect(runtime.getSnapshot().sessionError).toBe('Session unavailable'));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    transport.readyGate.resolve();
+    await work;
+    expect(settled).toBe(true);
   } finally {
     runtime.dispose();
   }

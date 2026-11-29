@@ -1530,7 +1530,7 @@ class SessionRuntime implements ChatRuntime {
     });
   }
 
-  rebuild = (options?: { restart?: boolean; waitForHistory?: boolean }): Promise<void> => {
+  rebuild = (options?: { restart?: boolean; retryWork?: Promise<unknown>[] }): Promise<void> => {
     if (options?.restart) {
       if (this.disposed || this.state.status === 'unauthorized') return Promise.resolve();
       // A suspended connection/read can outlive the background interval. Start
@@ -1542,17 +1542,17 @@ class SessionRuntime implements ChatRuntime {
     // An explicit recovery supersedes a retry that may have been throttled.
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
-    const historyReads = options?.waitForHistory ? [] as Promise<void>[] : undefined;
-    const work = this.doRebuild(historyReads);
+    const work = this.doRebuild(options?.retryWork);
     const tracked = work.finally(() => {
       if (this.rebuildPromise === tracked) this.rebuildPromise = undefined;
     });
     this.rebuildPromise = tracked;
-    // Keep the regular rebuild lifecycle independent of optional history.
-    return historyReads ? tracked.then(async () => { await Promise.allSettled(historyReads); }) : tracked;
+    // The snapshot settles on its own; retryWork collects the feed opening and optional
+    // history reads it started, so a manual Retry can stay in flight until they settle.
+    return tracked;
   };
 
-  private async doRebuild(historyReads?: Promise<void>[]): Promise<void> {
+  private async doRebuild(historyReads?: Promise<unknown>[]): Promise<void> {
     if (this.disposed || !this.checkIdentity()) return;
     const priorOldest = this.state.records[0];
     const priorDepth = this.restoreDepth;
@@ -1626,6 +1626,12 @@ class SessionRuntime implements ChatRuntime {
         } catch (error) {
           opening = Promise.reject(error);
         }
+        // A manual Retry stays in flight until this feed opens, fails or is cancelled.
+        historyReads?.push(new Promise<void>((resolve) => {
+          opening.then(() => resolve(), () => resolve());
+          if (connectionController.signal.aborted) resolve();
+          else connectionController.signal.addEventListener('abort', () => resolve(), { once: true });
+        }));
         void opening.then((connection) => {
           liveAttemptSettled = true;
           if (!this.isCurrent(binding.generation) || connectionController.signal.aborted || binding.doubted ||

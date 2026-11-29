@@ -3491,11 +3491,14 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       if (toolError) setToolCallsErrorAfterGrace(toolError);
       const pills = pillFailureInNotice ? runtime.retryWorkItemList?.() : undefined;
       if (needsReconnect || reconnecting) {
+        const retryWork: Promise<unknown>[] = [];
         const rebuild = async () => {
-          await runtime.rebuild({ restart: true, waitForHistory: true });
+          await runtime.rebuild({ restart: true, retryWork });
+          // Dispatch the repaired older page as soon as the snapshot is ready.
           if (state.historyError && runtime.getSnapshot().historyError) await loadOlder();
         };
         await Promise.allSettled([pills, rebuild()]);
+        await Promise.allSettled(retryWork);
       } else {
         await Promise.allSettled([
           pills,

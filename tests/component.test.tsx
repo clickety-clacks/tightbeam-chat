@@ -3369,6 +3369,38 @@ describe('conversation surface', () => {
     expect(runtime.loadOlderCalls).toBe(1);
   });
 
+  it('dispatches the older page before held retry work and ignores repeat taps until it settles', async () => {
+    const sessionKey = 'retry-older-before-feed';
+    const runtime = new FakeRuntime(sessionKey, {
+      sessionError: 'Session request failed',
+      historyError: 'Earlier page request failed',
+      hasOlder: true,
+    });
+    runtime.rebuildSnapshots = [{ sessionError: undefined }];
+    runtime.olderPages = [{ records: [row(sessionKey, 'earlier', 'Earlier message recovered')], provenance: [], hasOlder: false }];
+    let releaseFeed!: () => void;
+    const feed = new Promise<void>(resolve => { releaseFeed = resolve; });
+    const original = runtime.rebuild.bind(runtime);
+    const rebuild = vi.fn((options?: { restart?: boolean; retryWork?: Promise<unknown>[] }) => {
+      options?.retryWork?.push(feed);
+      return original(options);
+    });
+    Object.assign(runtime, { rebuild });
+    render(<TightbeamChat sessionKey={sessionKey} adapter={adapterFor(runtime)} />);
+
+    const retry = screen.getByRole('button', { name: /^Retry$/ });
+    fireEvent.click(retry);
+    expect(await screen.findByText('Earlier message recovered')).toBeTruthy();
+    expect(runtime.loadOlderCalls).toBe(1);
+    act(() => runtime.update({ sessionError: 'Session request failed' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/ }));
+    expect(rebuild).toHaveBeenCalledTimes(1);
+
+    await act(async () => { releaseFeed(); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Retry$/ })); });
+    expect(rebuild).toHaveBeenCalledTimes(2);
+  });
+
   it('does not render a tool-history warning for a subsecond feed blip that recovers', () => {
     vi.useFakeTimers();
     const runtime = new FakeRuntime('tool-history-blip', { toolCallsEnabled: true, toolCallsLoading: false });
