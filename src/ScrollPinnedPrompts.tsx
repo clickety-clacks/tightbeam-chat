@@ -16,9 +16,10 @@ import { cardWindow, currentTurn, pinEase, railRest, type Edges } from './pinned
  *
  * The rail and box are children of the prompt's own row. Their left edge, width and top
  * are the row's by layout, and a later prompt's row paints over an earlier prompt's box.
- * The prompt is never copied or moved. It shrinks by scrolling away, its own text fades as
- * the summary's text comes in over it, and when it has gone as far as the box the box takes
- * on the bubble's surface: from there on the box is the pinned prompt.
+ * The prompt is never copied or moved. It shrinks by scrolling off the top of the
+ * transcript; over its last stretch its own text fades out and then the summary's text
+ * fades in, in the same place; and when it has gone as far as the box, the box takes on
+ * the bubble's surface: from there on the box is the pinned prompt.
  *
  * Script does two things. On layout changes it sets how far each rail runs past its row and
  * where the pin line is. On scroll it sets one number per prompt, how far its text has
@@ -76,17 +77,7 @@ interface CardElements {
   row?: HTMLElement;
   /** The ease last written to the row. */
   ease?: number;
-  /** The clip last written to the row (see `look`). */
-  clip?: string;
 }
-
-/**
- * Prototype option, read from the nearest ancestor that sets it, so the preview can show both
- * until one is chosen. `sticks` (the default): while a prompt is still shrinking its top
- * edge is held at the pin line with the bubble's round corners, as Chat has always looked.
- * `slides`: the prompt simply scrolls off the top of the transcript.
- */
-const EDGE_OPTION = 'data-tb-chat-pinned-edge';
 
 /**
  * How far a row's own running animation (Chat's arrival slide) has moved it, so its place in
@@ -136,11 +127,9 @@ export function fillPinnedSummary(element: HTMLElement, text: string, images: nu
 /** The row's look, as its summary left it, is put back. */
 function restoreRow(elements: CardElements): void {
   elements.row?.style.removeProperty('--tb-chat-pin-ease');
-  elements.row?.style.removeProperty('clip-path');
   elements.row?.removeAttribute('data-pinned-prompt');
   elements.row = undefined;
   elements.ease = undefined;
-  elements.clip = undefined;
 }
 
 /** The box takes the row's own shape: its padding and corners. */
@@ -263,35 +252,22 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
    * reads where, and writes how far each prompt's text has eased into its summary.
    */
   const showPinned = useCallback(() => {
-    const sticks = viewport.current?.closest(`[${EDGE_OPTION}]`)?.getAttribute(EDGE_OPTION) !== 'slides';
     for (const target of targetsRef.current) {
       const elements = cards.current.get(target.identity);
       const card = elements?.card;
       if (!elements || !card || elements.row !== target.row) continue;
-      const prompt = target.row.getBoundingClientRect();
-      const box = card.getBoundingClientRect();
-      const ease = Math.round(pinEase(prompt, box) * 1000) / 1000;
-      if (elements.ease !== ease) {
-        if (ease > 0) target.row.style.setProperty('--tb-chat-pin-ease', String(ease));
-        else target.row.style.removeProperty('--tb-chat-pin-ease');
-        // Pinned: the box has stopped as the summary, and takes the bubble's surface.
-        if ((elements.ease === 1) !== (ease === 1)) {
-          card.toggleAttribute('data-pinned', ease === 1);
-          target.row.toggleAttribute('data-pinned-prompt', ease === 1);
-        }
-        elements.ease = ease;
+      const ease = Math.round(pinEase(target.row.getBoundingClientRect(), card.getBoundingClientRect()) * 1000) / 1000;
+      if (elements.ease === ease) continue;
+      if (ease > 0) target.row.style.setProperty('--tb-chat-pin-ease', String(ease));
+      else target.row.style.removeProperty('--tb-chat-pin-ease');
+      // Pinned: the box has stopped as the summary, and takes the bubble's surface.
+      if ((elements.ease === 1) !== (ease === 1)) {
+        card.toggleAttribute('data-pinned', ease === 1);
+        target.row.toggleAttribute('data-pinned-prompt', ease === 1);
       }
-      // While a prompt shrinks with its top held at the pin line, it is cut at the box's top.
-      const held = box.top - prompt.top;
-      const style = sticks && held > .5 ? getComputedStyle(target.row) : undefined;
-      const clip = style ? `inset(${Math.round(held * 100) / 100}px 0 -99999px 0 round ${style.borderTopLeftRadius} ${style.borderTopRightRadius} 0 0)` : '';
-      if (elements.clip !== clip) {
-        if (clip) target.row.style.setProperty('clip-path', clip);
-        else target.row.style.removeProperty('clip-path');
-        elements.clip = clip;
-      }
+      elements.ease = ease;
     }
-  }, [viewport]);
+  }, []);
 
   const refresh = useCallback(() => {
     measure();

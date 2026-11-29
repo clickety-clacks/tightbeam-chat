@@ -209,15 +209,13 @@ body {
 /* The rail's row holds it in place, and paints over any earlier prompt's box. No transition
    on that row: how it looks follows the scroll position, frame by frame. */
 .tb-chat-bubble:has(> .tb-chat-pinned-rail) { position: relative; z-index: 1; transition: none; }
-/* The prompt's own content gives way to its summary over the last stretch of its shrink. */
-.tb-chat-bubble:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail) { opacity: calc(1 - var(--tb-chat-pin-ease, 0)); }
-.tb-chat-bubble[data-pinned-prompt] > :not(.tb-chat-pinned-rail) { pointer-events: none; }
-/* Prototype option for the preview: the prompt's text goes out before the summary comes in,
-   so the two are never drawn over each other. */
-[data-tb-chat-pinned-fade="sequential"] .tb-chat-bubble:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail) {
+/* The prompt's own content gives way to its summary over the last stretch of its shrink, one
+   after the other: its content goes out over the first half of the ease and the summary comes
+   in over the second (below), so the two are never drawn over each other. */
+.tb-chat-bubble:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail) {
   opacity: clamp(0, calc(1 - 2 * var(--tb-chat-pin-ease, 0)), 1);
 }
-[data-tb-chat-pinned-fade="sequential"] .tb-chat-pinned-summary-text { opacity: clamp(0, calc(2 * var(--tb-chat-pin-ease, 0) - 1), 1); }
+.tb-chat-bubble[data-pinned-prompt] > :not(.tb-chat-pinned-rail) { pointer-events: none; }
 /* A rail needs its row to hold it, which the first rule here does with :has(). A browser
    without :has() shows no summary boxes at all rather than misplaced ones. */
 .tb-chat-pinned-rail { display: none; }
@@ -272,7 +270,7 @@ body {
   -webkit-line-clamp: var(--tb-chat-pin-lines, 2);
   max-height: calc(var(--tb-chat-pin-lines, 2) * 1.5em);
   max-height: calc(var(--tb-chat-pin-lines, 2) * 1lh);
-  opacity: var(--tb-chat-pin-ease, 0);
+  opacity: clamp(0, calc(2 * var(--tb-chat-pin-ease, 0) - 1), 1);
 }
 /* A pinned prompt is text only: each attached photo is an inline placeholder in the text. */
 .tb-chat-pinned-image-placeholder { color: var(--tb-chat-muted); }

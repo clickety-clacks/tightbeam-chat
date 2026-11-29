@@ -249,20 +249,6 @@ describe('pinned prompt cards', () => {
     expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-ease')).toBe('');
   });
 
-  it('holds the shrinking prompt\'s top edge at the pin line by default, and lets it slide off when asked', () => {
-    const clipped = vi.spyOn(CSSStyleDeclaration.prototype, 'setProperty');
-    const clips = () => clipped.mock.calls.filter(([name]) => name === 'clip-path').map(([, value]) => value);
-    mount();
-    scrollTo(200);
-    // A's top is 100px above the pin line: it is cut 110px down, at the box's top.
-    expect(clips().at(-1)).toMatch(/^inset\(110px 0 -99999px 0 round /);
-    clipped.mockClear();
-    root.setAttribute('data-tb-chat-pinned-edge', 'slides');
-    scrollTo(210);
-    scrollTo(220);
-    expect(clips()).toEqual([]);
-  });
-
   it('hands off from one prompt to the next with the push gap, and back', () => {
     mount();
     scrollTo(900);
@@ -406,13 +392,20 @@ describe('pinned prompt styles', () => {
     expect(css.slice(css.lastIndexOf('\n.tb-chat-pinned-rail {'))).toMatch(/^\n\.tb-chat-pinned-rail \{[^}]*z-index: -1;/);
     expect(rule('.tb-chat-bubble:has(> .tb-chat-pinned-rail)')).toContain('transition: none');
     const source = readFileSync(resolve(import.meta.dirname, '../src/ScrollPinnedPrompts.tsx'), 'utf8');
-    expect(source).not.toMatch(/\.animate\(|ScrollTimeline|cloneNode/);
+    // Script writes one number per prompt and nothing that places, clips or animates.
+    expect(source).not.toMatch(/\.animate\(|ScrollTimeline|cloneNode|clip-path|style\.(transform|top|left|height)\s*=/);
   });
 
-  it('draws the whole look from one number: the prompt\'s content fades out as its summary fades in', () => {
+  it('draws the whole look from one number: the prompt\'s content fades out, then its summary fades in', () => {
+    // First half of the ease for the one, second half for the other: never both at once.
     expect(rule('.tb-chat-bubble:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail)'))
-      .toContain('opacity: calc(1 - var(--tb-chat-pin-ease, 0))');
-    expect(rule('.tb-chat-pinned-summary-text')).toContain('opacity: var(--tb-chat-pin-ease, 0)');
+      .toContain('opacity: clamp(0, calc(1 - 2 * var(--tb-chat-pin-ease, 0)), 1)');
+    expect(rule('.tb-chat-pinned-summary-text')).toContain('opacity: clamp(0, calc(2 * var(--tb-chat-pin-ease, 0) - 1), 1)');
+    for (let ease = 0; ease <= 1; ease += .05) {
+      const content = Math.min(1, Math.max(0, 1 - 2 * ease));
+      const summary = Math.min(1, Math.max(0, 2 * ease - 1));
+      expect(content * summary).toBe(0);
+    }
     // The box takes the bubble's surface only once it is pinned; the prompt is never hidden outright.
     const pinned = rule('.tb-chat-pinned-card[data-pinned]');
     expect(pinned).toContain('var(--tb-chat-human-surface)');

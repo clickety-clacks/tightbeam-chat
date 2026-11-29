@@ -1,12 +1,12 @@
 /**
  * The pinned-prompt model (wi_181ae343, redesigned on wi_df0d8962).
  *
- * What the reader sees is the animation Chat has always had: a prompt reaching the top
- * shrinks with its text scrolling inside, its text eases into its summary, it stops as the
- * summary, and the next prompt pushes it off. What draws it is different.
+ * What the reader sees: a prompt reaching the top slides off the top of the transcript, its
+ * text scrolling with it; over its last stretch its text gives way to its summary; it stops
+ * as the summary; and the next prompt pushes it off.
  *
  * Every prompt has one summary box: its text in smaller type, clamped to the line cap (two
- * lines, one on a narrow pane). The box is the only thing that ever stops at the pin line,
+ * lines, one on a narrow pane). The box is the only thing that ever sits at the pin line,
  * and it cannot be taller than the cap. The prompt itself is never copied: it only scrolls,
  * and shrinking is simply the prompt leaving.
  *
@@ -25,10 +25,12 @@
  *
  * Script derives one number per prompt from where the browser has put things, `pinEase`:
  * 0 while the prompt shows its own text, rising to 1 over the last stretch of its shrink.
- * The stylesheet turns it into the two opacities of the crossfade. At 1 the prompt has
- * come to rest as its summary, and that is what pinned means: `isPinned` is `pinEase === 1`,
- * one condition, not two states that must agree. A late answer from script costs a frame of
- * a slightly stale fade; it cannot misplace anything.
+ * The stylesheet turns it into two opacities, one after the other: the prompt's own content
+ * fades out over the first half and the summary's text fades in over the second, so the two
+ * are never drawn over each other. At 1 the prompt has come to rest as its summary, and that
+ * is what pinned means: `isPinned` is `pinEase === 1`, one condition, not two states that
+ * must agree. A late answer from script costs a frame of a slightly stale fade; it cannot
+ * misplace anything.
  */
 
 /** A box's top and bottom edges in one shared coordinate space (any one, consistently). */
