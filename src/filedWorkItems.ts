@@ -148,6 +148,7 @@ export class FiledWorkItems {
     {
       // Decide the scope when the request is about to start: a read queued ahead may have
       // answered rows, and rows may have left view meanwhile.
+      this.releaseUnanswerable();
       const owedNewest = this.owedNewest;
       const rows = this.visibleOwed();
       if (!owedNewest && !rows.length) return;
@@ -190,9 +191,23 @@ export class FiledWorkItems {
     if (before !== after) this.onFailureChange?.(after);
   }
 
+  /**
+   * Without ID subsets a list retry reads only the newest page, so it can never answer a row
+   * below it. Such rows are released to the pill store's own stale-item refresh.
+   */
+  private answerable(id: string): boolean {
+    return this.subsetSupported || this.filed.slice(0, PAGE_LIMIT).some(row => row.id === id);
+  }
+
+  private releaseUnanswerable(): void {
+    for (const id of [...this.owedRows]) if (!this.answerable(id)) { this.owedRows.delete(id); this.failedSubset.delete(id); }
+  }
+
   private owe(ids: Iterable<string>): void {
     const before = this.hasFailedCoverage || this.failedSubset.size > 0;
-    for (const id of ids) { this.owedRows.add(id); this.failedSubset.add(id); }
+    let added = false;
+    for (const id of ids) if (this.answerable(id)) { this.owedRows.add(id); this.failedSubset.add(id); added = true; }
+    if (!added) return;
     if (!before) this.onFailureChange?.(true);
     this.lastFailureAt = Math.max(this.lastFailureAt, Date.now());
     this.scheduleRetry();
@@ -235,6 +250,7 @@ export class FiledWorkItems {
       if (signal.aborted) return;
       if (page.subsetUnsupported) {
         this.subsetSupported = false;
+        this.releaseUnanswerable();
         return this.refresh([...selected]);
       }
       const items = new Map(this.items);

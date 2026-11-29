@@ -513,7 +513,7 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
     const live = { item: 0, turn: 0 };
     const state = { failList: false, total: 3, subset: true, only: undefined as number[] | undefined, hasOlder: false,
       partialIds: undefined as string[] | undefined, hold: undefined as Promise<void> | undefined,
-      omit: [] as string[], closed: [] as string[] };
+      omit: [] as string[], closed: [] as string[], older: [] as number[] };
     const warnings: boolean[] = [];
     const summary = (n: number): WorkItemSummary => ({ ...item(n), started: true, holders: ['agent:a'],
       ...(state.closed.includes(`wi_${n}`) ? { state: 'closed' as const, rowVersion: 2 } : {}),
@@ -542,6 +542,7 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       if (options.ids && state.partialIds) {
         return { items: options.ids.filter(id => state.partialIds!.includes(id)).map(id => summary(Number(id.slice(3)))), oldestCursor: null, hasOlder: false, partial: true as const };
       }
+      if (options.before) return { items: state.older.map(summary), oldestCursor: null, hasOlder: false };
       const rows = options.ids ? options.ids.map(id => summary(Number(id.slice(3))))
         : (state.only ?? Array.from({ length: Math.min(options.limit, state.total) }, (_, k) => state.total - k)).map(summary);
       const kept = options.ids ? rows : rows.filter(row => !state.omit.includes(row.id));
@@ -829,6 +830,33 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       expect(run.pills.getSnapshot().find(pill => pill.id === 'wi_1')?.state).toBe('done');
       await vi.advanceTimersByTimeAsync(545_000);
       expect([run.list.length, run.live.item, run.live.turn]).toEqual([5, 0, 0]);
+    } finally { run.stop(); }
+  });
+
+  it('releases a legacy row below the newest page to its own item read instead of repeating lists', async () => {
+    const run = wired();
+    try {
+      run.state.total = 52;
+      run.state.hasOlder = true;
+      run.state.older = [2, 1];
+      run.reader().sync(range(3, 52), 'newest');
+      await flush();
+      run.reader().sync(range(1, 52), 'older');
+      await flush();
+      expect(run.list.map(call => call.before ? `older:${call.limit}` : `list:${call.limit}`)).toEqual(['list:50', 'older:2']);
+      run.state.subset = false;
+      run.pills.setVisible(ids(1));
+      run.state.failList = true;
+      run.lose();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(run.kinds().slice(2)).toEqual(['subset:wi_1', 'list:50']);
+      run.state.failList = false;
+      run.state.closed = ['wi_1'];
+      await vi.advanceTimersByTimeAsync(604_000);
+      // No list retry can reach row 1, so none is sent; the pill's own read shows it closed.
+      expect(run.list).toHaveLength(4);
+      expect([run.live.item, run.live.turn]).toEqual([1, 0]);
+      expect(run.pills.getSnapshot().find(pill => pill.id === 'wi_1')?.state).toBe('done');
     } finally { run.stop(); }
   });
 
