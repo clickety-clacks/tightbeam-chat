@@ -231,7 +231,15 @@ const endings: Readonly<Partial<Record<WorkItemPillState, string>>> = {
   failed: 'Ended without being done.', shelved: 'Put aside on purpose.',
 };
 
-const STALE_NOTE = 'This may have changed since it was read. Close and reopen to see the latest.';
+const STALE_NOTE = 'This may have changed since it was read.';
+
+/** Under a part a notice may have changed: say so, and offer the dialog's one bounded read again. */
+function StaleNote({ refreshing, onRefresh }: { readonly refreshing: boolean; readonly onRefresh: () => void }) {
+  return <p className="tb-chat-work-note tb-chat-work-stale-note">{STALE_NOTE}{' '}
+    <button type="button" className="tb-chat-work-refresh" aria-label="Refresh this work item" disabled={refreshing}
+      onClick={onRefresh}>Refresh</button>
+  </p>;
+}
 
 type SheetState = { readonly status: 'looking' } | { readonly status: 'failed' } | { readonly status: 'gone' }
   | { readonly status: 'ready'; readonly data: WorkItemSheetData } | { readonly status: 'updated' };
@@ -240,7 +248,7 @@ type SheetReads = WorkItemSheetTransport & Partial<WorkItemSheetLiveReads>;
 const liveReads = (transport: SheetReads): WorkItemSheetLiveReads | undefined =>
   transport.readAssignment && transport.readQuestion && transport.readSession && transport.readTurn
     ? transport as WorkItemSheetLiveReads : undefined;
-const NO_LIVE: WorkItemSheetLiveView = { data: undefined, paused: false };
+const NO_LIVE: WorkItemSheetLiveView = { data: undefined, paused: false, refreshing: false };
 const noLive = () => () => {};
 const pageShown = () => typeof document === 'undefined' || document.visibilityState === 'visible';
 
@@ -369,9 +377,13 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   const data = kept && live && !sameHolders && item ? {
     ...kept,
     groups: kept.groups.filter(group => !group.holder || item.holders.includes(group.holder)),
-    moreHolders: kept.moreHolders + item.holders.filter(holder => !kept.item.holders.includes(holder) &&
-      !kept.groups.some(group => group.holder === holder)).length,
+    ...(() => {
+      const joined = item.holders.filter(holder => !kept.item.holders.includes(holder) &&
+        !kept.groups.some(group => group.holder === holder)).length;
+      return joined ? { moreHolders: kept.moreHolders + joined, moreHoldersChanged: true } : {};
+    })(),
   } : kept;
+  const refresh = () => { live?.refresh(); };
   const currentGroups = data?.groups.flatMap(group => {
     const steps = group.steps.filter(step =>
       step.kind !== 'running' || step.turnSeq === undefined ||
@@ -442,9 +454,12 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
             {groups.map((group, index) => <div key={index} className={group.stale ? 'tb-chat-work-group-stale' : undefined}>
               {groups.length > 1 && <p className="tb-chat-work-group">{plain(group.agent)}</p>}
               <ol className="tb-chat-work-chain">{group.steps.map((step, at) => <Step key={at} step={step} now={now} />)}</ol>
-              {group.stale && !liveView.paused && <p className="tb-chat-work-note">{STALE_NOTE}</p>}
+              {group.stale && !liveView.paused && <StaleNote refreshing={liveView.refreshing} onRefresh={refresh} />}
             </div>)}
-            {data.moreHolders > 0 && <p className="tb-chat-work-note">{data.moreHolders} more {data.moreHolders === 1 ? 'agent has' : 'agents have'} this work.</p>}
+            {data.moreHolders > 0 && <div className={data.moreHoldersChanged ? 'tb-chat-work-group-stale' : undefined}>
+              <p className="tb-chat-work-note tb-chat-work-more">{data.moreHolders} more {data.moreHolders === 1 ? 'agent has' : 'agents have'} this work.</p>
+              {data.moreHoldersChanged && !liveView.paused && <StaleNote refreshing={liveView.refreshing} onRefresh={refresh} />}
+            </div>}
             {groups.length === 0 && ended && <p className="tb-chat-work-box">{ended}{item?.failReason && ` ${plain(item.failReason)}`}</p>}
           </>}
         </div>

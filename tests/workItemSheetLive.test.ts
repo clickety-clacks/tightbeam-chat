@@ -282,6 +282,56 @@ describe('order and lifetime', () => {
   });
 });
 
+describe('a reader-requested refresh', () => {
+  it('runs the bounded read once, refuses taps while it runs, and drops a record read begun before it', async () => {
+    const run = harness({ manual: true });
+    run.live.setBase(opening());
+    run.send('wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
+    await run.settle();
+    expect(run.calls).toEqual(['wake w_a']);
+    expect(run.live.refresh()).toBe(true);
+    expect(run.view().refreshing).toBe(true);
+    expect(run.live.refresh()).toBe(false);
+    expect(run.rebuilds()).toBe(1);
+    run.pending[0].answer.resolve(wait('w_a', { reason: 'Older than the refresh', rowVersion: 9 }));
+    run.send('wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
+    await run.settle(1_000);
+    expect(run.calls).toEqual(['wake w_a']);
+    run.live.setBase(opening(), run.live.currentGeneration());
+    expect(run.view().refreshing).toBe(false);
+    expect(run.group('agent:a')!.steps[0]).toMatchObject({ reason: 'Check back' });
+    // The notice that came during the refresh is read after it, once.
+    await run.settle();
+    expect(run.calls).toEqual(['wake w_a', 'wake w_a']);
+  });
+
+  it('is refused while the subscription is gone, and re-enabled when the read fails', () => {
+    const run = harness();
+    run.live.setBase(opening());
+    run.live.lost();
+    expect(run.live.refresh()).toBe(false);
+    expect(run.rebuilds()).toBe(0);
+    run.live.ready();
+    expect(run.rebuilds()).toBe(1);
+    run.live.setBase(opening(), run.live.currentGeneration());
+    expect(run.live.refresh()).toBe(true);
+    run.live.rebuildFailed();
+    expect(run.view().refreshing).toBe(false);
+    expect(run.live.refresh()).toBe(true);
+    expect(run.rebuilds()).toBe(3);
+  });
+
+  it('marks the more-agents count as changed when a notice raised it', async () => {
+    const run = harness();
+    run.live.setBase(opening());
+    expect(run.view().data!.moreHoldersChanged).toBeUndefined();
+    run.rows.cards.set('asg_new', { id: 'asg_new', open: true, workItemId: ID, holderKey: 'agent:new', rowVersion: 1 });
+    run.send('assignment.opened', { assignmentId: 'asg_new', workItemId: ID }, 'item');
+    await run.settle();
+    expect(run.view().data).toMatchObject({ moreHolders: 1, moreHoldersChanged: true });
+  });
+});
+
 describe('what a row changes', () => {
   it('updates a known wait in place and turns a fired one into a turn about to start', async () => {
     const run = harness();

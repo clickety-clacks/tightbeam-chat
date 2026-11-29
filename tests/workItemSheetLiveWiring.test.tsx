@@ -188,6 +188,42 @@ describe('the open dialog on a live connection', () => {
     expect(gateway.reads('pills/cards/')).toBe(cards + 1);
   });
 
+  it('offers Refresh under a part that may have changed, and runs the opening read once per tap', async () => {
+    const { gateway, dialog } = await open();
+    expect(within(dialog).queryByRole('button', { name: 'Refresh this work item' })).toBeNull();
+    gateway.waitState = 'canceled';
+    gateway.notice('sheet-session:agent:a', 'wake.canceled', { wakeId: 'w_a', sessionKey: 'agent:a' });
+    await pass(300);
+    const button = within(dialog).getByRole('button', { name: 'Refresh this work item' });
+    expect(button.textContent).toBe('Refresh');
+    expect(button.closest('p')!.textContent).toBe('This may have changed since it was read. Refresh');
+    expect(button.closest('.tb-chat-work-group-stale')).not.toBeNull();
+    const cards = gateway.reads('pills/cards/');
+    gateway.waitState = 'pending';
+    act(() => { button.click(); });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    act(() => { button.click(); });
+    await until(() => expect(within(dialog).queryByRole('button', { name: 'Refresh this work item' })).toBeNull());
+    expect(gateway.reads('pills/cards/')).toBe(cards + 1);
+    expect(dialog.querySelector('.tb-chat-work-group-stale')).toBeNull();
+  });
+
+  it('dims the more-agents line and offers Refresh when a notice changed the count', async () => {
+    const { gateway, dialog } = await open();
+    gateway.current = item({ holders: ['agent:a', 'agent:joined'], rowVersion: 2 });
+    gateway.notice(`work-item:${ID}`, 'work_item.updated', { workItemId: ID });
+    await pass(300);
+    const line = within(dialog).getByText('1 more agent has this work.');
+    expect(line.closest('.tb-chat-work-group-stale')).not.toBeNull();
+    const button = within(dialog).getByRole('button', { name: 'Refresh this work item' });
+    // The header chip keeps its wording.
+    expect(within(dialog).getByText('Waiting', { exact: true })).toBeTruthy();
+    const cards = gateway.reads('pills/cards/');
+    act(() => { button.click(); });
+    await until(() => expect(within(dialog).queryByRole('button', { name: 'Refresh this work item' })).toBeNull());
+    expect(gateway.reads('pills/cards/')).toBe(cards + 1);
+  });
+
   it('unsubscribes on dismissal and reads nothing after', async () => {
     const { gateway, closeDialog } = await open();
     closeDialog();

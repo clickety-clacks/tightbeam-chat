@@ -76,6 +76,8 @@ export interface WorkItemSheetLiveView {
   readonly data: WorkItemSheetData | undefined;
   /** The subscription was lost and the recovery read has not answered, so anything may have changed. */
   readonly paused: boolean;
+  /** A recovery or reader-requested read of the dialog is running. */
+  readonly refreshing: boolean;
 }
 
 interface Read<T> {
@@ -105,8 +107,10 @@ export class WorkItemSheetLive {
   private rebuildWanted = false;
   private rebuilding = false;
   private readyIn = -1;
+  /** Advances when a rebuild starts, so a record read begun before it is never applied over its answer. */
+  private epoch = 0;
   private version = 0;
-  private snapshot: WorkItemSheetLiveView = { data: undefined, paused: false };
+  private snapshot: WorkItemSheetLiveView = { data: undefined, paused: false, refreshing: false };
 
   private readonly dirty = new Map<string, Read<unknown>>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -229,6 +233,20 @@ export class WorkItemSheetLive {
     if (this.disposed) return;
     this.rebuilding = false;
     this.early = [];
+    this.publish();
+  }
+
+  /**
+   * The reader asked to read the dialog again: the same bounded read, once. It is
+   * refused while one is running, and while the subscription is gone (recovery
+   * then follows on its own). Notices that arrive meanwhile are kept for after it.
+   */
+  refresh(): boolean {
+    if (this.disposed || this.rebuilding || this.paused || !this.base) return false;
+    this.rebuildWanted = false;
+    this.startRebuild();
+    this.publish();
+    return true;
   }
 
   dispose(): void {
@@ -241,6 +259,11 @@ export class WorkItemSheetLive {
   private startRebuild(): void {
     this.rebuildWanted = false;
     this.rebuilding = true;
+    this.epoch += 1;
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+    this.dirty.clear();
+    this.inflight.clear();
     this.options.onRebuild();
   }
 
@@ -393,11 +416,12 @@ export class WorkItemSheetLive {
     this.dirty.delete(key);
     this.inflight.add(key);
     const generation = this.generation;
+    const epoch = this.epoch;
     const request = ++this.requestCounter;
     this.issued.set(key, request);
     const { signal } = this.controller;
     const settle = () => {
-      if (generation !== this.generation) return false;
+      if (generation !== this.generation || epoch !== this.epoch) return false;
       this.inflight.delete(key);
       // A notice that came while reading gets its own read, after its own window.
       if (this.dirty.has(key) && this.active) this.schedule(key);
@@ -552,10 +576,11 @@ export class WorkItemSheetLive {
         }
         questions = base.questions === undefined && merged.size === 0 ? undefined : [...merged.values()];
       }
-      data = { ...base, groups, questions, moreHolders: base.moreHolders + this.extraHolders.size };
+      data = { ...base, groups, questions, moreHolders: base.moreHolders + this.extraHolders.size,
+        ...(this.extraHolders.size ? { moreHoldersChanged: true } : {}) };
     }
     this.version += 1;
-    this.snapshot = { data, paused: this.paused };
+    this.snapshot = { data, paused: this.paused, refreshing: this.rebuilding };
     for (const listener of this.listeners) listener();
   }
 }

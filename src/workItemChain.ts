@@ -105,6 +105,8 @@ export interface WorkItemSheetData {
   readonly questions: readonly (WorkItemQuestion & { readonly asker: string })[] | undefined;
   readonly groups: readonly ChainGroup[];
   readonly moreHolders: number;
+  /** A later notice changed the count of agents not shown. */
+  readonly moreHoldersChanged?: boolean;
   readonly assignmentRunning?: readonly number[];
   readonly holderActivity?: readonly HolderActivity[];
   /** Running turns read through an open card of this item, so tied to it even without a job reference. */
