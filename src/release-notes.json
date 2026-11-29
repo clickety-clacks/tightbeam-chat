@@ -1,5 +1,24 @@
 [
   {
+    "version": "v0.1.132",
+    "items": [
+      {
+        "title": "One status when Chat loses its connection",
+        "description": "Chat shows a single compact status inside the safe area while reconnecting. If some history still cannot load, the status offers Retry. Details opens technical information, and the status clears when Chat recovers."
+      },
+      {
+        "title": "Retry failed reads together",
+        "description": "One Retry covers outstanding failed tool, activity and older-history reads, along with failed or partial work item pill pages. Extra taps while a retry is running have no effect. When history and pills both fail, the main status includes the pill warning. A pills-only failure shows the warning in the strip."
+      },
+      {
+        "title": "Verification",
+        "description": "Constructed outages were tested in synthetic WebKit at desktop size and 390 × 844. Physical iPhone, installed Tuner and spoken screen-reader output remain unverified."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.131",
     "items": [
       {
