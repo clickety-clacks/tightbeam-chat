@@ -122,11 +122,11 @@ describe('pinned prompt model', () => {
       if (previous && previous.length === shown.length && Math.abs(previous[0].prompt.top - shown[0].prompt.top - .5) < 1e-6) {
         shown.forEach((entry, index) => {
           const before = previous![index];
-          const short = entry.height - (entry.card.bottom - entry.card.top) < 2;
+          const toShrink = entry.height - (entry.card.bottom - entry.card.top);
           // A prompt no taller than its box has nothing to shrink through: its summary simply takes over.
-          if (!short && before.ease === 0 && entry.ease > .5 / Math.max(1, entry.height - (entry.card.bottom - entry.card.top) - 2) + 1e-9) {
-            fail(`card ${index} ease started at ${entry.ease}`);
-          }
+          // Any other ease begins with no more than half a pixel's share of the distance it runs over.
+          const share = .5 / Math.min(EASE_DISTANCE, Math.max(1, toShrink - 2));
+          if (toShrink >= 2 && before.ease === 0 && entry.ease > share + 1e-9) fail(`card ${index} ease started at ${entry.ease}`);
         });
       }
       previous = shown;
