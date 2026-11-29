@@ -1,5 +1,16 @@
 [
   {
+    "version": "v0.1.130",
+    "items": [
+      {
+        "title": "Work item pills recover after a failed refresh",
+        "description": "This resolves the pill refresh limits described in v0.1.129. Pills and warnings update as results arrive. Retries remember which items still need an update and check which pills are visible before making a request. On older Gateways, a stale pill outside the newest page can refresh through its individual work item read."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.129",
     "items": [
       {
