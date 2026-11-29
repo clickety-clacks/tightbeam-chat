@@ -301,6 +301,7 @@ class SessionRuntime implements ChatRuntime {
   private toolReadiness: Promise<ChangeConnection> | undefined;
   private toolController: AbortController | undefined;
   private toolEpoch = 0;
+  private toolSnapshotPending = false;
   private readonly tools = new Map<string, ToolCallRecord>();
   private toolIndex: ToolCallIndex | undefined;
   private toolHistoryLoaded = false;
@@ -632,6 +633,7 @@ class SessionRuntime implements ChatRuntime {
     this.toolConnection = undefined;
     this.toolReadiness = undefined;
     this.toolController = undefined;
+    this.toolSnapshotPending = false;
   }
 
   private stopTurnEvents(): void {
@@ -865,6 +867,7 @@ class SessionRuntime implements ChatRuntime {
 
   /** Tools are optional to conversation availability, but never silently complete. */
   private async startTools(): Promise<void> {
+    if (this.toolSnapshotPending) return;
     this.stopTools();
     if (!this.state.toolCallsEnabled || !this.transport.openToolChanges || !this.transport.readToolCalls ||
         this.state.status !== 'ready' || this.disposed) return;
@@ -872,6 +875,7 @@ class SessionRuntime implements ChatRuntime {
     const generation = this.generation;
     const controller = new AbortController();
     this.toolController = controller;
+    this.toolSnapshotPending = true;
     const current = () => this.isCurrent(generation) && epoch === this.toolEpoch && this.checkIdentity();
     // Keep the last displayed rows while an optional refresh is in flight. A
     // reconnect or retry must not make the transcript collapse before the
@@ -934,6 +938,8 @@ class SessionRuntime implements ChatRuntime {
           this.markToolHistoryUnavailable(liveDuringRead.values());
         } else this.toolFailure(error, liveDuringRead.values());
       }
+    } finally {
+      if (this.toolController === controller) this.toolSnapshotPending = false;
     }
   }
 

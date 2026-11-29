@@ -32,6 +32,7 @@ function chat(items: readonly WorkItemSummary[], options: {
   emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean; idleOnTap?: boolean; questionOnTap?: boolean;
   waitOnNotice?: boolean; turnJobRef?: null; waitMissing?: boolean; assignmentMissing?: boolean; agentQuestion?: boolean;
   turnAnswer?: 'no status' | 'no row' | 'other item';
+  holdList?: () => Promise<void>; readTools?: () => Promise<[]>;
 } = {}) {
   const counts: Record<string, number> = {};
   const endedTurns = new Set<number>();
@@ -114,6 +115,7 @@ function chat(items: readonly WorkItemSummary[], options: {
     readFiledWorkItems: async (sessionKey: string) => {
       count('page');
       order.push('page');
+      if (options.holdList) await options.holdList();
       if (sessionKey === 'fixture-session') {
         if (options.failList === 'network') throw new TypeError('Failed to fetch');
         if (options.failList) throw new Error('HTTP 500');
@@ -123,6 +125,16 @@ function chat(items: readonly WorkItemSummary[], options: {
       }
       return { items: options.emptyList ? [] : [...items], oldestCursor: null, hasOlder: false };
     },
+    ...(options.readTools && {
+      openToolChanges: async () => {
+        count('tool subscriptions');
+        return { close() {} };
+      },
+      readToolCalls: async () => {
+        count('tool reads');
+        return options.readTools!();
+      },
+    }),
     ...(options.pills === false ? {} : { workItemPills: pills }),
   });
   const adapter = createTightbeamAdapter(transport, { ...fixtureTarget, label: 'fixture' });
@@ -504,6 +516,35 @@ describe('the sheet', () => {
       }
     }
     expect(run.counts.page).toBe(2);
+  });
+
+  it('coalesces repeated joint Retry taps while the tool and pill reads are held', async () => {
+    let rejectTools!: (error: Error) => void;
+    let resolveList!: () => void;
+    const heldTools = new Promise<[]>((_, reject) => { rejectTools = reject; });
+    const heldList = new Promise<void>(resolve => { resolveList = resolve; });
+    const readTools = vi.fn<() => Promise<[]>>()
+      .mockRejectedValueOnce(new Error('Tool history unavailable'))
+      .mockReturnValueOnce(heldTools)
+      .mockResolvedValue([]);
+    const options = { failList: true, readTools, holdList: undefined as (() => Promise<void>) | undefined };
+    const run = chat([summary(1)], options);
+    const retry = await screen.findByRole('button', { name: /^Retry$/ }, { timeout: 3000 });
+    expect(run.counts).toMatchObject({ page: 1, 'tool reads': 1, 'tool subscriptions': 1 });
+
+    options.failList = false;
+    options.holdList = () => heldList;
+    fireEvent.click(retry);
+    await waitFor(() => expect(run.counts).toMatchObject({ page: 2, 'tool reads': 2, 'tool subscriptions': 2 }));
+    fireEvent.click(retry);
+    await act(async () => {});
+    expect(run.counts).toMatchObject({ page: 2, 'tool reads': 2, 'tool subscriptions': 2 });
+
+    await act(async () => { rejectTools(new Error('Tool history still unavailable')); resolveList(); });
+    expect(await pills()).toHaveLength(1);
+    fireEvent.click(await screen.findByRole('button', { name: /^Retry$/ }, { timeout: 3000 }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(run.counts).toMatchObject({ page: 2, 'tool reads': 3, 'tool subscriptions': 3 });
   });
 
   it('leaves the strip absent after a successful empty list', async () => {
