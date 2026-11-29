@@ -220,6 +220,12 @@ body {
   opacity: 0;
   pointer-events: none;
 }
+/* A rail needs its row to hold it, which the first rule here does with :has(). A browser
+   without :has() shows no cards at all rather than misplaced ones. */
+.tb-chat-pinned-rail { display: none; }
+@supports selector(:has(*)) {
+  .tb-chat-pinned-rail { display: block; }
+}
 .tb-chat-pinned-rail {
   position: absolute;
   /* The row's border box, extended down by the rest of its turn. */
