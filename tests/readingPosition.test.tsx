@@ -2712,11 +2712,11 @@ describe('conversation reading position', () => {
     expect(body.textContent).toContain('Long line 30');
   });
 
-  it.each([false, true])('shows the reader\'s own long prompts at ten lines with an expand button (pinned prompts=%s)', pinned => {
+  it('shows the reader\'s own long prompts at ten lines with an expand button', () => {
     mockPromptClampLayout();
     const rows = initialRows.map(row => row.id === 'message-3' ? { ...row, content: longText }
       : row.id === 'message-4' ? { ...row, role: 'assistant' as const, sender: 'assistant', content: longText } : row);
-    const { box } = setup(rows, undefined, pinned, true);
+    const { box } = setup(rows, undefined, false, true);
     const own = box.querySelector<HTMLElement>('[data-scroll-key="message-3"]')!;
     const agent = box.querySelector<HTMLElement>('[data-scroll-key="message-4"]')!;
     const short = box.querySelector<HTMLElement>('[data-scroll-key="message-2"]')!;
@@ -2769,25 +2769,31 @@ describe('conversation reading position', () => {
     expect(anchor.getBoundingClientRect().top).toBeCloseTo(before, 0);
   });
 
-  it('with scroll-pinned prompts, the pinned copy shows the prompt as the stream does, collapsed then expanded', async () => {
+  it('with scroll-pinned prompts on, leaves prompt rows and the pinned view exactly as with the clamp off', () => {
+    // The pinned layer measures these rows for its shrink and push-off and copies them for its
+    // full view, and shortens long prompts itself; the ten-line clamp must not change any of that.
+    // Ids made by useId differ between mounts; compare everything else.
+    const sameIds = (html: string) => html.replace(/[:«]r[0-9a-z]+[:»]|_r_[0-9a-z]+_/g, ':id:');
     mockPromptClampLayout();
-    const rows = initialRows.map(row => ({ ...row, content: longText }));
-    const { box } = setup(rows, undefined, true, true);
-    pinSomePrompt(box);
-    const slot = document.querySelector<HTMLElement>('.tb-chat-pinned-slot[data-pinned]')!;
-    const id = slot.dataset.promptIdentity!.match(/message-\d+/)![0];
-    const original = box.querySelector<HTMLElement>(`[data-scroll-key="${id}"]`)!;
-    expect(slot.querySelector('.tb-chat-pinned-full .tb-chat-prompt-clamp')!.getAttribute('data-clamped')).toBe('true');
-    // The pinned card keeps its own three-line summary of the full text.
-    expect(slot.querySelector('.tb-chat-pinned-summary')!.textContent).toContain('Long line 30');
-    // Click the stream's own button, away from any pinned copy (a tap on a copy jumps to its original).
-    fireEvent.click(original.querySelector('button.tb-chat-prompt-expand')!, { clientX: 5000, clientY: 5000 });
-    expect(original.querySelector('.tb-chat-prompt-clamp')!.getAttribute('data-expanded')).toBe('true');
-    await act(async () => { await Promise.resolve(); });
-    const current = [...document.querySelectorAll<HTMLElement>('.tb-chat-pinned-slot')]
-      .find(candidate => candidate.dataset.promptIdentity === slot.dataset.promptIdentity)!;
-    expect(current.querySelector('.tb-chat-pinned-full .tb-chat-prompt-clamp')!.getAttribute('data-expanded')).toBe('true');
-    expect(current.querySelector('.tb-chat-pinned-full .tb-chat-prompt-expand')).toBeNull();
+    const snapshot = (longPromptClamp: boolean) => {
+      const rows = initialRows.map(row => ({ ...row, content: longText }));
+      const { box } = setup(rows, undefined, true, longPromptClamp);
+      const slot = pinSomePrompt(box);
+      const result = {
+        rows: [...box.querySelectorAll<HTMLElement>('.tb-chat-bubble-human')].map(row => sameIds(row.outerHTML)),
+        pinned: slot.dataset.promptIdentity,
+        full: sameIds(slot.querySelector('.tb-chat-pinned-full')!.innerHTML),
+        summary: slot.querySelector('.tb-chat-pinned-summary')!.textContent,
+      };
+      cleanup();
+      return result;
+    };
+    const off = snapshot(false);
+    const on = snapshot(true);
+    expect(on).toEqual(off);
+    expect(on.full).toContain('Long line 30');
+    expect(on.full).not.toContain('tb-chat-prompt-clamp');
+    expect(on.full).not.toContain('Show full message');
   });
 
   it.each([false, true])('ends a person\'s message with one sender-and-time line (pinned prompts=%s)', pinned => {
