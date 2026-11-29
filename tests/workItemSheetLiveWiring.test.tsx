@@ -20,6 +20,7 @@ class Gateway {
   waitState = 'pending';
   questions: Record<string, unknown>[] = [];
   cards = new Map<string, Record<string, unknown>>();
+  refused = new Set<string>();
   agentQuestions: Record<string, unknown>[] = [];
   connections = 0;
   private emit?: (frame: unknown) => void;
@@ -35,6 +36,7 @@ class Gateway {
       const path = decodeURIComponent(url.pathname.replace('/__chat/api/', ''));
       this.log.push(`GET ${path}${url.search}`);
       const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+      if (this.refused.has(path)) return json({ error: { code: 'gateway_refused' } }, 502);
       if (path.startsWith('pills/work-item/')) return json({ item: this.current });
       if (path.startsWith('pills/cards/')) return json({ item: this.current, cards: [{ id: 'asg_a', state: 'open', holderKey: 'agent:a' }] });
       if (path === 'pills/breathing/assignment/asg_a') {
@@ -383,5 +385,52 @@ describe('the open dialog on a live connection', () => {
     await pass(300);
     expect(within(dialog).getByText('1 more agent has this work.')).toBeTruthy();
     expect(gateway.since(0).filter(line => line === 'GET pills/assignment/asg_b')).toHaveLength(1);
+  });
+
+  describe('card reads', () => {
+    const closed = (gateway: Gateway) => gateway.notice('sheet-session:agent:a', 'assignment.closed', { assignmentId: 'asg_a', sessionKey: 'agent:a' });
+    const chain = (dialog: HTMLElement) => within(dialog).queryByText('Check back later')?.closest('.tb-chat-work-chain') ?? null;
+
+    it('a refused card read marks its holder’s group, and nothing is read again', async () => {
+      const { gateway, dialog } = await open();
+      gateway.refused.add('pills/assignment/asg_a');
+      const mark = gateway.log.length;
+      closed(gateway);
+      await pass(300);
+      expect(gateway.since(mark)).toEqual(['GET pills/assignment/asg_a']);
+      expect(chain(dialog)!.closest('.tb-chat-work-group-stale')).not.toBeNull();
+      expect(within(dialog).getByRole('button', { name: 'Refresh this work item' })).toBeTruthy();
+      await pass(130_000);
+      expect(gateway.since(mark)).toEqual(['GET pills/assignment/asg_a']);
+    });
+
+    it('a card not found is gone, and its only holder leaves the dialog', async () => {
+      const { gateway, dialog } = await open();
+      closed(gateway);
+      await pass(300);
+      expect(chain(dialog)).toBeNull();
+    });
+
+    it('a closed card removes its only holder', async () => {
+      const { gateway, dialog } = await open();
+      gateway.cards.set('asg_a', { id: 'asg_a', state: 'closed', workItemId: ID, holderKey: 'agent:a', rowVersion: 5 });
+      closed(gateway);
+      await pass(300);
+      expect(chain(dialog)).toBeNull();
+    });
+
+    it('an older card row after a newer one changes nothing', async () => {
+      const { gateway, dialog } = await open();
+      gateway.cards.set('asg_a', { id: 'asg_a', state: 'open', workItemId: ID, holderKey: 'agent:a', rowVersion: 5 });
+      closed(gateway);
+      await pass(300);
+      const before = dialog.innerHTML;
+      gateway.cards.set('asg_a', { id: 'asg_a', state: 'closed', workItemId: ID, holderKey: 'agent:a', rowVersion: 4 });
+      closed(gateway);
+      await pass(300);
+      expect(gateway.reads('pills/assignment/asg_a')).toBe(2);
+      expect(dialog.innerHTML).toBe(before);
+      expect(chain(dialog)!.closest('.tb-chat-work-group-stale')).toBeNull();
+    });
   });
 });

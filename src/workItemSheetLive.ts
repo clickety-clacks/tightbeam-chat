@@ -86,6 +86,8 @@ interface Read<T> {
   readonly key: string;
   readonly run: (signal: AbortSignal) => Promise<T>;
   readonly apply: (row: T) => void;
+  /** The holders whose shown chains this read would have updated, should it fail. */
+  readonly affected: () => Iterable<string>;
 }
 
 /**
@@ -129,6 +131,8 @@ export class WorkItemSheetLive {
   private gone = new Set<string>();
   private extraHolders = new Set<string>();
   private itemUnfollowed = false;
+  /** Keys whose last read failed, each with the holders whose chains it would have updated. */
+  private failed = new Map<string, ReadonlySet<string>>();
   private unfollowedSessions = new Set<string>();
   private questions = new Map<string, (WorkItemQuestion & { readonly asker: string }) | null>();
   private endedTurns = new Set<number>();
@@ -173,6 +177,7 @@ export class WorkItemSheetLive {
     this.extraHolders.clear();
     this.questions.clear();
     this.endedTurns.clear();
+    this.failed.clear();
     this.rowVersions.clear();
     this.paused = startedIn !== this.generation;
     this.rebuilding = false;
@@ -338,7 +343,7 @@ export class WorkItemSheetLive {
       } else if (turn.status !== 'running' && turn.status !== 'queued' && turn.status !== null) {
         this.endedTurns.add(seq);
       }
-    });
+    }, () => card.holderKey ? [card.holderKey] : []);
   }
 
   private onWakeNotice(className: string, refs: WorkItemNoticeRefs): void {
@@ -362,7 +367,7 @@ export class WorkItemSheetLive {
       if (!shownBefore && ours && wait.state === 'pending' && owner && this.eligible(owner) && !this.runningHead(owner)) {
         this.setHead(owner, this.waitSteps(wakeId, wait, owner));
       }
-    });
+    }, () => [...this.groupsWithWake(wakeId), ...(tied && card?.holderKey ? [card.holderKey] : [])]);
   }
 
   private onCardNotice(refs: WorkItemNoticeRefs): void {
@@ -388,6 +393,10 @@ export class WorkItemSheetLive {
         this.extraHolders.delete(holder);
         if (shown) this.gone.add(holder);
       } else if (shown) this.stale.add(holder);
+    }, () => {
+      // An unknown card's agent is unknown too, so every shown chain may have changed.
+      const holder = this.cards.get(id)?.holderKey;
+      return holder ? [holder] : this.shownHolders();
     });
   }
 
@@ -402,6 +411,9 @@ export class WorkItemSheetLive {
       this.questions.set(id, shown ? { id, question: row.question, options: row.options, assignmentId: row.assignmentId,
         raiserId: row.raiserId, raisedAt: row.raisedAt, deadlineAt: row.deadlineAt,
         asker: this.name(raiserSession(row.raiserId)) } : null);
+    }, () => {
+      const holder = refs.assignmentId ? this.cards.get(refs.assignmentId)?.holderKey : undefined;
+      return holder ? [holder] : [];
     });
   }
 
@@ -412,13 +424,14 @@ export class WorkItemSheetLive {
       if (!row || !this.newer(`session ${key}`, row.rowVersion)) return;
       if (row.displayName) this.options.names.set(key, row.displayName);
       if (row.retired) this.setHead(key, [{ kind: 'retired', agent: this.name(key) }]);
-    });
+    }, () => [key]);
   }
 
   // Reads: one per key per window, in order, for this generation only.
 
-  private want<T>(key: string, run: (signal: AbortSignal) => Promise<T>, apply: (row: T) => void): void {
-    this.dirty.set(key, { key, run, apply } as Read<unknown>);
+  private want<T>(key: string, run: (signal: AbortSignal) => Promise<T>, apply: (row: T) => void,
+    affected: () => Iterable<string> = () => []): void {
+    this.dirty.set(key, { key, run, apply, affected } as Read<unknown>);
     if (this.active && !this.paused) this.schedule(key);
   }
 
@@ -451,9 +464,18 @@ export class WorkItemSheetLive {
       if (!settle() || this.disposed) return;
       if ((this.applied.get(key) ?? 0) > request) return;
       this.applied.set(key, request);
+      // An answer, even "not found", settles an earlier failure for this key.
+      this.failed.delete(key);
       read.apply(row);
       this.publish();
-    }, () => { settle(); });
+    }, () => {
+      // A refused or unusable read is not an answer. What it would have updated is
+      // shown as possibly changed until a later read of the key answers or the reader
+      // refreshes; it is not tried again on its own.
+      if (!settle() || this.disposed) return;
+      this.failed.set(key, new Set(read.affected()));
+      this.publish();
+    });
   }
 
   /** Never let an older row replace a newer one already accepted for the same key. */
@@ -544,7 +566,8 @@ export class WorkItemSheetLive {
   private chain(holder: string | null | undefined, steps: readonly ChainStep[]): { steps: readonly ChainStep[]; stale: boolean } {
     const wakes = this.base?.stepWakes;
     const out: ChainStep[] = [];
-    let stale = holder ? this.stale.has(holder) || this.itemUnfollowed || this.unfollowedSessions.has(holder) : false;
+    let stale = holder ? this.stale.has(holder) || this.itemUnfollowed || this.unfollowedSessions.has(holder) ||
+      [...this.failed.values()].some(holders => holders.has(holder)) : false;
     for (const [at, step] of steps.entries()) {
       if (step.kind === 'running' && step.turnSeq !== undefined && this.endedTurns.has(step.turnSeq)) continue;
       const wakeId = wakes?.get(step) ?? this.headWakes.get(step);
@@ -597,7 +620,8 @@ export class WorkItemSheetLive {
         questions = base.questions === undefined && merged.size === 0 ? undefined : [...merged.values()];
       }
       data = { ...base, groups, questions, moreHolders: base.moreHolders + this.extraHolders.size,
-        ...(this.extraHolders.size ? { moreHoldersChanged: true, joined: [...this.extraHolders] } : {}) };
+        ...(this.extraHolders.size ? { moreHoldersChanged: true, joined: [...this.extraHolders] } : {}),
+        ...([...this.failed.keys()].some(key => key.startsWith('question ')) ? { questionsStale: true } : {}) };
     }
     this.version += 1;
     this.snapshot = { data, paused: this.paused, refreshing: this.rebuilding };

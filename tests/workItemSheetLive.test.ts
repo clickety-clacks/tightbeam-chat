@@ -50,8 +50,10 @@ function harness(options: { manual?: boolean } = {}) {
     turns: new Map<number, { seq: number; workItemId: string | null; status: string | null; sessionKey?: string | null }>(),
     sessions: new Map<string, { displayName: string | null; retired: boolean; rowVersion: number | null }>(),
   };
+  const failing = new Set<string>();
   const answer = <T>(key: string, value: () => T): Promise<T> => {
     calls.push(key);
+    if (failing.has(key)) return Promise.reject(new Error('Work item read failed with HTTP 502.'));
     if (!options.manual) return Promise.resolve(value());
     const answer = deferred<unknown>();
     pending.push({ key, answer });
@@ -79,7 +81,7 @@ function harness(options: { manual?: boolean } = {}) {
   const settle = async (ms = 250) => { await vi.advanceTimersByTimeAsync(ms); };
   const view = () => live.getSnapshot();
   const group = (holder: string) => view().data?.groups.find(row => row.holder === holder);
-  return { live, calls, pending, rows, items, send, settle, view, group, names,
+  return { live, calls, pending, rows, items, send, settle, view, group, names, failing,
     rebuilds: () => rebuilds, setSeen: (value: number) => { seen = value; } };
 }
 
@@ -329,6 +331,80 @@ describe('a reader-requested refresh', () => {
     run.send('assignment.opened', { assignmentId: 'asg_new', workItemId: ID }, 'item');
     await run.settle();
     expect(run.view().data).toMatchObject({ moreHolders: 1, moreHoldersChanged: true });
+  });
+});
+
+describe('a failed read', () => {
+  it.each([
+    ['assignment asg_b', 'assignment.closed', { assignmentId: 'asg_b', sessionKey: 'agent:b' }, 'agent:b'],
+    ['wake w_a', 'wake.fired', { wakeId: 'w_a', sessionKey: 'agent:a' }, 'agent:a'],
+    ['turn 30', 'turn.started', { turnSeq: 30, sessionKey: 'agent:a', assignmentId: 'asg_a' }, 'agent:a'],
+    ['session agent:b', 'session.retired', { sessionKey: 'agent:b' }, 'agent:b'],
+  ] as const)('of %s marks only the group it would have updated, and is not retried', async (key, className, refs, holder) => {
+    const run = harness();
+    run.live.setBase(opening());
+    run.failing.add(key);
+    run.send(className, refs);
+    await run.settle();
+    expect(run.calls).toEqual([key]);
+    expect(run.group(holder)).toMatchObject({ stale: true });
+    const other = holder === 'agent:a' ? 'agent:b' : 'agent:a';
+    expect(run.group(other)!.stale).toBeUndefined();
+    await run.settle(130_000);
+    expect(run.calls).toEqual([key]);
+  });
+
+  it('of a question marks the questions, and a later answer for the key clears it', async () => {
+    const run = harness();
+    run.live.setBase(opening());
+    run.failing.add('question dr_1');
+    run.send('decision_request.ruled', { decisionRequestId: 'dr_1' });
+    await run.settle();
+    expect(run.view().data!.questionsStale).toBe(true);
+    run.failing.delete('question dr_1');
+    run.send('decision_request.ruled', { decisionRequestId: 'dr_1' });
+    await run.settle();
+    expect(run.calls).toEqual(['question dr_1', 'question dr_1']);
+    expect(run.view().data!.questionsStale).toBeUndefined();
+  });
+
+  it('of an unknown card marks every shown chain', async () => {
+    const run = harness();
+    run.live.setBase(opening());
+    run.failing.add('assignment asg_new');
+    run.send('assignment.opened', { assignmentId: 'asg_new', workItemId: ID }, 'item');
+    await run.settle();
+    expect(run.view().data!.groups.map(group => group.stale)).toEqual([true, true]);
+  });
+
+  it('is cleared by a later answer for the same key, or by Refresh', async () => {
+    const run = harness();
+    run.live.setBase(opening());
+    run.failing.add('assignment asg_b');
+    run.send('assignment.closed', { assignmentId: 'asg_b', sessionKey: 'agent:b' });
+    await run.settle();
+    expect(run.group('agent:b')).toMatchObject({ stale: true });
+    run.failing.delete('assignment asg_b');
+    run.rows.cards.set('asg_b', { id: 'asg_b', open: true, workItemId: ID, holderKey: 'agent:b', rowVersion: 3 });
+    run.send('assignment.closed', { assignmentId: 'asg_b', sessionKey: 'agent:b' });
+    await run.settle();
+    expect(run.group('agent:b')!.stale).toBeUndefined();
+    run.failing.add('session agent:b');
+    run.send('session.retired', { sessionKey: 'agent:b' });
+    await run.settle();
+    expect(run.group('agent:b')).toMatchObject({ stale: true });
+    run.live.refresh();
+    run.live.setBase(opening(), run.live.currentGeneration());
+    expect(run.group('agent:b')!.stale).toBeUndefined();
+  });
+
+  it('treats not found as an answer: the card is gone', async () => {
+    const run = harness();
+    run.live.setBase(opening());
+    run.send('assignment.closed', { assignmentId: 'asg_b', sessionKey: 'agent:b' });
+    await run.settle();
+    expect(run.calls).toEqual(['assignment asg_b']);
+    expect(run.group('agent:b')).toBeUndefined();
   });
 });
 

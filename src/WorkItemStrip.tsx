@@ -460,7 +460,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
             {lead && <p>{lead}</p>}
             {liveView.paused && <p className="tb-chat-work-note" role="status">{STALE_NOTE}</p>}
             {data.questions === undefined && <p className="tb-chat-work-note">Your open questions could not be read, so this may also be waiting on you.</p>}
-            {data.questions?.length ? <div className={QUESTION_TRANSITIONS_REACH_DIALOG ? undefined : 'tb-chat-work-group-stale'}>
+            {data.questions?.length ? <div className={QUESTION_TRANSITIONS_REACH_DIALOG && !data.questionsStale ? undefined : 'tb-chat-work-group-stale'}>
             {data.questions.map((question) => <div className="tb-chat-work-question" key={question.id}>
               <h3>Waiting on you</h3>
               <p className="tb-chat-work-question-text">{formatVisibleIds(stripProvenanceMarkup(question.question))}</p>
@@ -468,7 +468,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
               <When since={question.raisedAt} until={question.deadlineAt} untilLabel="Answer by" now={now} />
               <p className="tb-chat-work-note">Asked by {plain(question.asker)}</p>
             </div>)}
-            {!QUESTION_TRANSITIONS_REACH_DIALOG && !liveView.paused && <StaleNote refreshing={refreshing} onRefresh={refresh} />}
+            {(!QUESTION_TRANSITIONS_REACH_DIALOG || data.questionsStale) && !liveView.paused && <StaleNote refreshing={refreshing} onRefresh={refresh} />}
             </div> : null}
             {groups.map((group, index) => {
               const stale = group.stale || (!QUESTION_TRANSITIONS_REACH_DIALOG && showsQuestion(group));
