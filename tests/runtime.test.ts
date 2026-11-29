@@ -2390,6 +2390,29 @@ it('rebuilds record-event history after feed recovery, merges overlap and keeps 
   runtime.dispose();
 });
 
+it('can keep explicit rebuild completion pending until its optional history settles', async () => {
+  const transport = new ControlledTransport();
+  const activity = vi.fn(async () => ({ items: [], oldestCursor: null, hasOlder: false }));
+  const runtime = createTightbeamAdapter(Object.assign(transport, { readRecordEvents: activity }), profile).open(sessionKey);
+  try {
+    await runtime.rebuild();
+    const gate = deferred<void>();
+    activity.mockImplementationOnce(async () => {
+      await gate.promise;
+      return { items: [], oldestCursor: null, hasOlder: false };
+    });
+    let settled = false;
+    const retry = runtime.rebuild({ restart: true, waitForHistory: true }).then(() => { settled = true; });
+    await vi.waitFor(() => expect(runtime.getSnapshot().recordEventsLoading).toBe(true));
+    expect(settled).toBe(false);
+    gate.resolve();
+    await retry;
+    expect(runtime.getSnapshot().recordEventsLoading).toBe(false);
+  } finally {
+    runtime.dispose();
+  }
+});
+
 it('requests newest activity once when rebuilding a failed session with a recovered feed', async () => {
   const transport = new ControlledTransport();
   const activity = vi.fn(async () => ({ items: [], oldestCursor: null, hasOlder: false }));

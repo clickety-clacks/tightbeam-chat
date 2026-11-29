@@ -3319,6 +3319,39 @@ describe('conversation surface', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it.each(['rebuild', 'optional reads'])('ignores a repeat Retry while %s are in flight', async path => {
+    const sessionKey = 'repeat-history-retry';
+    const rebuilding = path === 'rebuild';
+    const runtime = new FakeRuntime(sessionKey, rebuilding
+      ? { sessionError: 'Session request failed' }
+      : { recordEventsError: 'Activity request failed', turnEventsError: 'Reply ordering failed' });
+    let finishFirst!: () => void;
+    let finishSecond!: () => void;
+    const first = new Promise<void>(resolve => { finishFirst = resolve; });
+    const second = new Promise<void>(resolve => { finishSecond = resolve; });
+    const rebuild = vi.fn().mockReturnValueOnce(first);
+    const retryRecordEvents = vi.fn().mockReturnValueOnce(first);
+    const retryTurnEvents = vi.fn().mockReturnValueOnce(second);
+    Object.assign(runtime, { rebuild, retryRecordEvents, retryTurnEvents });
+    render(<TightbeamChat sessionKey={sessionKey} adapter={adapterFor(runtime)} />);
+
+    const retry = screen.getByRole('button', { name: /^Retry$/ });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    const calls = () => [rebuild.mock.calls.length, retryRecordEvents.mock.calls.length, retryTurnEvents.mock.calls.length];
+    expect(calls()).toEqual(rebuilding ? [1, 0, 0] : [0, 1, 1]);
+
+    // The failed state remains after the reads settle. A new explicit attempt is allowed.
+    await act(async () => { finishFirst(); });
+    if (!rebuilding) {
+      fireEvent.click(retry);
+      expect(calls()).toEqual([0, 1, 1]);
+      await act(async () => { finishSecond(); });
+    }
+    await act(async () => { fireEvent.click(retry); });
+    expect(calls()).toEqual(rebuilding ? [2, 0, 0] : [0, 2, 2]);
+  });
+
   it('continues the same Retry with a failed older page after rebuilding', async () => {
     const sessionKey = 'retry-session-and-older';
     const runtime = new FakeRuntime(sessionKey, {
