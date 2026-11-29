@@ -459,9 +459,15 @@ class SessionRuntime implements ChatRuntime {
 
   retryRecordEvents = (): void => {
     if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') {
-      void this.recordEventHistory?.refresh(this.recordEventFloor());
+      void this.recordEventHistory?.retry(this.recordEventFloor());
     }
   };
+
+  private refreshRecordEventHistory(): void {
+    if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') {
+      void this.recordEventHistory?.refresh(this.recordEventFloor());
+    }
+  }
 
   refreshWorkItems = async (): Promise<void> => {
     if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') await this.filedWorkItems?.refresh();
@@ -1261,7 +1267,7 @@ class SessionRuntime implements ChatRuntime {
   private noteLiveFeedRecovered(): void {
     const connection = this.connection;
     if (this.disposed || !connection) return;
-    this.retryRecordEvents();
+    this.refreshRecordEventHistory();
     this.liveRecoveryPending = true;
     if (this.liveRecoveryStatusTimer) clearTimeout(this.liveRecoveryStatusTimer);
     const connectedAt = Math.max(Date.now() + LIVE_STABLE_OPEN_MS,
@@ -1882,8 +1888,10 @@ class SessionRuntime implements ChatRuntime {
         sessionError, sessionNotFound, conversationError, liveError,
       });
       if (this.connection && !liveError && !lateFeedNeedsCatchUp) this.noteLiveFeedRecovered();
-      else if (!this.connection && liveError) this.noteLiveFeedUnavailable();
-      if (!this.connection || liveError || lateFeedNeedsCatchUp || this.state.recordEventsError) this.retryRecordEvents();
+      else {
+        if (!this.connection && liveError) this.noteLiveFeedUnavailable();
+        this.refreshRecordEventHistory();
+      }
       void this.startTools();
       void this.startTurnEvents();
       for (const send of sends) {

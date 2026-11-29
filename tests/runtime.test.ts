@@ -2390,6 +2390,30 @@ it('rebuilds record-event history after feed recovery, merges overlap and keeps 
   runtime.dispose();
 });
 
+it('requests newest activity once when rebuilding a failed session with a recovered feed', async () => {
+  const transport = new ControlledTransport();
+  const activity = vi.fn(async () => ({ items: [], oldestCursor: null, hasOlder: false }));
+  activity.mockRejectedValueOnce(new Error('Activity unavailable'));
+  transport.readSessionHook = call => {
+    if (call === 1) throw new Error('Session unavailable');
+  };
+  const runtime = createTightbeamAdapter(Object.assign(transport, { readRecordEvents: activity }), profile).open(sessionKey);
+  try {
+    await runtime.rebuild();
+    await vi.waitFor(() => expect(runtime.getSnapshot()).toMatchObject({
+      sessionError: 'Session unavailable', recordEventsError: 'Activity unavailable',
+    }));
+    expect(activity).toHaveBeenCalledTimes(1);
+
+    await runtime.rebuild({ restart: true });
+    await vi.waitFor(() => expect(runtime.getSnapshot().recordEventsError).toBeUndefined());
+    expect(runtime.getSnapshot().sessionError).toBeUndefined();
+    expect(activity).toHaveBeenCalledTimes(2);
+  } finally {
+    runtime.dispose();
+  }
+});
+
 it.each([true, false])('shows events and stays ready while the one filed titles read is pending (succeeds: %s)', async succeeds => {
   const transport = new ControlledTransport();
   const occurrences = ['a', 'b', 'c'].map((id, index) => ({ eventId: `work_item.filed:${id}`, sessionKey, kind: 'work_item.filed',
