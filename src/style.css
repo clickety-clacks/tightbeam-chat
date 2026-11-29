@@ -92,36 +92,35 @@ body {
   padding-block-end: calc(var(--tb-chat-active-caption-height) + 1rem);
 }
 .tb-chat-runtime-notice {
-  position: absolute;
-  z-index: 5;
-  top: .65rem;
-  left: clamp(.85rem, 4vw, 2.2rem);
-  right: clamp(.85rem, 4vw, 2.2rem);
-  max-width: 46rem;
-  margin-inline: auto;
-}
-.tb-chat-runtime-notice-with-tool-history {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(6rem, 12rem);
-  align-items: start;
-  gap: .35rem .45rem;
-}
-.tb-chat-runtime-notice-with-tool-history::before { grid-column: 1; grid-row: 1; margin-block-start: .1rem; }
-.tb-chat-runtime-notice-with-tool-history > .tb-chat-caption-body {
-  grid-column: 2;
-  grid-row: 1;
-  width: auto;
-  flex: initial;
-}
-.tb-chat-runtime-tool-history { grid-column: 3; grid-row: 1; min-width: 0; }
-.tb-chat-runtime-tool-history .tb-chat-tool-history-status {
+  flex: 0 0 auto;
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: .25rem;
-  width: 100%;
-  margin: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .15rem .75rem;
+  max-height: 35%;
+  overflow: auto;
+  padding: max(.65rem, var(--tb-chat-safe-area-top))
+    max(1rem, env(safe-area-inset-right)) .35rem max(1rem, env(safe-area-inset-left));
+  color: var(--tb-chat-muted);
+  font-size: .85rem;
+  overflow-wrap: anywhere;
 }
+.tb-chat-runtime-notice-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .15rem .65rem;
+}
+.tb-chat-runtime-notice button {
+  padding: .15rem .25rem;
+  border: 0;
+  background: none;
+  text-decoration: underline;
+}
+.tb-chat-runtime-notice-details[open] { flex-basis: 100%; }
+.tb-chat-runtime-notice-details summary { cursor: pointer; }
+.tb-chat-runtime-notice-details p { margin: .3rem 0; }
+.tb-chat-runtime-notice + .tb-chat-viewport { --tb-chat-safe-area-top: 0px; }
 .tb-chat-latest-user-prompt {
   position: absolute;
   z-index: 6;
@@ -199,7 +198,7 @@ body {
   line-height: 1;
 }
 .tb-chat-latest-user-prompt-dismiss:hover { background: color-mix(in srgb, var(--tb-chat-human-surface) 78%, var(--tb-chat-text)); }
-.tb-chat-tool-history-status-placeholder { visibility: hidden; pointer-events: none; }
+
 /* Scroll-pinned prompts (CHAT_SCROLL_PINNED_PROMPTS). A copy of the bubble at its own
    position and width; script sets its geometry, scroll-driven animations move it. */
 .tb-chat-pinned-layer {
@@ -704,16 +703,6 @@ body {
   overflow-wrap: anywhere;
 }
 .tb-chat-caption a:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
-.tb-chat-history-loading {
-  position: absolute;
-  z-index: 3;
-  top: .25rem;
-  right: clamp(.85rem, 4vw, 2.2rem);
-  left: clamp(.85rem, 4vw, 2.2rem);
-  width: auto;
-  max-width: none;
-  pointer-events: none;
-}
 .tb-chat-empty {
   align-self: center;
   max-width: min(100%, 48rem);
@@ -1262,39 +1251,13 @@ body {
   .tb-chat-modal-header { padding: .75rem 1rem; }
   .tb-chat-modal-content { padding: 1rem; }
   .tb-chat-status-popup, .tb-chat-attachment-options { padding: 1rem; }
-  .tb-chat-caption.tb-chat-runtime-notice:not(.tb-chat-runtime-notice-with-tool-history) {
-    width: auto;
-  }
-  .tb-chat-caption.tb-chat-runtime-notice-with-tool-history {
-    display: grid;
-    width: auto;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: start;
-  }
-  .tb-chat-runtime-notice-with-tool-history > .tb-chat-runtime-tool-history {
-    grid-column: 2;
-    grid-row: 2;
-    width: 100%;
-  }
-  .tb-chat-message-content.tb-chat-runtime-notice-reserved {
-    padding-block-start: calc(var(--tb-chat-runtime-notice-height, 0px) + .65rem);
-  }
-  .tb-chat-message-content.tb-chat-runtime-notice-reserved > .tb-chat-tool-history-status-placeholder {
-    display: none;
-  }
+
 }
 
 @media (min-width: 541px) and (max-width: 767px) {
   .tb-chat-viewport { --tb-chat-viewport-inline-padding: clamp(.85rem, 4vw, 2.2rem); }
 }
 
-@media (min-width: 541px) and (max-width: 767px) {
-  .tb-chat-caption.tb-chat-runtime-notice {
-    width: auto;
-  }
-}
-
-.tb-chat-tool-history-status { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .5rem 0; font-size: .85rem; }
 .tb-chat-tool { box-sizing: border-box; width: 100%; margin: .75rem 0; padding: .75rem; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 16px; }
 .tb-chat-transition { white-space: pre-wrap; }
 .tb-chat-transition-marker {

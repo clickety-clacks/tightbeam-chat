@@ -449,33 +449,11 @@ describe('Chat theme', () => {
     expect(captionAction).toContain('border: 0');
     expect(captionAction).toContain('text-decoration: underline');
     expect(componentCss).not.toContain('.tb-chat-tool-controls');
-    expect(rule(componentCss, '.tb-chat-tool-history-status')).toContain('display: flex');
-    // The runtime notice is pinned to the non-scrolling Chat surface, so a
-    // scrolled transcript cannot carry it out of view.
-    const surface = rule(componentCss, '.tb-chat');
-    expect(surface).toContain('position: relative');
-    expect(surface).toContain('overflow: hidden');
     const runtimeNotice = rule(componentCss, '.tb-chat-runtime-notice');
-    expect(runtimeNotice).toContain('position: absolute');
-    expect(runtimeNotice).toContain('top: .65rem');
-    const phoneLayout = componentCss.slice(componentCss.indexOf('@media (max-width: 540px)'));
-    const phoneInitialNotice = phoneLayout.match(/\.tb-chat-caption\.tb-chat-runtime-notice:not\(\.tb-chat-runtime-notice-with-tool-history\)\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(phoneInitialNotice).toContain('width: auto');
-    const phoneNotice = phoneLayout.match(/\.tb-chat-caption\.tb-chat-runtime-notice-with-tool-history\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(phoneNotice).toContain('display: grid');
-    expect(phoneNotice).toContain('width: auto');
-    expect(phoneNotice).toContain('grid-template-columns: auto minmax(0, 1fr)');
-    expect(phoneNotice).toContain('align-items: start');
-    const phoneToolHistory = phoneLayout.match(/\.tb-chat-runtime-notice-with-tool-history > \.tb-chat-runtime-tool-history\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(phoneToolHistory).toContain('grid-column: 2');
-    expect(phoneToolHistory).toContain('grid-row: 2');
-    expect(phoneToolHistory).toContain('width: 100%');
-    const phoneNoticeReserve = phoneLayout.match(/\.tb-chat-message-content\.tb-chat-runtime-notice-reserved\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(phoneNoticeReserve).toContain('padding-block-start: calc(var(--tb-chat-runtime-notice-height, 0px) + .65rem)');
-    const phoneHistoryPlaceholder = phoneLayout.match(/\.tb-chat-message-content\.tb-chat-runtime-notice-reserved > \.tb-chat-tool-history-status-placeholder\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(phoneHistoryPlaceholder).toContain('display: none');
-    const tabletNotice = componentCss.match(/@media \(min-width: 541px\) and \(max-width: 767px\)\s*\{\s*\.tb-chat-caption\.tb-chat-runtime-notice\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(tabletNotice).toContain('width: auto');
+    expect(runtimeNotice).toContain('flex: 0 0 auto');
+    expect(runtimeNotice).toContain('flex-wrap: wrap');
+    expect(runtimeNotice).toContain('var(--tb-chat-safe-area-top)');
+    expect(runtimeNotice).not.toContain('position: absolute');
     expect(rule(componentCss, '.tb-chat-transition')).not.toContain('border:');
     expect(rule(componentCss, '.tb-chat-status-ready')).toContain('background: var(--tb-chat-ok)');
     expect(rule(componentCss, '.tb-chat-status-loading, .tb-chat-status-stale')).toContain('background: var(--tb-chat-caution)');

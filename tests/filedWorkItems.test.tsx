@@ -6,7 +6,7 @@ import { WorkItemStrip } from '../src/WorkItemStrip';
 import { WorkItemPills } from '../src/workItemPills';
 import { decodeWorkItemSummary } from '../src/public019';
 import { recordEventPresentation } from '../src/sessionRecordEvents';
-import type { FiledWorkItemPage, SessionRecordEvent, WorkItemSummary } from '../src/types';
+import type { ChatTransport, FiledWorkItemPage, SessionRecordEvent, WorkItemSummary } from '../src/types';
 
 const event = (n: number): SessionRecordEvent => ({ eventId: `work_item.filed:wi_${n}`, sessionKey: 'selected', at: n,
   kind: 'work_item.filed', record: { type: 'work-item', id: `wi_${n}`, workItemId: `wi_${n}`, detail: `/api/work-items/wi_${n}` },
@@ -116,6 +116,136 @@ describe('filed work item reads', () => {
       reader.stop();
       pills.dispose();
     }
+  });
+
+  it('manually retries an exhausted partial newest page once, retaining the warning until covered', async () => {
+    const { gateway, reader, failures, items } = setup(1);
+    gateway.omitted.add(1);
+    reader.sync(range(1, 1), 'newest');
+    await flush();
+    expect(items().size).toBe(0);
+    expect(failures).toEqual([true]);
+
+    reader.retryFailed();
+    reader.retryFailed();
+    await flush();
+    expect(gateway.calls).toEqual([{ limit: 1 }, { limit: 1 }]);
+    expect(failures).toEqual([true]);
+
+    gateway.omitted.clear();
+    reader.retryFailed();
+    await flush();
+    expect(gateway.calls).toEqual([{ limit: 1 }, { limit: 1 }, { limit: 1 }]);
+    expect(items().has('wi_1')).toBe(true);
+    expect(failures).toEqual([true, false]);
+    reader.stop();
+  });
+
+  it('manually retries an older list failure with its original cursor and limit', async () => {
+    const { gateway, reader, failures, items } = setup(2);
+    reader.sync(range(2, 2), 'newest');
+    await flush();
+    gateway.unreadable = 1;
+    reader.sync(range(1, 2), 'older');
+    await flush();
+    expect(failures).toEqual([true]);
+    expect(items().has('wi_1')).toBe(false);
+
+    gateway.unreadable = 0;
+    reader.retryFailed();
+    await flush();
+    expect(gateway.calls).toEqual([{ limit: 1 }, { limit: 1, before: '2' }, { limit: 1, before: '2' }]);
+    expect(items().has('wi_1')).toBe(true);
+    expect(failures).toEqual([true, false]);
+    reader.stop();
+  });
+
+  it('repairs an empty partial newest scan and a separate older failure in one bounded pass', async () => {
+    const { gateway, reader, failures, items } = setup(2);
+    reader.sync(range(2, 2), 'newest');
+    await flush();
+    gateway.unreadable = 1;
+    reader.sync(range(1, 2), 'older');
+    await flush();
+    // A refresh of the retained newest window decodes no rows, and does
+    // not cover the outstanding request below its opaque cursor.
+    reader.sync(range(2, 2), 'live');
+    gateway.unreadable = 0;
+    gateway.omitted.add(2);
+    await reader.refresh();
+    expect(failures).toEqual([true]);
+    expect(items().has('wi_1')).toBe(false);
+    gateway.omitted.clear();
+    reader.retryFailed();
+    await flush();
+    expect(gateway.calls).toEqual([
+      { limit: 1 }, { limit: 1, before: '2' }, { limit: 1 },
+      { limit: 1 }, { limit: 1, before: '2' },
+    ]);
+    expect(items().size).toBe(2);
+    expect(failures).toEqual([true, false]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(gateway.calls).toHaveLength(5);
+    reader.stop();
+  });
+
+  it('does not enqueue a manual read while the automatic list retry is running', async () => {
+    let resolveRetry: ((page: FiledWorkItemPage) => void) | undefined;
+    const read = vi.fn<NonNullable<ChatTransport['readFiledWorkItems']>>()
+      .mockRejectedValueOnce(new Error('Newest unavailable'))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveRetry = resolve; }));
+    const reader = new FiledWorkItems('selected', read, () => {});
+    reader.sync(range(1, 1), 'newest');
+    await flush();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    reader.retryFailed();
+    resolveRetry!({ items: [item(1)], oldestCursor: null, hasOlder: false });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    reader.stop();
+  });
+
+  it('does not re-arm a successful owed newest read when a manual older replay is partial', async () => {
+    const { gateway, reader, failures, items } = setup(2);
+    reader.sync(range(2, 2), 'newest');
+    await flush();
+    gateway.omitted.add(1);
+    reader.sync(range(1, 2), 'older');
+    await flush();
+    // Let the partial-page backoff elapse, then fail a new filing's tail read.
+    await vi.advanceTimersByTimeAsync(30_000);
+    gateway.total = 3;
+    gateway.unreadable = 3;
+    reader.sync(range(1, 3), 'newest');
+    await flush();
+    gateway.unreadable = 0;
+    reader.retryFailed();
+    await flush();
+    expect(gateway.calls).toEqual([
+      { limit: 1 }, { limit: 1, before: '2' }, { limit: 1 },
+      { limit: 1 }, { limit: 1, before: '2' },
+    ]);
+    expect(items().has('wi_3')).toBe(true);
+    expect(items().has('wi_1')).toBe(false);
+    expect(failures).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(gateway.calls).toHaveLength(5);
+    reader.stop();
+  });
+
+  it('keeps a repeated older failure warned without arming the newest timer', async () => {
+    const { gateway, reader, failures } = setup(2);
+    reader.sync(range(2, 2), 'newest');
+    await flush();
+    gateway.unreadable = 1;
+    reader.sync(range(1, 2), 'older');
+    await flush();
+    reader.retryFailed();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(gateway.calls).toEqual([{ limit: 1 }, { limit: 1, before: '2' }, { limit: 1, before: '2' }]);
+    expect(failures).toEqual([true]);
+    reader.stop();
   });
 
   it('does not use older scrolling to retry a failed initial tail', async () => {

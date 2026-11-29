@@ -583,6 +583,7 @@ export interface ChatRuntime {
   retryRecordEvents?(): void;
   /** Re-read the newest loaded filed items once. */
   refreshWorkItems?(): Promise<void>;
+  retryWorkItemList?(): void;
   /** Present only when the host turns pills on. */
   readonly workItemPills?: { readonly pills: WorkItemPills; readonly transport: WorkItemPillsTransport };
   send(content: string, clientMessageId?: string, hostSend?: HostSendContext): string | null;

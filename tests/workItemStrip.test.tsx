@@ -28,10 +28,11 @@ class Visible {
 }
 
 function chat(items: readonly WorkItemSummary[], options: {
-  pills?: boolean; failList?: boolean | 'network'; partialList?: number; message?: string;
+  pills?: boolean; failSession?: boolean; failList?: boolean | 'network'; partialList?: number; message?: string;
   emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean; idleOnTap?: boolean; questionOnTap?: boolean;
   waitOnNotice?: boolean; turnJobRef?: null; waitMissing?: boolean; assignmentMissing?: boolean; agentQuestion?: boolean;
   turnAnswer?: 'no status' | 'no row' | 'other item';
+  holdList?: () => Promise<void>; readTools?: () => Promise<[]>;
 } = {}) {
   const counts: Record<string, number> = {};
   const endedTurns = new Set<number>();
@@ -92,7 +93,7 @@ function chat(items: readonly WorkItemSummary[], options: {
       raiserSessionKey: 'agent:a', expecterSessionKey: 'agent:z', raisedAt: 1 }] : []; },
     readAgentName: async () => { count('name'); return 'Coder'; },
   };
-  const { openChanges, readTail, readOlder } = fixture;
+  const { openChanges, readTail, readOlder, readSession: fixtureReadSession } = fixture;
   const forSession = async (sessionKey: string, result: ReturnType<typeof readTail>) => {
     const page = await result;
     return { ...page, records: page.records.map(record => ({
@@ -104,12 +105,17 @@ function chat(items: readonly WorkItemSummary[], options: {
       notices = callbacks;
       return openChanges('fixture-session', callbacks, signal);
     },
+    readSession: async (key: string) => {
+      if (options.failSession) throw new Error('Session request failed');
+      return fixtureReadSession(key);
+    },
     readTail: (key: string) => forSession(key, readTail()),
     readOlder: (key: string, before: string) => forSession(key, readOlder(key, before)),
     readRecordEvents: async (sessionKey: string) => ({ items: items.map((item) => filed(item, sessionKey)), oldestCursor: null, hasOlder: false }),
     readFiledWorkItems: async (sessionKey: string) => {
       count('page');
       order.push('page');
+      if (options.holdList) await options.holdList();
       if (sessionKey === 'fixture-session') {
         if (options.failList === 'network') throw new TypeError('Failed to fetch');
         if (options.failList) throw new Error('HTTP 500');
@@ -119,6 +125,16 @@ function chat(items: readonly WorkItemSummary[], options: {
       }
       return { items: options.emptyList ? [] : [...items], oldestCursor: null, hasOlder: false };
     },
+    ...(options.readTools && {
+      openToolChanges: async () => {
+        count('tool subscriptions');
+        return { close() {} };
+      },
+      readToolCalls: async () => {
+        count('tool reads');
+        return options.readTools!();
+      },
+    }),
     ...(options.pills === false ? {} : { workItemPills: pills }),
   });
   const adapter = createTightbeamAdapter(transport, { ...fixtureTarget, label: 'fixture' });
@@ -469,6 +485,66 @@ describe('the sheet', () => {
     expect(await pills()).toHaveLength(1);
     expect(screen.queryByText('Couldn’t load work items')).toBeNull();
     expect(run.counts).toEqual({ page: 2 });
+  });
+
+  it.each(['both', 'history', 'pills'])('keeps one joint outage warning when %s recovers first', async recovered => {
+    const options = { failSession: true, failList: true };
+    const run = chat([summary(1)], options);
+    const detail = await screen.findByText('Couldn’t load work items');
+    expect(detail.closest('details')?.open).toBe(false);
+    expect(detail.closest('.tb-chat-work-strip')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
+    expect(run.counts.page).toBe(1);
+
+    options.failSession = recovered === 'pills';
+    options.failList = recovered === 'history';
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/ }));
+
+    if (recovered === 'history') {
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      const stripWarning = screen.getByText('Couldn’t load work items');
+      expect(stripWarning.getAttribute('role')).toBe('status');
+      expect(stripWarning.closest('.tb-chat-work-strip')).not.toBeNull();
+      expect(screen.getAllByText('Couldn’t load work items')).toHaveLength(1);
+    } else {
+      expect(await pills()).toHaveLength(1);
+      expect(screen.queryByText('Couldn’t load work items')).toBeNull();
+      if (recovered === 'pills') {
+        expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
+      } else {
+        await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      }
+    }
+    expect(run.counts.page).toBe(2);
+  });
+
+  it('coalesces repeated joint Retry taps while the tool and pill reads are held', async () => {
+    let rejectTools!: (error: Error) => void;
+    let resolveList!: () => void;
+    const heldTools = new Promise<[]>((_, reject) => { rejectTools = reject; });
+    const heldList = new Promise<void>(resolve => { resolveList = resolve; });
+    const readTools = vi.fn<() => Promise<[]>>()
+      .mockRejectedValueOnce(new Error('Tool history unavailable'))
+      .mockReturnValueOnce(heldTools)
+      .mockResolvedValue([]);
+    const options = { failList: true, readTools, holdList: undefined as (() => Promise<void>) | undefined };
+    const run = chat([summary(1)], options);
+    const retry = await screen.findByRole('button', { name: /^Retry$/ }, { timeout: 3000 });
+    expect(run.counts).toMatchObject({ page: 1, 'tool reads': 1, 'tool subscriptions': 1 });
+
+    options.failList = false;
+    options.holdList = () => heldList;
+    fireEvent.click(retry);
+    await waitFor(() => expect(run.counts).toMatchObject({ page: 2, 'tool reads': 2, 'tool subscriptions': 2 }));
+    fireEvent.click(retry);
+    await act(async () => {});
+    expect(run.counts).toMatchObject({ page: 2, 'tool reads': 2, 'tool subscriptions': 2 });
+
+    await act(async () => { rejectTools(new Error('Tool history still unavailable')); resolveList(); });
+    expect(await pills()).toHaveLength(1);
+    fireEvent.click(await screen.findByRole('button', { name: /^Retry$/ }, { timeout: 3000 }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(run.counts).toMatchObject({ page: 2, 'tool reads': 3, 'tool subscriptions': 3 });
   });
 
   it('leaves the strip absent after a successful empty list', async () => {

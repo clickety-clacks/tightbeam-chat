@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { HostPage } from '../examples/HostPage';
 import { RuntimeEntry } from '../examples/RuntimeEntry';
 import { loadConfiguredChatTarget, resolveEntrySelection } from '../examples/entry';
@@ -118,7 +118,7 @@ describe('direct browser entry', () => {
     expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
     expect(screen.getByText('Reconnecting…')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByText(/HTTP 503|Conversation history could not be loaded/)).toBeNull();
+    expect(screen.getByText('Details', { selector: 'summary' }).closest('details')?.open).toBe(false);
     expect(screen.queryByText(defaultTarget.gateway)).toBeNull();
     expect(screen.queryByText(defaultTarget.sessionKey)).toBeNull();
     expect(screen.queryByLabelText(/device id|device token/i)).toBeNull();
@@ -162,6 +162,10 @@ describe('direct browser entry', () => {
       const path = new URL(String(input)).pathname;
       const body = path.includes('/tool-calls')
         ? { schemaVersion: 1, resource: 'tool calls', items: [], page: { hasMoreBefore: false } }
+        : path.endsWith('/record-events')
+        ? { schemaVersion: 1, resource: 'record events', items: [], page: { hasMoreBefore: false } }
+        : path.endsWith('/turn-events')
+        ? { schemaVersion: 1, resource: 'turn events', items: [], page: { hasMoreBefore: false } }
         : path.endsWith('/turns')
         ? { schemaVersion: 1, resource: 'turns', items: [], page: { hasMoreBefore: false } }
         : path.endsWith('/messages')
@@ -230,6 +234,10 @@ describe('direct browser entry', () => {
         ? defaultTarget
         : path.endsWith('/tool-calls')
         ? { schemaVersion: 1, resource: 'tool calls', items: [], page: { hasMoreBefore: false } }
+        : path.endsWith('/record-events')
+        ? { schemaVersion: 1, resource: 'record events', items: [], page: { hasMoreBefore: false } }
+        : path.endsWith('/turn-events')
+        ? { schemaVersion: 1, resource: 'turn events', items: [], page: { hasMoreBefore: false } }
         : path.endsWith('/turns')
         ? { schemaVersion: 1, resource: 'turns', items: [], page: { hasMoreBefore: false } }
         : path.endsWith('/messages') && url.searchParams.has('after')
@@ -274,7 +282,7 @@ describe('direct browser entry', () => {
     render(<HostPage defaultTarget={defaultTarget} />);
 
     expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
-    expect(screen.getByText(/Conversation history could not be loaded: fixture/)).toBeTruthy();
+    expect(await screen.findByText("Some history couldn't load")).toBeTruthy();
     expect(screen.queryByText(linkedSession)).toBeNull();
     expect(screen.queryByText(defaultTarget.sessionKey)).toBeNull();
     const request = new URL(String(fetchSpy.mock.calls[0][0]));
@@ -294,9 +302,10 @@ describe('direct browser entry', () => {
 
     expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
     expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.getByText(/Conversation history could not be loaded/)).toBeTruthy();
+    expect(await screen.findByText("Some history couldn't load")).toBeTruthy();
+    fireEvent.click(screen.getByText('Details', { exact: true }));
     expect((await screen.findByRole('link', { name: 'Open the configured conversation' })).getAttribute('href')).toBe('/');
-    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Retry$/ })).toBeTruthy();
     expect(screen.queryByText('https://other.example')).toBeNull();
     expect(screen.queryByText('agent:other/chat')).toBeNull();
     const request = new URL(String(fetchSpy.mock.calls[0][0]));

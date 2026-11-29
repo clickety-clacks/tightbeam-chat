@@ -19,6 +19,8 @@ export class SessionRecordEvents {
   private stopped = false;
   private requestedFloor = Infinity;
   private loadedFloor = Infinity;
+  private newestError?: string;
+  private failedOlder?: { readonly cursor: string; readonly floor: number; readonly error: string };
   // Only a completed R1 catch-up advances this boundary; a live frame can
   // arrive beyond a missed interval and must never stand in for history.
   private historyHead?: SessionRecordEvent;
@@ -66,7 +68,18 @@ export class SessionRecordEvents {
     if (this.rows !== previous) this.publish({ recordEvents: this.rows }, 'live');
   }
 
-  refresh(floor: number): Promise<void> {
+  async refresh(floor: number): Promise<void> {
+    await this.requestNewest(floor);
+    if (this.failedOlder && this.queuedFloor === undefined) await this.older(this.failedOlder.floor);
+  }
+
+  retry(floor: number): Promise<void> {
+    return this.failedOlder && !this.newestError
+      ? this.older(this.failedOlder.floor)
+      : this.refresh(floor);
+  }
+
+  private requestNewest(floor: number): Promise<void> {
     // Read again after subscription readiness so a lossy disconnect is repaired by R1. A
     // newest read already in flight keeps going and one more follows when it settles: while
     // the Gateway flaps, every rebuild and feed recovery asks again, and restarting each time
@@ -81,8 +94,9 @@ export class SessionRecordEvents {
 
   older(floor: number): Promise<void> {
     this.requestedFloor = Math.min(this.requestedFloor, floor);
-    if (this.controller || !this.hasOlder || !this.cursor) return Promise.resolve();
-    return this.start(this.cursor, this.requestedFloor);
+    const cursor = this.failedOlder?.cursor ?? (this.hasOlder ? this.cursor : undefined);
+    if (this.controller || !cursor) return Promise.resolve();
+    return this.start(cursor, Math.min(this.requestedFloor, this.failedOlder?.floor ?? Infinity));
   }
 
   private readQueued(): Promise<void> {
@@ -107,7 +121,7 @@ export class SessionRecordEvents {
     this.controller = controller;
     this.requestedFloor = floor;
     const load: RecordEventLoad = before === undefined ? 'newest' : 'older';
-    this.publish({ recordEventsLoading: true, recordEventsError: undefined }, load);
+    this.publish({ recordEventsLoading: true }, load);
     const pending: SessionRecordEvent[] = [];
     let overlap = before === undefined ? this.historyHead : undefined;
     let head = this.historyHead;
@@ -130,6 +144,7 @@ export class SessionRecordEvents {
             (page.hasOlder && (!page.oldestCursor || !page.items.length || page.oldestCursor === before || cursors.has(page.oldestCursor)))) {
           throw new Error('Record-event history did not advance in this conversation.');
         }
+        if (this.failedOlder?.cursor === before) this.failedOlder = undefined;
         for (const row of page.items) pending.push(row);
         if (first) {
           head = page.items[page.items.length - 1] ?? head;
@@ -157,16 +172,23 @@ export class SessionRecordEvents {
       }
       commit();
       this.historyHead = head;
+      if (load === 'newest') this.newestError = undefined;
       this.publish({ recordEvents: this.rows, recordEventsHasOlder: this.hasOlder,
-        recordEventsLoading: false, recordEventsError: undefined }, load);
+        recordEventsLoading: false, recordEventsError: this.newestError ?? this.failedOlder?.error }, load);
     } catch (error) {
       if (!controller.signal.aborted && !this.stopped) {
         // Retain successfully read rows, but do not advance the catch-up head:
         // a retry must still fill the failed interval before it is complete.
         commit();
+        const reason = error instanceof Error ? error.message : String(error);
+        if (load === 'older' && before !== undefined) {
+          this.failedOlder = { cursor: before, floor: this.requestedFloor, error: reason };
+        } else {
+          this.newestError = reason;
+        }
         this.publish({ recordEvents: this.rows,
           recordEventsHasOlder: this.hasOlder, recordEventsLoading: false,
-          recordEventsError: error instanceof Error ? error.message : String(error) }, load);
+          recordEventsError: this.newestError ?? this.failedOlder?.error }, load);
       }
     } finally {
       if (this.controller === controller) this.controller = undefined;

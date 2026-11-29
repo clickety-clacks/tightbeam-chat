@@ -301,6 +301,7 @@ class SessionRuntime implements ChatRuntime {
   private toolReadiness: Promise<ChangeConnection> | undefined;
   private toolController: AbortController | undefined;
   private toolEpoch = 0;
+  private toolSnapshotPending = false;
   private readonly tools = new Map<string, ToolCallRecord>();
   private toolIndex: ToolCallIndex | undefined;
   private toolHistoryLoaded = false;
@@ -320,6 +321,7 @@ class SessionRuntime implements ChatRuntime {
   private connectionForRebuild: ChangeConnection | undefined;
   private controller: AbortController | undefined;
   private cursor: string | null = null;
+  private failedOlderPage?: { readonly cursor: string; readonly error: string };
   private newestCursor: string | null = null;
   private buffered: ChangeNotice[] = [];
   private bufferedSession: RuntimeState['session'];
@@ -458,8 +460,18 @@ class SessionRuntime implements ChatRuntime {
 
   retryRecordEvents = (): void => {
     if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') {
+      void this.recordEventHistory?.retry(this.recordEventFloor());
+    }
+  };
+
+  private refreshRecordEventHistory(): void {
+    if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') {
       void this.recordEventHistory?.refresh(this.recordEventFloor());
     }
+  }
+
+  retryWorkItemList = (): void => {
+    if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') this.filedWorkItems?.retryFailed();
   };
 
   refreshWorkItems = async (): Promise<void> => {
@@ -621,6 +633,7 @@ class SessionRuntime implements ChatRuntime {
     this.toolConnection = undefined;
     this.toolReadiness = undefined;
     this.toolController = undefined;
+    this.toolSnapshotPending = false;
   }
 
   private stopTurnEvents(): void {
@@ -854,6 +867,7 @@ class SessionRuntime implements ChatRuntime {
 
   /** Tools are optional to conversation availability, but never silently complete. */
   private async startTools(): Promise<void> {
+    if (this.toolSnapshotPending) return;
     this.stopTools();
     if (!this.state.toolCallsEnabled || !this.transport.openToolChanges || !this.transport.readToolCalls ||
         this.state.status !== 'ready' || this.disposed) return;
@@ -861,6 +875,7 @@ class SessionRuntime implements ChatRuntime {
     const generation = this.generation;
     const controller = new AbortController();
     this.toolController = controller;
+    this.toolSnapshotPending = true;
     const current = () => this.isCurrent(generation) && epoch === this.toolEpoch && this.checkIdentity();
     // Keep the last displayed rows while an optional refresh is in flight. A
     // reconnect or retry must not make the transcript collapse before the
@@ -923,6 +938,8 @@ class SessionRuntime implements ChatRuntime {
           this.markToolHistoryUnavailable(liveDuringRead.values());
         } else this.toolFailure(error, liveDuringRead.values());
       }
+    } finally {
+      if (this.toolController === controller) this.toolSnapshotPending = false;
     }
   }
 
@@ -1020,6 +1037,7 @@ class SessionRuntime implements ChatRuntime {
     this.railArrivalOrder = 0;
     this.turns.clear();
     this.cursor = null;
+    this.failedOlderPage = undefined;
     this.newestCursor = null;
     this.restoreDepth = 0;
     this.publish({
@@ -1259,7 +1277,7 @@ class SessionRuntime implements ChatRuntime {
   private noteLiveFeedRecovered(): void {
     const connection = this.connection;
     if (this.disposed || !connection) return;
-    this.retryRecordEvents();
+    this.refreshRecordEventHistory();
     this.liveRecoveryPending = true;
     if (this.liveRecoveryStatusTimer) clearTimeout(this.liveRecoveryStatusTimer);
     const connectedAt = Math.max(Date.now() + LIVE_STABLE_OPEN_MS,
@@ -1492,6 +1510,7 @@ class SessionRuntime implements ChatRuntime {
     this.activityTurnStateAvailable = false;
     this.railArrivalOrder = 0;
     this.cursor = null;
+    this.failedOlderPage = undefined;
     this.newestCursor = null;
     this.restoreDepth = 0;
     this.turns.clear();
@@ -1875,12 +1894,14 @@ class SessionRuntime implements ChatRuntime {
         session: currentSession, agentDisplayName: currentSession?.displayName ?? (sessionNotFound ? undefined : this.state.agentDisplayName),
         provenance: noProvenance, provenanceAvailable: false, activeTurn: undefined,
         ...this.activityStatePatch(),
-        hasOlder, historyError: tail ? historyError : this.state.historyError,
+        hasOlder, historyError: this.failedOlderPage?.error ?? (tail ? historyError : this.state.historyError),
         sessionError, sessionNotFound, conversationError, liveError,
       });
       if (this.connection && !liveError && !lateFeedNeedsCatchUp) this.noteLiveFeedRecovered();
-      else if (!this.connection && liveError) this.noteLiveFeedUnavailable();
-      if (!this.connection || liveError || lateFeedNeedsCatchUp) this.retryRecordEvents();
+      else {
+        if (!this.connection && liveError) this.noteLiveFeedUnavailable();
+        this.refreshRecordEventHistory();
+      }
       void this.startTools();
       void this.startTurnEvents();
       for (const send of sends) {
@@ -1995,16 +2016,16 @@ class SessionRuntime implements ChatRuntime {
 
   loadOlder = async (): Promise<void> => {
     if (this.disposed || !this.checkIdentity() || this.state.status !== 'ready' ||
-      this.state.loadingOlder || this.state.recordEventsLoading) return;
-    if (!this.state.hasOlder || !this.cursor) {
+      this.state.loadingOlder || (this.state.recordEventsLoading && !this.failedOlderPage)) return;
+    const cursor = this.failedOlderPage?.cursor ?? (this.state.hasOlder ? this.cursor : null);
+    if (!cursor) {
       await this.recordEventHistory?.older(Infinity);
       return;
     }
     const generation = this.generation;
-    const cursor = this.cursor;
     const signal = this.controller?.signal;
     if (!signal) return;
-    this.publish({ loadingOlder: true, historyError: undefined });
+    this.publish({ loadingOlder: true });
     try {
       const page = await this.transport.readOlder(this.sessionKey, cursor, signal);
       if (!this.isCurrent(generation) || !this.checkIdentity()) return;
@@ -2016,14 +2037,17 @@ class SessionRuntime implements ChatRuntime {
       this.replaceHistoryRailDenials(page.railDenials ?? []);
       for (const record of page.records) this.put(record);
       this.cursor = page.oldestCursor;
+      this.failedOlderPage = undefined;
       this.restoreDepth++;
-      this.publish({ records: recordsFrom(this.rows), hasOlder: page.hasOlder, loadingOlder: false,
+      this.publish({ records: recordsFrom(this.rows), hasOlder: page.hasOlder, loadingOlder: false, historyError: undefined,
         ...this.activityStatePatch() });
       this.publishTools();
       await this.recordEventHistory?.older(this.recordEventFloor());
     } catch (error) {
       if (!this.isCurrent(generation) || signal.aborted) return;
-      this.publish({ loadingOlder: false, historyError: errorText(error) });
+      const reason = errorText(error);
+      this.failedOlderPage = { cursor, error: reason };
+      this.publish({ loadingOlder: false, historyError: reason });
     }
   };
 

@@ -914,7 +914,7 @@ describe('versioned host composer seam on the real adapter and surface', () => {
       expect(notice.textContent).toContain('Reconnecting…');
       expect(notice.classList.contains('tb-chat-caption-neutral')).toBe(true);
       expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.queryByText(/HTTP 5\d\d/)).toBeNull();
+      expect(screen.getByText('Details', { selector: 'summary' }).closest('details')?.open).toBe(false);
       expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
 
       transport.tailRecoveryGate.resolve();
@@ -1229,9 +1229,9 @@ describe('versioned host composer seam on the real adapter and surface', () => {
     transport.failReadSessionOnce = true;
     installDeclaration(events);
     openChat(transport, 'conversation-a');
-    const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
+    const reconnect = await screen.findByRole('button', { name: /^Retry$/ });
     expect(screen.queryByRole('button', { name: /Connection status/ })).toBeNull();
-    expect(screen.getByText(/Some conversation details are unavailable/)).toBeTruthy();
+    expect(screen.getByText("Some history couldn't load")).toBeTruthy();
     fireEvent.click(reconnect);
     await waitForReady(events, 'conversation-a');
     expect(screen.queryByRole('button', { name: /Connection status/ })).toBeNull();

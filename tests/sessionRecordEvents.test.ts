@@ -58,6 +58,33 @@ describe('session record-event history', () => {
     history.stop();
   });
 
+  it('retains a failed older page across a newest refresh and retries its exact cursor', async () => {
+    let state: Partial<RuntimeState> = {};
+    let attempts = 0;
+    let finish: ((value: RecordEventPage) => void) | undefined;
+    const reads: Array<string | undefined> = [];
+    const history = new SessionRecordEvents('selected', async (_session, before) => {
+      reads.push(before);
+      if (!before) return page([event('retained', 30)], 'opaque-before', true);
+      if (++attempts < 3) throw new Error('Earlier activity failed');
+      return new Promise<RecordEventPage>(resolve => { finish = resolve; });
+    }, patch => { state = { ...state, ...patch }; });
+
+    await history.refresh(Infinity);
+    await history.older(Infinity);
+    expect(state.recordEventsError).toBe('Earlier activity failed');
+    await history.refresh(Infinity);
+    expect(state.recordEventsError).toBe('Earlier activity failed');
+
+    const retry = history.retry(Infinity);
+    expect(reads).toEqual([undefined, 'opaque-before', undefined, 'opaque-before', 'opaque-before']);
+    expect(state.recordEventsError).toBe('Earlier activity failed');
+    finish!(page([event('missing', 20)]));
+    await retry;
+    expect(state.recordEvents?.map(row => row.record.id)).toEqual(['missing', 'retained']);
+    expect(state.recordEventsError).toBeUndefined();
+  });
+
   it('loads 10,000 rows in one batch merge and catches up only the new interval, not retained history', async () => {
     const all = Array.from({ length: 10_120 }, (_, i) => event(String(i + 1).padStart(5, '0'), i + 1));
     let count = 10_000;
