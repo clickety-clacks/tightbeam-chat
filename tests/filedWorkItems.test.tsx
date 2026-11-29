@@ -1123,10 +1123,10 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
         run.reader().sync(range(3, 52), 'newest');
         await flush();
         run.state.failList = true;
-        run.reader().sync(range(1, 52), 'older');
-        await flush();
         run.state.total = 53;
-        run.reader().sync(range(1, 53), 'newest');
+        run.reader().sync(range(3, 53), 'newest');
+        await flush();
+        run.reader().sync(range(1, 53), 'older');
         await flush();
         const older = () => run.list.filter(call => call.before).length;
         const newest = () => run.list.filter(call => !call.before && !call.ids).length;

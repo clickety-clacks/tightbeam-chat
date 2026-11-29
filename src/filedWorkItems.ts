@@ -110,7 +110,8 @@ export class FiledWorkItems {
   private scheduleRetry(): void {
     const owed = this.owedNewest || this.owedRows.size > 0;
     const replay = this.replayDebt();
-    if (!replay) { this.replayDelay = RETRY_AFTER_MS; this.nextReplayAt = -Infinity; }
+    // Reset the replay backoff only once no failed or partial range is remembered at all.
+    if (!this.failedPageRequests.size) { this.replayDelay = RETRY_AFTER_MS; this.nextReplayAt = -Infinity; }
     if (this.controller.signal.aborted || this.retryTimer || (!owed && !replay)) return;
     // Owed reads come 30 s after the last failure or retry (at once for rows shown again after
     // longer). Failed or partial pages keep their own backoff, so one that stays broken costs
