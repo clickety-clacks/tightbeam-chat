@@ -152,6 +152,12 @@ export class FiledWorkItems {
     this.enqueue(async () => {
       const attempts = manual ? new Set<string | undefined>() : undefined;
       const pending = manual ? [...this.failedPageRequests.keys()] : [];
+      // A complete newest response can settle older coverage too.
+      const newest = pending.indexOf(undefined);
+      if (newest > 0) {
+        pending.splice(newest, 1);
+        pending.unshift(undefined);
+      }
       this.manualRetryAttempts = attempts;
       try {
         if (!attempts) await this.runOwedNow();
@@ -162,7 +168,10 @@ export class FiledWorkItems {
             const request = this.failedPageRequests.get(before);
             if (!request || attempts.has(before)) continue;
             this.lastRetryAt = Date.now();
-            await this.page(request.limit, request.rows, before).catch(() => {});
+            const read = before === undefined
+              ? this.page(request.limit, request.rows)
+              : this.readOlderPage(before, request.limit, request.rows, before === this.cursor && !this.cursorPastFloor);
+            await read.catch(() => {});
           }
         }
       } finally {
@@ -362,12 +371,18 @@ export class FiledWorkItems {
       ? this.filed.filter(row => newer(anchor, row) && !newer(oldestDemand, row) && !this.absent.has(row.id))
       : undefined;
     const limit = Math.min(PAGE_LIMIT, Math.max(added.length, span?.length ?? 0));
-    const page = await this.page(limit, (span ?? (canCheckAbsence ? rows : added)).slice(0, limit), before).catch(error => {
+    await this.readOlderPage(before, limit, (span ?? (canCheckAbsence ? rows : added)).slice(0, limit),
+      canCheckAbsence, rows);
+  }
+
+  private async readOlderPage(before: string, limit: number, requested: readonly Position[],
+    canCheckAbsence: boolean, rows = requested): Promise<void> {
+    const page = await this.page(limit, requested, before).catch(error => {
       // A concurrent refresh may already have replaced the failed cursor.
       if (this.cursor === before) this.olderFailed = true;
       throw error;
     });
-    this.olderFailed = false;
+    if (this.cursor === before) this.olderFailed = false;
     if (!page || page.partial || !canCheckAbsence) return;
     const floor = this.cursorAnchor ?? this.floor;
     for (const row of this.missing(rows)) if (floor && newer(row, floor)) this.absent.add(row.id);
@@ -440,7 +455,6 @@ export class FiledWorkItems {
     const keepsHealthyCursor = before === undefined && page.partial && this.cursor && !this.olderFailed;
     if (floorAdvanced && !keepsHealthyCursor) this.floor = oldest;
     const followsCursor = before === this.cursor;
-    if (before !== undefined && followsCursor && !page.partial) this.olderFailed = false;
     const completeTail = before === undefined && !page.partial && !page.hasOlder;
     const nextCursor = page.hasOlder ? page.oldestCursor : null;
     const confirmedEnd = !page.partial && page.items.length === limit ? oldest : undefined;
