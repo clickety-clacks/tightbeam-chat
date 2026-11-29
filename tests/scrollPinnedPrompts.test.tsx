@@ -138,52 +138,34 @@ const translate = (element: HTMLElement | null | undefined) =>
   Number.parseFloat(element?.style.transform.match(/translateY\((-?[\d.e-]+)px\)/)?.[1] ?? 'NaN');
 
 describe('scroll-pinned prompts without scroll timelines', () => {
-  it.each(['', 'Text alongside the photo'])('keeps a prompt photo available in the settled summary (%j)', text => {
+  it.each(['', 'Text alongside the photo'])('shows a prompt photo as an [image] placeholder when pinned, never a thumbnail (%j)', text => {
+    // Mike: pinned prompts are text only; an attached image is an '[image]' placeholder.
     const photo = { filename: 'sample.png', mimeType: 'image/png', data: 'YQ==' };
     render(<MessageAttachments attachments={[photo]} />, { container: rows.get('A')! });
     mount({}, prompts.map(prompt => prompt.scrollKey === 'A' ? { ...prompt, text } : prompt));
     scrollTo(500);
-    const strip = slotFor('A')!.querySelector<HTMLElement>('.tb-chat-pinned-photos')!;
-    const thumbnail = strip.querySelector('button')!;
-    expect(thumbnail.getAttribute('aria-label')).toBe('Enlarge Image: sample.png');
-    expect(thumbnail.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,YQ==');
-    expect(strip.hasAttribute('inert')).toBe(false);
-    fireEvent.click(thumbnail);
-    expect(screen.getByRole('dialog', { name: 'Image: sample.png' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Close image preview' }));
-    expect(document.activeElement).toBe(thumbnail);
-    scrollTo(90);
-    expect(strip.hasAttribute('inert')).toBe(true);
+    const slot = slotFor('A')!;
+    expect(slot.hasAttribute('data-pinned')).toBe(true);
+    const summary = slot.querySelector<HTMLElement>('.tb-chat-pinned-summary-text')!;
+    expect(summary.textContent).toBe(text ? `${text} [image]` : '[image]');
+    expect(summary.querySelectorAll('.tb-chat-pinned-image-placeholder')).toHaveLength(1);
+    expect(slot.querySelector('.tb-chat-pinned-summary img, .tb-chat-pinned-photos')).toBeNull();
   });
 
-  it('reuses a delayed authorized photo without changing the measured summary', async () => {
-    let resolve!: (blob: Blob) => void;
-    const read = vi.fn(() => new Promise<Blob>(done => { resolve = done; }));
-    vi.stubGlobal('URL', Object.assign(class extends URL {}, {
-      createObjectURL: () => 'blob:pinned-photo', revokeObjectURL: vi.fn(),
-    }));
+  it('counts every attached photo, and updates the placeholders when one arrives while pinned', async () => {
     render(<MessageAttachments attachments={[
-      { filename: 'ready.png', mimeType: 'image/png', data: 'YQ==' },
-      { assetId: 'photo', filename: 'sample.png', mimeType: 'image/png', size: 1 },
-    ]} readAttachment={read} />, { container: rows.get('A')! });
-    const handle = createRef<ScrollPinnedPromptsHandle>();
-    render(<ScrollPinnedPrompts ref={handle} prompts={prompts} viewport={{ current: viewport }}
-      getRow={key => rows.get(key)} onJump={() => {}} onDismiss={() => {}} />, { container: root });
+      { filename: 'one.png', mimeType: 'image/png', data: 'YQ==' },
+      { filename: 'two.png', mimeType: 'image/png', data: 'YQ==' },
+    ]} />, { container: rows.get('A')! });
+    mount({}, prompts.map(prompt => prompt.scrollKey === 'A' ? { ...prompt, text: 'Two photos' } : prompt));
     scrollTo(500);
-    const strip = slotFor('A')!.querySelector<HTMLElement>('.tb-chat-pinned-photos')!;
-    expect(strip.hidden).toBe(false);
-    expect(strip.querySelectorAll('button')).toHaveLength(1);
-    const readyThumbnail = strip.querySelector('button')!;
-    fireEvent.click(readyThumbnail);
-    expect(screen.getByRole('dialog', { name: 'Image: ready.png' })).toBeTruthy();
-    const settled = handle.current?.settledBottom('A');
-    await act(async () => { await Promise.resolve(); resolve(new Blob(['x'], { type: 'image/png' })); });
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(strip.querySelectorAll('img')[1]?.getAttribute('src')).toBe('blob:pinned-photo');
-    fireEvent.keyDown(document, { key: 'Escape' });
-    expect(strip.querySelector('button')).toBe(readyThumbnail);
-    expect(document.activeElement).toBe(readyThumbnail);
-    expect(handle.current?.settledBottom('A')).toBe(settled);
+    const summary = () => slotFor('A')!.querySelector<HTMLElement>('.tb-chat-pinned-summary-text')!;
+    expect(summary().textContent).toBe('Two photos [image] [image]');
+    const arriving = document.createElement('figure');
+    arriving.className = 'tb-chat-image-attachment';
+    rows.get('A')!.append(arriving);
+    await act(async () => { await Promise.resolve(); });
+    expect(summary().textContent).toBe('Two photos [image] [image] [image]');
   });
 
   it('remeasures compressed text when the pane crosses the line-cap breakpoint', () => {

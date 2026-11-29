@@ -1,4 +1,3 @@
-import { openAttachmentPreview } from './MessageAttachments';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import {
   effectiveSummaryHeight, pinnedPromptBreakpoints, pinnedPromptFrameAt, pinnedPromptKeyframes,
@@ -122,7 +121,6 @@ interface SlotElements {
   body?: HTMLDivElement;
   full?: HTMLDivElement;
   summary?: HTMLDivElement;
-  photos?: HTMLDivElement;
   /** The original row the full layer was copied from. */
   copiedFrom?: HTMLElement;
   copyObserver?: MutationObserver;
@@ -152,52 +150,22 @@ function promptPhotos(row: HTMLElement) {
   return Array.from(row.querySelectorAll<HTMLElement>('.tb-chat-image-attachment'));
 }
 
-function photoTrigger(photo: HTMLElement | undefined) {
-  return photo?.querySelector<HTMLButtonElement>('.tb-chat-image-preview-trigger');
-}
-
-function syncPhotoStrip(row: HTMLElement, strip: HTMLElement) {
-  const photos = promptPhotos(row);
-  strip.hidden = photos.length === 0;
-  const thumbnails = photos.map(photo => {
-    const trigger = photoTrigger(photo);
-    const image = trigger?.querySelector('img');
-    return { trigger, image, label: trigger?.getAttribute('aria-label') ??
-      photo.querySelector('[aria-label]')?.getAttribute('aria-label') ?? 'Photo' };
-  });
-  let changed = false;
-  thumbnails.forEach(({ trigger, image, label }, index) => {
-    const child = strip.children[index];
-    // Keep a ready sibling's button connected while another photo loads. It may
-    // be the focus return target for a preview that is currently open.
-    if (child?.getAttribute('aria-label') === label &&
-      child.querySelector('img')?.getAttribute('src') === image?.getAttribute('src')) return;
-    let replacement: HTMLElement;
-    if (trigger && image) {
-      const thumbnail = document.createElement('button');
-      thumbnail.type = 'button';
-      thumbnail.setAttribute('aria-haspopup', 'dialog');
-      thumbnail.append(image.cloneNode(false));
-      thumbnail.addEventListener('click', () => {
-        const original = photoTrigger(promptPhotos(row)[index]);
-        if (original) openAttachmentPreview(original, thumbnail);
-      });
-      replacement = thumbnail;
-    } else {
-      replacement = document.createElement('span');
-      replacement.setAttribute('role', 'img');
-      replacement.textContent = 'Photo';
-    }
-    replacement.setAttribute('aria-label', label);
-    if (child) child.replaceWith(replacement);
-    else strip.append(replacement);
-    changed = true;
-  });
-  while (strip.children.length > thumbnails.length) {
-    strip.lastElementChild?.remove();
-    changed = true;
+/**
+ * A pinned prompt is text only (Mike, i5088): each attached photo is an inline '[image]'
+ * placeholder after the text, inside the same line cap. A photo-only prompt is '[image]'.
+ */
+export function fillPinnedSummary(element: HTMLElement, text: string, images: number): void {
+  const parts: Node[] = [];
+  const trimmed = text.replace(/\s+$/, '');
+  if (trimmed) parts.push(document.createTextNode(trimmed));
+  for (let image = 0; image < images; image++) {
+    if (parts.length) parts.push(document.createTextNode(' '));
+    const placeholder = document.createElement('span');
+    placeholder.className = 'tb-chat-pinned-image-placeholder';
+    placeholder.textContent = '[image]';
+    parts.push(placeholder);
   }
-  return changed;
+  element.replaceChildren(...parts);
 }
 
 function copyBubble(row: HTMLElement): HTMLElement {
@@ -358,25 +326,23 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     probe.style.padding = `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`;
     // More lines than the cap: the clamp in style.css limits them to the cap.
     (probe.firstElementChild as HTMLElement).textContent = Array.from({ length: lines + 1 }, () => 'M').join('\n');
-    (probe.lastElementChild as HTMLElement).hidden = true;
     return probe.getBoundingClientRect().height;
   }, []);
 
-  /** Measure the smaller, clamped text and any photo strip at the bubble's own width. */
+  /** Measure the smaller, clamped text, with any photo placeholders, at the bubble's own width. */
   const summaryFor = useCallback((row: HTMLElement, width: number, text: string, lines: number) => {
     const probe = measure.current;
     const style = getComputedStyle(row);
     const padding = `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`;
-    const photos = promptPhotos(row).length;
-    const key = `${lines}\u0000${photos}\u0000${width}\u0000${padding}\u0000${style.fontSize}\u0000${text}`;
+    const images = promptPhotos(row).length;
+    const key = `${lines}\u0000${images}\u0000${width}\u0000${padding}\u0000${style.fontSize}\u0000${text}`;
     const cached = summaries.current.get(row);
     if (cached?.key === key) return cached;
     if (!probe) return undefined;
     probe.style.width = `${width}px`;
     probe.style.padding = padding;
     const probeText = probe.firstElementChild as HTMLElement;
-    probeText.textContent = text;
-    (probe.lastElementChild as HTMLElement).hidden = photos === 0;
+    fillPinnedSummary(probeText, text, images);
     const summaryStyle = getComputedStyle(probeText);
     const lineHeight = Number.parseFloat(summaryStyle.lineHeight) ||
       (Number.parseFloat(summaryStyle.fontSize) || 0) * 1.5;
@@ -524,7 +490,13 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       const bubble = copyBubble(row);
       bubble.style.width = `${current()?.width ?? row.getBoundingClientRect().width}px`;
       slot.full!.replaceChildren(bubble);
-      if (slot.photos && syncPhotoStrip(row, slot.photos)) scheduleRefresh.current();
+      const summaryText = slot.summary?.firstElementChild as HTMLElement | null | undefined;
+      if (summaryText && prompt) {
+        const before = summaryText.textContent;
+        fillPinnedSummary(summaryText, prompt.text, promptPhotos(row).length);
+        // A photo arriving or leaving changes the summary's text, so measure it again.
+        if (summaryText.textContent !== before) scheduleRefresh.current();
+      }
     };
     copy();
     slot.copiedFrom = row;
@@ -566,10 +538,6 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       const index = byIdentity.get(identity);
       const frame = index === undefined ? undefined : pinnedPromptFrameAt(scrollTop, measured, index, options);
       const pinned = frame !== undefined;
-      const photoStripInactive = !frame || frame.fade < .5;
-      if (slot.photos && !slot.photos.hidden && slot.photos.hasAttribute('inert') !== photoStripInactive) {
-        slot.photos.toggleAttribute('inert', photoStripInactive);
-      }
       if (!source) writeFrame(identity, slot, scrollTop);
       else {
         const byPinState = pinned && slot.animatedRow && slot.animatedRowHasMedia === false ? slot.animatedRow : undefined;
@@ -634,29 +602,8 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       event.preventDefault();
       event.stopPropagation();
       // Keep the layer transparent to pointer input so wheels and touch pans
-      // scroll natively. Only a completed click needs to be routed to the copy.
-      const hit = (button: HTMLButtonElement | null | undefined) => {
-        const rect = button?.getBoundingClientRect();
-        return rect && rect.width > 0 && rect.height > 0 &&
-          event.clientX >= rect.left && event.clientX <= rect.right &&
-          event.clientY >= rect.top && event.clientY <= rect.bottom;
-      };
-      const slot = slots.current.get(identity);
-      if (frame.fade >= .5) {
-        const thumbnail = slot?.photos && Array.from(slot.photos.querySelectorAll('button')).find(hit);
-        if (thumbnail) {
-          thumbnail.click();
-          return;
-        }
-      } else if (slot?.copiedFrom && slot.full) {
-        const photoIndex = promptPhotos(slot.full).findIndex(photo => hit(photoTrigger(photo)));
-        const original = photoTrigger(promptPhotos(slot.copiedFrom)[photoIndex]);
-        const jump = slot.slot?.querySelector<HTMLButtonElement>('.tb-chat-pinned-jump');
-        if (original && jump) {
-          openAttachmentPreview(original, jump);
-          return;
-        }
-      }
+      // scroll natively. Only a completed click needs to be routed to the copy, and a
+      // pinned copy is text only, so a tap on it means "take me to the original".
       onJumpRef.current(prompt);
       return;
     }
@@ -736,13 +683,13 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
 
   // Ref callbacks are kept per slot part so React does not detach and reattach them on every render.
   const slotRefs = useRef(new Map<string, (element: HTMLDivElement | null) => void>());
-  const slotRef = (identity: string, part: 'slot' | 'body' | 'full' | 'summary' | 'photos') => {
+  const slotRef = (identity: string, part: 'slot' | 'body' | 'full' | 'summary') => {
     const cacheKey = `${part}\u0000${identity}`;
     let callback = slotRefs.current.get(cacheKey);
     if (!callback) slotRefs.current.set(cacheKey, callback = attachSlotPart(identity, part));
     return callback;
   };
-  const attachSlotPart = (identity: string, part: 'slot' | 'body' | 'full' | 'summary' | 'photos') => (element: HTMLDivElement | null) => {
+  const attachSlotPart = (identity: string, part: 'slot' | 'body' | 'full' | 'summary') => (element: HTMLDivElement | null) => {
     let slot = slots.current.get(identity);
     if (!slot) {
       if (!element) return;
@@ -757,7 +704,7 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       releaseRow(slot);
       slot.copyObserver?.disconnect();
       slots.current.delete(identity);
-      for (const name of ['slot', 'body', 'full', 'summary', 'photos']) slotRefs.current.delete(`${name}\u0000${identity}`);
+      for (const name of ['slot', 'body', 'full', 'summary']) slotRefs.current.delete(`${name}\u0000${identity}`);
     } else {
       slot[part] = undefined;
     }
@@ -766,7 +713,6 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
   return <div ref={layer} className="tb-chat-pinned-layer">
     <div ref={measure} className="tb-chat-pinned-summary tb-chat-pinned-summary-measure" aria-hidden="true">
       <div className="tb-chat-pinned-summary-text" />
-      <div className="tb-chat-pinned-photos" hidden />
     </div>
     {mounted.map(identity => {
       const prompt = promptsByIdentity.current.get(identity);
@@ -778,7 +724,6 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
             <div ref={slotRef(identity, 'full')} className="tb-chat-pinned-full" aria-hidden="true" inert />
             <div ref={slotRef(identity, 'summary')} className="tb-chat-pinned-summary">
               <div className="tb-chat-pinned-summary-text" aria-hidden="true" inert>{prompt.text}</div>
-              <div ref={slotRef(identity, 'photos')} className="tb-chat-pinned-photos" hidden inert />
             </div>
             <button type="button" className="tb-chat-pinned-jump" aria-label="Jump to user prompt"
               aria-controls={prompt.targetId} onClick={() => onJump(prompt)} />
