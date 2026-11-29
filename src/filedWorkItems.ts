@@ -8,6 +8,8 @@ const PAGE_LIMIT = 50;
 // This is the one retry for list reads: the newest list and the visible-pill resync after a
 // reconnect share it, and a pending newest retry stands in for a resync.
 const RETRY_AFTER_MS = 30_000;
+/** A failed or partial page that keeps failing is re-read ever less often, up to this. */
+const REPLAY_MAX_MS = 600_000;
 const WATCH_WAIT_MS = 1_500;
 type Position = { readonly at: number; readonly id: string };
 const newer = (a: Position, b: Position) => a.at > b.at || (a.at === b.at && a.id > b.id);
@@ -54,6 +56,8 @@ export class FiledWorkItems {
   private owedNewest = false;
   /** When the last list retry was sent; retries stay 30 s apart. */
   private lastRetryAt = -Infinity;
+  /** The wait before the next automatic re-read of failed or partial pages alone. */
+  private replayDelay = RETRY_AFTER_MS;
   /** A retry read is queued or in flight. */
   private retrying = false;
   /** When a list read last failed. */
@@ -102,15 +106,32 @@ export class FiledWorkItems {
 
   /** One timer for every owed list read: the newest list, and visible rows a resync could not read. */
   private scheduleRetry(): void {
-    if (this.controller.signal.aborted || this.retryTimer || (!this.owedNewest && !this.owedRows.size)) return;
+    const owed = this.owedNewest || this.owedRows.size > 0;
+    const replay = this.replayDebt();
+    if (!replay) this.replayDelay = RETRY_AFTER_MS;
+    if (this.controller.signal.aborted || this.retryTimer || (!owed && !replay)) return;
     // Thirty seconds after the last failure or retry; at once for rows shown again after longer.
-    const delay = Math.max(0, Math.max(this.lastFailureAt, this.lastRetryAt) + RETRY_AFTER_MS - Date.now());
+    // A failed or partial page alone backs off, so one that stays broken costs ever fewer reads.
+    const wait = owed ? RETRY_AFTER_MS : this.replayDelay;
+    const delay = Math.max(0, Math.max(this.lastFailureAt, this.lastRetryAt) + wait - Date.now());
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
       if (this.controller.signal.aborted) return;
-      if (!this.owedNewest && !this.visibleOwed().length) return;
-      this.runOwed();
+      const replayNow = this.pageVisible() && this.replayDebt();
+      if (!this.owedNewest && !this.visibleOwed().length && !replayNow) return;
+      // A failed or partial page re-reads its own range, as the explicit Retry does.
+      if (replayNow) this.runOwed(true, true);
+      else this.runOwed();
     }, delay);
+  }
+
+  /** Failed or partial pages whose rows the strip still lacks, with a remembered request to repeat. */
+  private replayDebt(): boolean {
+    return this.hasFailedCoverage && this.failedPageRequests.size > 0;
+  }
+
+  private pageVisible(): boolean {
+    return this.visibleNow?.().pageVisible ?? true;
   }
 
   private cancelRetry(): void {
@@ -125,7 +146,7 @@ export class FiledWorkItems {
 
   /** Pills came into view; owed rows among them get the shared retry again. */
   visibleChanged(): void {
-    if (this.visibleOwed().length) this.scheduleRetry();
+    if (this.visibleOwed().length || (this.pageVisible() && this.replayDebt())) this.scheduleRetry();
   }
 
   /** The pills store asks: a pending list retry will read this row, so it should not read it alone. */
@@ -146,7 +167,7 @@ export class FiledWorkItems {
     this.runOwed(true);
   }
 
-  private runOwed(manual = false): void {
+  private runOwed(manual = false, automatic = false): void {
     this.failedAt = -Infinity;
     this.retrying = true;
     this.enqueue(async () => {
@@ -180,6 +201,9 @@ export class FiledWorkItems {
       } finally {
         this.manualRetryAttempts = undefined;
         this.retrying = false;
+        if (automatic) this.replayDelay = this.replayDebt() ? Math.min(this.replayDelay * 2, REPLAY_MAX_MS) : RETRY_AFTER_MS;
+        // Re-arm from the outcome of this pass, not from a timer a failure armed midway.
+        this.cancelRetry();
         this.scheduleRetry();
       }
     }, !manual);
@@ -406,6 +430,10 @@ export class FiledWorkItems {
     const byId = new Map((previous?.rows ?? []).map(row => [row.id, row]));
     for (const row of rows) byId.set(row.id, row);
     this.failedPageRequests.set(before, { limit: Math.max(previous?.limit ?? 0, limit), rows: [...byId.values()] });
+    // Pills-only failures recover on their own too, starting 30 s from now; a pass in progress
+    // re-arms when it ends.
+    this.lastFailureAt = Math.max(this.lastFailureAt, Date.now());
+    if (!this.retrying) this.scheduleRetry();
   }
 
   private async page(limit: number, rows: readonly Position[], before?: string): Promise<FiledWorkItemPage | undefined> {

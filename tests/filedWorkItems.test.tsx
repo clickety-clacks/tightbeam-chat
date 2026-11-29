@@ -643,7 +643,7 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
     const live = { item: 0, turn: 0 };
     const state = { failList: false, total: 3, subset: true, only: undefined as number[] | undefined, hasOlder: false,
       partialIds: undefined as string[] | undefined, hold: undefined as Promise<void> | undefined,
-      omit: [] as string[], closed: [] as string[], older: [] as number[] };
+      omit: [] as string[], closed: [] as string[], older: [] as number[], failOlder: false };
     const warnings: boolean[] = [];
     const summary = (n: number): WorkItemSummary => ({ ...item(n), started: true, holders: ['agent:a'],
       ...(state.closed.includes(`wi_${n}`) ? { state: 'closed' as const, rowVersion: 2 } : {}),
@@ -672,6 +672,7 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       if (options.ids && state.partialIds) {
         return { items: options.ids.filter(id => state.partialIds!.includes(id)).map(id => summary(Number(id.slice(3)))), oldestCursor: null, hasOlder: false, partial: true as const };
       }
+      if (options.before && state.failOlder) throw new Error('unavailable');
       if (options.before) return { items: state.older.map(summary), oldestCursor: null, hasOlder: false };
       const rows = options.ids ? options.ids.map(id => summary(Number(id.slice(3))))
         : (state.only ?? Array.from({ length: Math.min(options.limit, state.total) }, (_, k) => state.total - k)).map(summary);
@@ -1019,6 +1020,101 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       expect(run.warnings.at(-1)).toBe(false);
       expect([run.list.length, run.live.item, run.live.turn]).toEqual([5, 0, 0]);
     } finally { run.stop(); }
+  });
+
+  describe('pills-only failures recover without a Retry tap', () => {
+    it('re-reads a partial newest page at 30 s and stops once it is complete', async () => {
+      const run = wired();
+      try {
+        run.state.omit = ['wi_1'];
+        run.reader().sync(range(1, 3), 'newest');
+        await flush();
+        expect(run.kinds()).toEqual(['list:3']);
+        expect(run.warnings.at(-1)).toBe(true);
+        expect(shown(run.pills)).toEqual(['wi_3', 'wi_2']);
+        run.state.omit = [];
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(run.list).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(run.kinds()).toEqual(['list:3', 'list:3']);
+        expect(run.warnings.at(-1)).toBe(false);
+        expect(shown(run.pills)).toEqual(['wi_3', 'wi_2', 'wi_1']);
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect([run.list.length, run.live.item, run.live.turn]).toEqual([2, 0, 0]);
+      } finally { run.stop(); }
+    });
+
+    it('re-reads a failed older page at 30 s from its own cursor', async () => {
+      const run = wired();
+      try {
+        run.state.total = 52;
+        run.state.hasOlder = true;
+        run.state.older = [2, 1];
+        run.reader().sync(range(3, 52), 'newest');
+        await flush();
+        run.state.failOlder = true;
+        run.reader().sync(range(1, 52), 'older');
+        await flush();
+        const label = () => run.list.map(call => call.before ? `older:${call.limit}` : `list:${call.limit}`);
+        expect(label()).toEqual(['list:50', 'older:2']);
+        expect(run.warnings.at(-1)).toBe(true);
+        run.state.failOlder = false;
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(label()).toEqual(['list:50', 'older:2', 'older:2']);
+        expect(run.warnings.at(-1)).toBe(false);
+        expect(shown(run.pills)).toContain('wi_1');
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect([run.list.length, run.live.item, run.live.turn]).toEqual([3, 0, 0]);
+      } finally { run.stop(); }
+    });
+
+    it('backs off a page that stays partial to one read per ten minutes', async () => {
+      const run = wired();
+      try {
+        run.state.omit = ['wi_1'];
+        run.reader().sync(range(1, 3), 'newest');
+        await flush();
+        const at: number[] = [];
+        const start = Date.now();
+        let seen = run.list.length;
+        for (let t = 0; t < 2_000_000; t += 1_000) {
+          await vi.advanceTimersByTimeAsync(1_000);
+          if (run.list.length !== seen) { at.push(Date.now() - start); seen = run.list.length; }
+        }
+        // 30 s, then doubling to the 600 s ceiling.
+        expect(at).toEqual([30_000, 90_000, 210_000, 450_000, 930_000, 1_530_000]);
+        expect(run.warnings.at(-1)).toBe(true);
+        expect([run.live.item, run.live.turn]).toEqual([0, 0]);
+      } finally { run.stop(); }
+    });
+
+    it('waits while the page is hidden and re-reads once it is shown', async () => {
+      const run = wired();
+      try {
+        run.state.omit = ['wi_1'];
+        run.reader().sync(range(1, 3), 'newest');
+        await flush();
+        run.pills.setVisible(ids(), false);
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(run.list).toHaveLength(1);
+        run.state.omit = [];
+        run.pills.setVisible(ids(), true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(run.kinds()).toEqual(['list:3', 'list:3']);
+        expect(run.warnings.at(-1)).toBe(false);
+      } finally { run.stop(); }
+    });
+
+    it('keeps the newest-list failure on its 30 s cadence', async () => {
+      const run = wired();
+      try {
+        run.state.failList = true;
+        run.reader().sync(range(1, 3), 'newest');
+        await flush();
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(run.list).toHaveLength(4);
+      } finally { run.stop(); }
+    });
   });
 
   it('keeps a turn burst at one item read per window while a list retry is pending', async () => {
