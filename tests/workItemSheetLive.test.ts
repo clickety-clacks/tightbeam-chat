@@ -68,13 +68,13 @@ function harness(options: { manual?: boolean } = {}) {
     readSession: async (key) => answer(`session ${key}`, () => rows.sessions.get(key)),
   };
   const items: { summary: WorkItemSummary; seen: number }[] = [];
-  let rebuilds = 0;
+  let rereads = 0;
   let seen = 3;
   const names = new AgentNames();
   names.set('agent:a', 'Agent A');
   names.set('agent:b', 'Agent B');
   const live = new WorkItemSheetLive({ id: ID, reads, names, onItem: (item, at) => items.push({ summary: item, seen: at }),
-    changesSeen: () => seen, onRebuild: () => { rebuilds += 1; },
+    changesSeen: () => seen, onRead: () => { rereads += 1; },
     itemTitle: (id) => id === OTHER ? 'Product: Other' : undefined });
   const send = (className: string, refs: WorkItemSheetNotice['refs'], via: WorkItemSheetNotice['via'] = 'session') =>
     live.receive({ className, refs, via });
@@ -82,7 +82,7 @@ function harness(options: { manual?: boolean } = {}) {
   const view = () => live.getSnapshot();
   const group = (holder: string) => view().data?.groups.find(row => row.holder === holder);
   return { live, calls, pending, rows, items, send, settle, view, group, names, failing,
-    rebuilds: () => rebuilds, setSeen: (value: number) => { seen = value; } };
+    rereads: () => rereads, setSeen: (value: number) => { seen = value; } };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -232,170 +232,155 @@ describe('order and lifetime', () => {
     expect(run.calls).toEqual(['wake w_a']);
   });
 
-  it('after a lost subscription, voids pending reads and rebuilds once, after readiness', async () => {
+  it('after a lost subscription, voids pending reads and reads the dialog once, after readiness', async () => {
     const run = harness({ manual: true });
     run.live.setBase(opening());
     run.send('wake.canceled', { wakeId: 'w_a', sessionKey: 'agent:a' });
     await run.settle();
     run.live.lost();
-    expect(run.view().paused).toBe(true);
     run.pending[0].answer.resolve(wait('w_a', { state: 'canceled', rowVersion: 9 }));
-    run.send('wake.canceled', { wakeId: 'w_a', sessionKey: 'agent:a' });
     await run.settle(1_000);
     expect(run.calls).toEqual(['wake w_a']);
-    expect(run.group('agent:a')!.stale).toBeUndefined();
-    expect(run.rebuilds()).toBe(0);
-
+    expect(run.group('agent:a')!.steps[0]).toMatchObject({ kind: 'wait' });
+    expect(run.rereads()).toBe(0);
     run.live.ready();
     run.live.ready();
-    expect(run.rebuilds()).toBe(1);
-    // Notices while the recovery read runs are kept for after it.
+    expect(run.rereads()).toBe(1);
+    // Notices while the dialog read runs are kept for after it.
     run.send('wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
     await run.settle(1_000);
     expect(run.calls).toEqual(['wake w_a']);
     run.live.setBase(opening(), run.live.currentGeneration());
-    expect(run.view().paused).toBe(false);
     await run.settle();
     expect(run.calls).toEqual(['wake w_a', 'wake w_a']);
     run.live.ready();
-    expect(run.rebuilds()).toBe(1);
+    expect(run.rereads()).toBe(1);
   });
 
-  it('keeps an opening read that began before a loss marked, and rebuilds it once confirmed', async () => {
+  it('reads once more after readiness when the opening read began before a loss', () => {
     const run = harness();
     const startedIn = run.live.currentGeneration();
     run.live.lost();
     run.live.ready();
-    expect(run.rebuilds()).toBe(0);
+    expect(run.rereads()).toBe(0);
     run.live.setBase(opening(), startedIn);
-    expect(run.view().paused).toBe(true);
-    expect(run.rebuilds()).toBe(1);
+    expect(run.rereads()).toBe(1);
   });
 
-  it('waits until shown to rebuild', async () => {
+  it('waits until shown to read after a reconnect', () => {
     const run = harness();
     run.live.setBase(opening());
     run.live.setActive(false);
     run.live.lost();
     run.live.ready();
-    expect(run.rebuilds()).toBe(0);
+    expect(run.rereads()).toBe(0);
     run.live.setActive(true);
-    expect(run.rebuilds()).toBe(1);
+    expect(run.rereads()).toBe(1);
   });
 });
 
-describe('a reader-requested refresh', () => {
-  it('runs the bounded read once, refuses taps while it runs, and drops a record read begun before it', async () => {
-    const run = harness({ manual: true });
+describe('the 30-second read', () => {
+  it('repeats the dialog read every 30 seconds while shown', async () => {
+    const run = harness();
     run.live.setBase(opening());
+    await run.settle(29_999);
+    expect(run.rereads()).toBe(0);
+    await run.settle(1);
+    expect(run.rereads()).toBe(1);
+    // No second read is started while one runs.
+    await run.settle(60_000);
+    expect(run.rereads()).toBe(1);
+    run.live.setBase(opening(), run.live.currentGeneration());
+    await run.settle(30_000);
+    expect(run.rereads()).toBe(2);
+    expect(run.calls).toEqual([]);
+  });
+
+  it('reads nothing while hidden or closed, and resumes when shown', async () => {
+    const run = harness();
+    run.live.setBase(opening());
+    await run.settle(10_000);
+    run.live.setActive(false);
+    await run.settle(120_000);
+    expect(run.rereads()).toBe(0);
+    run.live.setActive(true);
+    expect(run.rereads()).toBe(1);
+    run.live.setBase(opening(), run.live.currentGeneration());
+    run.live.setActive(false);
+    await run.settle(5_000);
+    run.live.setActive(true);
+    // Shown again before the next one is due: it keeps its time.
+    expect(run.rereads()).toBe(1);
+    await run.settle(25_000);
+    expect(run.rereads()).toBe(2);
+    run.live.setBase(opening(), run.live.currentGeneration());
+    run.live.dispose();
+    await run.settle(120_000);
+    expect(run.rereads()).toBe(2);
+  });
+
+  it('keeps what is shown when a read fails, and tries again on the next cycle', async () => {
+    const run = harness();
+    run.live.setBase(opening());
+    const shown = run.view().data;
+    await run.settle(30_000);
+    expect(run.rereads()).toBe(1);
+    run.live.readFailed(run.live.currentGeneration());
+    expect(run.view().data).toEqual(shown);
+    await run.settle(29_999);
+    expect(run.rereads()).toBe(1);
+    await run.settle(1);
+    expect(run.rereads()).toBe(2);
+  });
+
+  it('takes a wait a notice already read in this cycle instead of reading it again', async () => {
+    const run = harness();
+    run.live.setBase(opening());
+    run.rows.waits.set('w_a', wait('w_a', { reason: 'Read for the notice', rowVersion: 2 }));
     run.send('wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
     await run.settle();
     expect(run.calls).toEqual(['wake w_a']);
-    expect(run.live.refresh()).toBe(true);
-    expect(run.view().refreshing).toBe(true);
-    expect(run.live.refresh()).toBe(false);
-    expect(run.rebuilds()).toBe(1);
-    run.pending[0].answer.resolve(wait('w_a', { reason: 'Older than the refresh', rowVersion: 9 }));
+    await run.settle(30_000);
+    expect(run.rereads()).toBe(1);
+    expect(await run.live.reuse('wake w_a')).toMatchObject({ reason: 'Read for the notice' });
+    // Once only, and never a record no notice read.
+    expect(run.live.reuse('wake w_a')).toBeUndefined();
+    expect(run.live.reuse('wake w_other')).toBeUndefined();
+  });
+
+  it('reads again a wait with a newer notice not yet read', async () => {
+    const run = harness();
+    run.live.setBase(opening());
     run.send('wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
-    await run.settle(1_000);
-    expect(run.calls).toEqual(['wake w_a']);
-    run.live.setBase(opening(), run.live.currentGeneration());
-    expect(run.view().refreshing).toBe(false);
-    expect(run.group('agent:a')!.steps[0]).toMatchObject({ reason: 'Check back' });
-    // The notice that came during the refresh is read after it, once.
     await run.settle();
-    expect(run.calls).toEqual(['wake w_a', 'wake w_a']);
-  });
-
-  it('is refused while the subscription is gone, and re-enabled when the read fails', () => {
-    const run = harness();
-    run.live.setBase(opening());
-    run.live.lost();
-    expect(run.live.refresh()).toBe(false);
-    expect(run.rebuilds()).toBe(0);
-    run.live.ready();
-    expect(run.rebuilds()).toBe(1);
-    run.live.setBase(opening(), run.live.currentGeneration());
-    expect(run.live.refresh()).toBe(true);
-    run.live.rebuildFailed();
-    expect(run.view().refreshing).toBe(false);
-    expect(run.live.refresh()).toBe(true);
-    expect(run.rebuilds()).toBe(3);
-  });
-
-  it('marks the more-agents count as changed when a notice raised it', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    expect(run.view().data!.moreHoldersChanged).toBeUndefined();
-    run.rows.cards.set('asg_new', { id: 'asg_new', open: true, workItemId: ID, holderKey: 'agent:new', rowVersion: 1 });
-    run.send('assignment.opened', { assignmentId: 'asg_new', workItemId: ID }, 'item');
-    await run.settle();
-    expect(run.view().data).toMatchObject({ moreHolders: 1, moreHoldersChanged: true });
+    await run.settle(29_700);
+    run.send('wake.fired', { wakeId: 'w_a', sessionKey: 'agent:a' });
+    await run.settle(50);
+    expect(run.rereads()).toBe(1);
+    expect(run.live.reuse('wake w_a')).toBeUndefined();
   });
 });
 
-describe('a failed read', () => {
+describe('a failed record read', () => {
   it.each([
-    ['assignment asg_b', 'assignment.closed', { assignmentId: 'asg_b', sessionKey: 'agent:b' }, 'agent:b'],
-    ['wake w_a', 'wake.fired', { wakeId: 'w_a', sessionKey: 'agent:a' }, 'agent:a'],
-    ['turn 30', 'turn.started', { turnSeq: 30, sessionKey: 'agent:a', assignmentId: 'asg_a' }, 'agent:a'],
-    ['session agent:b', 'session.retired', { sessionKey: 'agent:b' }, 'agent:b'],
-  ] as const)('of %s marks only the group it would have updated, and is not retried', async (key, className, refs, holder) => {
+    ['assignment asg_b', 'assignment.closed', { assignmentId: 'asg_b', sessionKey: 'agent:b' }],
+    ['wake w_a', 'wake.fired', { wakeId: 'w_a', sessionKey: 'agent:a' }],
+    ['turn 30', 'turn.started', { turnSeq: 30, sessionKey: 'agent:a', assignmentId: 'asg_a' }],
+    ['session agent:b', 'session.retired', { sessionKey: 'agent:b' }],
+    ['question dr_1', 'decision_request.ruled', { decisionRequestId: 'dr_1' }],
+  ] as const)('of %s changes nothing shown and waits for the next cycle', async (key, className, refs) => {
     const run = harness();
     run.live.setBase(opening());
+    const shown = run.view().data;
     run.failing.add(key);
     run.send(className, refs);
     await run.settle();
     expect(run.calls).toEqual([key]);
-    expect(run.group(holder)).toMatchObject({ stale: true });
-    const other = holder === 'agent:a' ? 'agent:b' : 'agent:a';
-    expect(run.group(other)!.stale).toBeUndefined();
-    await run.settle(130_000);
+    expect(run.view().data).toEqual(shown);
+    await run.settle(29_000);
     expect(run.calls).toEqual([key]);
-  });
-
-  it('of a question marks the questions, and a later answer for the key clears it', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    run.failing.add('question dr_1');
-    run.send('decision_request.ruled', { decisionRequestId: 'dr_1' });
-    await run.settle();
-    expect(run.view().data!.questionsStale).toBe(true);
-    run.failing.delete('question dr_1');
-    run.send('decision_request.ruled', { decisionRequestId: 'dr_1' });
-    await run.settle();
-    expect(run.calls).toEqual(['question dr_1', 'question dr_1']);
-    expect(run.view().data!.questionsStale).toBeUndefined();
-  });
-
-  it('of an unknown card marks every shown chain', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    run.failing.add('assignment asg_new');
-    run.send('assignment.opened', { assignmentId: 'asg_new', workItemId: ID }, 'item');
-    await run.settle();
-    expect(run.view().data!.groups.map(group => group.stale)).toEqual([true, true]);
-  });
-
-  it('is cleared by a later answer for the same key, or by Refresh', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    run.failing.add('assignment asg_b');
-    run.send('assignment.closed', { assignmentId: 'asg_b', sessionKey: 'agent:b' });
-    await run.settle();
-    expect(run.group('agent:b')).toMatchObject({ stale: true });
-    run.failing.delete('assignment asg_b');
-    run.rows.cards.set('asg_b', { id: 'asg_b', open: true, workItemId: ID, holderKey: 'agent:b', rowVersion: 3 });
-    run.send('assignment.closed', { assignmentId: 'asg_b', sessionKey: 'agent:b' });
-    await run.settle();
-    expect(run.group('agent:b')!.stale).toBeUndefined();
-    run.failing.add('session agent:b');
-    run.send('session.retired', { sessionKey: 'agent:b' });
-    await run.settle();
-    expect(run.group('agent:b')).toMatchObject({ stale: true });
-    run.live.refresh();
-    run.live.setBase(opening(), run.live.currentGeneration());
-    expect(run.group('agent:b')!.stale).toBeUndefined();
+    await run.settle(1_000);
+    expect(run.rereads()).toBe(1);
   });
 
   it('treats not found as an answer: the card is gone', async () => {
@@ -422,14 +407,18 @@ describe('what a row changes', () => {
     expect(run.group('agent:a')!.steps).toEqual([{ kind: 'queued', agent: 'Agent A' }]);
   });
 
-  it('marks a canceled wait as possibly changed, keeping what was read', async () => {
+  it('ends a chain at a canceled or vanished wait until the next dialog read', async () => {
     const run = harness();
     run.live.setBase(opening());
     run.rows.waits.set('w_a', wait('w_a', { state: 'canceled', rowVersion: 2 }));
     run.send('wake.canceled', { wakeId: 'w_a', sessionKey: 'agent:a' });
     await run.settle();
-    expect(run.group('agent:a')).toMatchObject({ stale: true });
-    expect(run.group('agent:a')!.steps[0]).toMatchObject({ kind: 'wait', reason: 'Check back' });
+    expect(run.group('agent:a')!.steps).toEqual([]);
+    run.live.setBase(opening(), run.live.currentGeneration());
+    run.rows.waits.delete('w_a');
+    run.send('wake.canceled', { wakeId: 'w_a', sessionKey: 'agent:a' });
+    await run.settle();
+    expect(run.group('agent:a')!.steps).toEqual([]);
   });
 
   it('shows a new wait an agent ties to one of this item’s cards', async () => {
@@ -478,21 +467,6 @@ describe('what a row changes', () => {
     expect(run.group('agent:a')!.steps[0]).toMatchObject({ kind: 'wait' });
   });
 
-  it('marks agents it cannot follow as possibly changed, through a rebuild', () => {
-    const run = harness();
-    run.live.setBase(opening());
-    run.live.setFollowing(true, ['agent:b']);
-    expect(run.group('agent:b')).toMatchObject({ stale: true });
-    expect(run.group('agent:a')!.stale).toBeUndefined();
-    run.live.refresh();
-    run.live.setBase(opening(), run.live.currentGeneration());
-    expect(run.group('agent:b')).toMatchObject({ stale: true });
-    run.live.setFollowing(false, []);
-    expect(run.group('agent:a')).toMatchObject({ stale: true });
-    run.live.setFollowing(true, []);
-    expect(run.view().data!.groups.some(group => group.stale)).toBe(false);
-  });
-
   it('does not count again an agent the opening read already counted', async () => {
     const run = harness();
     const data = opening();
@@ -501,7 +475,7 @@ describe('what a row changes', () => {
     run.send('assignment.opened', { assignmentId: 'asg_h2', workItemId: ID }, 'item');
     await run.settle();
     expect(run.view().data).toMatchObject({ moreHolders: 1 });
-    expect(run.view().data!.moreHoldersChanged).toBeUndefined();
+    expect(run.view().data!.joined).toBeUndefined();
   });
 
   it('drops a holder whose last card closed and counts one who joined', async () => {
@@ -516,13 +490,15 @@ describe('what a row changes', () => {
     expect(run.view().data!.moreHolders).toBe(1);
   });
 
-  it('marks a holder possibly changed when another of its cards opens', async () => {
+  it('keeps a holder’s chain when another of its cards opens, for the next dialog read to update', async () => {
     const run = harness();
     run.live.setBase(opening());
+    const before = run.group('agent:a');
     run.rows.cards.set('asg_a2', { id: 'asg_a2', open: true, workItemId: ID, holderKey: 'agent:a', rowVersion: 1 });
     run.send('assignment.opened', { assignmentId: 'asg_a2', workItemId: ID }, 'item');
     await run.settle();
-    expect(run.group('agent:a')).toMatchObject({ stale: true });
+    expect(run.group('agent:a')).toEqual(before);
+    expect(run.view().data!.moreHolders).toBe(0);
   });
 
   it('adds and removes only the reader’s own questions on this item’s cards', async () => {

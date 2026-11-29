@@ -54,11 +54,14 @@ export interface WorkItemSheetLiveOptions {
   readonly onItem: (summary: WorkItemSummary, seen: number) => void;
   /** How many item notices the strip has counted, so a read only clears what it saw. */
   readonly changesSeen: () => number;
-  /** Ask for the one bounded recovery read of the visible dialog. */
-  readonly onRebuild: () => void;
+  /** Start the dialog's bounded opening read again; its answer comes back through `setBase` or `readFailed`. */
+  readonly onRead: () => void;
   /** A loaded item's title, so a wait on it can be named without reading it. */
   readonly itemTitle?: (id: string) => string | undefined;
   readonly coalesceMs?: number;
+  /** How often what notices cannot keep correct is read again while the dialog is shown. */
+  readonly cycleMs?: number;
+  readonly now?: () => number;
 }
 
 /** The open dialog's subscriptions: this item, and the agents shown in it. */
@@ -67,6 +70,7 @@ export const SHEET_SESSION_CLASSES = ['turn.started', 'turn.ended', 'wake.', 'as
 /** At most this many agents' own subscriptions; the opening read shows no more than six cards. */
 export const MAX_SHEET_SESSIONS = 6;
 export const SHEET_COALESCE_MS = 250;
+export const SHEET_CYCLE_MS = 30_000;
 const MAX_EARLY_NOTICES = 50;
 /** Ended turns remembered for turn reads still pending; far more than one dialog can show. */
 const MAX_ENDED_TURNS = 256;
@@ -74,29 +78,24 @@ const UNKNOWN_AGENT = 'An agent';
 const FULL_ITEM = /^(?:wi:)?(wi_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 export interface WorkItemSheetLiveView {
-  /** The opening read with every accepted later row applied; undefined before the opening read answers. */
+  /** The latest read of the dialog with every accepted later row applied; undefined before the opening read answers. */
   readonly data: WorkItemSheetData | undefined;
-  /** The subscription was lost and the recovery read has not answered, so anything may have changed. */
-  readonly paused: boolean;
-  /** A recovery or reader-requested read of the dialog is running. */
-  readonly refreshing: boolean;
 }
 
 interface Read<T> {
   readonly key: string;
   readonly run: (signal: AbortSignal) => Promise<T>;
   readonly apply: (row: T) => void;
-  /** The holders whose shown chains this read would have updated, should it fail. */
-  readonly affected: () => Iterable<string>;
 }
 
 /**
- * Keeps one open dialog current from change notices. A notice is only a reason to
- * read: each relevant key gets at most one primary-key read per short window, an
- * answer is used only while the dialog and its subscription generation are the
- * same and only if nothing newer was accepted, and nothing is read while the
- * dialog is hidden. Facts no single row can settle are marked as possibly changed
- * until the one recovery read that follows a lost subscription.
+ * Keeps one open dialog current. A notice is only a reason to read: each relevant
+ * key gets at most one primary-key read per short window, an answer is used only
+ * while the dialog and its subscription generation are the same and only if nothing
+ * newer was accepted. What notices cannot keep correct is read again by repeating
+ * the bounded opening read every 30 seconds, and once after a reconnect. Nothing is
+ * read while the page is hidden, and the dialog never says that something might be
+ * out of date: it shows the latest it has read.
  */
 export class WorkItemSheetLive {
   private readonly listeners = new Set<() => void>();
@@ -107,14 +106,22 @@ export class WorkItemSheetLive {
   private controller = new AbortController();
   private active = true;
   private disposed = false;
-  private paused = false;
-  private rebuildWanted = false;
-  private rebuilding = false;
+  /** A read of the whole dialog (a cycle, or after a reconnect) is running; notices wait for it. */
+  private reading = false;
+  /** The subscription was lost: read the dialog once its subscriptions are confirmed again. */
+  private reconnectWanted = false;
   private readyIn = -1;
-  /** Advances when a rebuild starts, so a record read begun before it is never applied over its answer. */
+  /** Advances when a dialog read starts, so a record read begun before it is never applied over its answer. */
   private epoch = 0;
+  private readonly cycleMs: number;
+  private readonly now: () => number;
+  private cycleTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastReadAt = 0;
+  /** Waits and items read for a notice since the last dialog read; that read uses them instead of reading again. */
+  private recent = new Map<string, unknown>();
+  private reusable = new Map<string, unknown>();
   private version = 0;
-  private snapshot: WorkItemSheetLiveView = { data: undefined, paused: false, refreshing: false };
+  private snapshot: WorkItemSheetLiveView = { data: undefined };
 
   private readonly dirty = new Map<string, Read<unknown>>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -127,19 +134,18 @@ export class WorkItemSheetLive {
   private cards = new Map<string, { readonly open: boolean; readonly holderKey: string | null }>();
   private waits = new Map<string, WorkItemWait>();
   private heads = new Map<string, readonly ChainStep[]>();
-  private stale = new Set<string>();
   private gone = new Set<string>();
+  /** Shown waits whose rows are no longer found. */
+  private goneWakes = new Set<string>();
   private extraHolders = new Set<string>();
-  private itemUnfollowed = false;
-  /** Keys whose last read failed, each with the holders whose chains it would have updated. */
-  private failed = new Map<string, ReadonlySet<string>>();
-  private unfollowedSessions = new Set<string>();
   private questions = new Map<string, (WorkItemQuestion & { readonly asker: string }) | null>();
   private endedTurns = new Set<number>();
   private headWakes = new WeakMap<ChainStep, string>();
 
   constructor(private readonly options: WorkItemSheetLiveOptions) {
     this.coalesceMs = options.coalesceMs ?? SHEET_COALESCE_MS;
+    this.cycleMs = options.cycleMs ?? SHEET_CYCLE_MS;
+    this.now = options.now ?? Date.now;
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -155,14 +161,10 @@ export class WorkItemSheetLive {
     return [...new Set(this.base.groups.flatMap(group => group.holder ?? []))].slice(0, MAX_SHEET_SESSIONS);
   }
 
-  /** The subscription generation a read starts in; pass it back to `setBase`. */
+  /** The subscription generation a read starts in; pass it back to `setBase` or `readFailed`. */
   currentGeneration(): number { return this.generation; }
 
-  /**
-   * The opening read, or the recovery read after a lost subscription. A read that
-   * began before a loss may have missed notices, so the dialog stays marked and is
-   * rebuilt once its subscriptions are confirmed again.
-   */
+  /** The opening read, a cycle's read or the read after a reconnect: the latest of everything shown. */
   setBase(data: WorkItemSheetData, startedIn = this.generation): void {
     if (this.disposed) return;
     for (const timer of this.timers.values()) clearTimeout(timer);
@@ -171,27 +173,27 @@ export class WorkItemSheetLive {
     this.base = data;
     this.cards = new Map((data.cards ?? []).map(card => [card.id, { open: card.open, holderKey: card.holderKey }]));
     this.waits.clear();
+    this.goneWakes.clear();
     this.heads.clear();
-    this.stale.clear();
     this.gone.clear();
     this.extraHolders.clear();
     this.questions.clear();
     this.endedTurns.clear();
-    this.failed.clear();
     this.rowVersions.clear();
-    this.paused = startedIn !== this.generation;
-    this.rebuilding = false;
-    const early = this.early;
-    this.early = [];
-    if (!this.paused) for (const notice of early) this.receive(notice);
-    this.publish();
-    if (this.paused && this.readyIn === this.generation) this.ready();
+    this.finishRead(startedIn);
+  }
+
+  /** A cycle's read, or the read after a reconnect, failed: keep what is shown and try on the next cycle. */
+  readFailed(startedIn = this.generation): void {
+    if (this.disposed) return;
+    this.finishRead(startedIn);
   }
 
   receive(notice: WorkItemSheetNotice): void {
     if (this.disposed) return;
-    // Until the opening read answers, nothing can be matched; keep the notice for then.
-    if (!this.base || this.rebuilding) {
+    // Until the opening read answers, nothing can be matched; while a dialog read
+    // runs, its answer replaces what a notice would update. Keep the notice for then.
+    if (!this.base || this.reading) {
       if (this.early.length < MAX_EARLY_NOTICES) this.early.push(notice);
       return;
     }
@@ -204,91 +206,104 @@ export class WorkItemSheetLive {
     else if (className === 'session.retired') this.onSessionNotice(refs);
   }
 
-  /**
-   * Which of the dialog's subscriptions the connection could carry. An agent (or,
-   * when the item's own is missing, every agent) without one is shown as possibly
-   * changed. This outlasts a rebuild or Refresh: it follows the subscriptions, not a read.
-   */
-  setFollowing(itemFollowed: boolean, unfollowedSessions: readonly string[]): void {
-    if (this.disposed) return;
-    const same = itemFollowed === !this.itemUnfollowed && unfollowedSessions.length === this.unfollowedSessions.size &&
-      unfollowedSessions.every(key => this.unfollowedSessions.has(key));
-    if (same) return;
-    this.itemUnfollowed = !itemFollowed;
-    this.unfollowedSessions = new Set(unfollowedSessions);
-    this.publish();
-  }
-
-  /** The page is shown or hidden; a hidden dialog reads nothing until it is shown again. */
+  /** The page is shown or hidden; a hidden dialog reads nothing, and resumes when shown. */
   setActive(active: boolean): void {
     if (this.disposed || this.active === active) return;
     this.active = active;
     if (!active) {
       for (const timer of this.timers.values()) clearTimeout(timer);
       this.timers.clear();
+      this.clearCycle();
       return;
     }
-    if (this.rebuildWanted) { this.startRebuild(); return; }
+    if (!this.base || this.reading) return;
+    if ((this.reconnectWanted && this.readyIn === this.generation) || this.now() - this.lastReadAt >= this.cycleMs) {
+      this.reconnectWanted = false;
+      this.startRead();
+      return;
+    }
     for (const key of this.dirty.keys()) this.schedule(key);
+    this.scheduleCycle();
   }
 
-  /** The subscription is gone: every pending read is void, and what is shown may have changed. */
+  /** The subscription is gone: every pending record read is void. */
   lost(): void {
     if (this.disposed) return;
     this.nextGeneration();
-    this.paused = true;
-    this.rebuildWanted = false;
-    this.rebuilding = false;
-    this.early = [];
-    this.publish();
+    this.reconnectWanted = true;
   }
 
-  /** Every dialog subscription is confirmed on a connection. After a loss, rebuild once. */
+  /** Every dialog subscription is confirmed on a connection. After a loss, read the dialog once. */
   ready(): void {
     if (this.disposed) return;
     this.readyIn = this.generation;
-    if (!this.paused || this.rebuilding || !this.base) return;
-    this.rebuildWanted = true;
-    if (this.active) this.startRebuild();
+    if (!this.reconnectWanted || !this.base || this.reading || !this.active) return;
+    this.reconnectWanted = false;
+    this.startRead();
   }
 
-  /** The recovery read failed; keep showing what was read, still marked as possibly changed. */
-  rebuildFailed(): void {
-    if (this.disposed) return;
-    this.rebuilding = false;
-    this.early = [];
-    this.publish();
-  }
-
-  /**
-   * The reader asked to read the dialog again: the same bounded read, once. It is
-   * refused while one is running, and while the subscription is gone (recovery
-   * then follows on its own). Notices that arrive meanwhile are kept for after it.
-   */
-  refresh(): boolean {
-    if (this.disposed || this.rebuilding || this.paused || !this.base) return false;
-    this.rebuildWanted = false;
-    this.startRebuild();
-    this.publish();
-    return true;
+  /** A record a dialog read may take from a notice's read in this cycle instead of reading it again. */
+  reuse<T>(key: string): Promise<T> | undefined {
+    if (!this.reusable.has(key)) return undefined;
+    const row = this.reusable.get(key) as T;
+    this.reusable.delete(key);
+    return Promise.resolve(row);
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearCycle();
     this.nextGeneration();
     this.listeners.clear();
   }
 
-  private startRebuild(): void {
-    this.rebuildWanted = false;
-    this.rebuilding = true;
+  private finishRead(startedIn: number): void {
+    this.reading = false;
+    this.reusable.clear();
+    this.recent.clear();
+    this.lastReadAt = this.now();
+    const early = this.early;
+    this.early = [];
+    for (const notice of early) this.receive(notice);
+    this.publish();
+    // A read that began before a loss may have missed notices: read once more after readiness.
+    if (startedIn !== this.generation) this.reconnectWanted = true;
+    if (this.reconnectWanted && this.readyIn === this.generation && this.active) {
+      this.reconnectWanted = false;
+      this.startRead();
+      return;
+    }
+    this.scheduleCycle();
+  }
+
+  private clearCycle(): void {
+    if (this.cycleTimer) clearTimeout(this.cycleTimer);
+    this.cycleTimer = undefined;
+  }
+
+  private scheduleCycle(): void {
+    this.clearCycle();
+    if (this.disposed || !this.active || !this.base || this.reading) return;
+    this.cycleTimer = setTimeout(() => {
+      this.cycleTimer = undefined;
+      if (this.active && !this.reading && !this.disposed) this.startRead();
+    }, Math.max(0, this.lastReadAt + this.cycleMs - this.now()));
+  }
+
+  private startRead(): void {
+    if (this.reading || this.disposed) return;
+    this.clearCycle();
+    // Records a notice already read since the last dialog read, with no newer notice for them, are not read again.
+    this.reusable = new Map([...this.recent].filter(([key]) => !this.dirty.has(key) && !this.inflight.has(key)));
+    this.recent.clear();
+    this.reading = true;
     this.epoch += 1;
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.dirty.clear();
     this.inflight.clear();
-    this.options.onRebuild();
+    this.options.onRead();
   }
 
   private nextGeneration(): void {
@@ -343,7 +358,7 @@ export class WorkItemSheetLive {
       } else if (turn.status !== 'running' && turn.status !== 'queued' && turn.status !== null) {
         this.endedTurns.add(seq);
       }
-    }, () => card.holderKey ? [card.holderKey] : []);
+    });
   }
 
   private onWakeNotice(className: string, refs: WorkItemNoticeRefs): void {
@@ -354,10 +369,7 @@ export class WorkItemSheetLive {
     const tied = className === 'wake.scheduled' && (card?.open === true || refs.workItemId === this.options.id);
     if (!known && !tied) return;
     this.want<WorkItemWait | undefined>(`wake ${wakeId}`, signal => this.options.reads.readWait(wakeId, signal), wait => {
-      if (!wait) {
-        for (const holder of this.groupsWithWake(wakeId)) this.stale.add(holder);
-        return;
-      }
+      if (!wait) { this.goneWakes.add(wakeId); return; }
       if (!this.newer(`wake ${wakeId}`, wait.rowVersion)) return;
       const shownBefore = this.knownWake(wakeId);
       this.waits.set(wakeId, wait);
@@ -367,7 +379,7 @@ export class WorkItemSheetLive {
       if (!shownBefore && ours && wait.state === 'pending' && owner && this.eligible(owner) && !this.runningHead(owner)) {
         this.setHead(owner, this.waitSteps(wakeId, wait, owner));
       }
-    }, () => [...this.groupsWithWake(wakeId), ...(tied && card?.holderKey ? [card.holderKey] : [])]);
+    });
   }
 
   private onCardNotice(refs: WorkItemNoticeRefs): void {
@@ -384,19 +396,14 @@ export class WorkItemSheetLive {
       if (!holder || open === (before?.open === true)) return;
       const shown = this.shownHolders().has(holder);
       if (open) {
-        // A new or reopened card: one card row cannot say what the agent is now doing.
-        if (shown) this.stale.add(holder);
+        // A new or reopened card: what the agent now does comes with the next dialog read.
         // Counted once: a holder the opening read already counted, shown or not, is not added again.
-        else if (!this.gone.has(holder)) { if (!this.base?.item.holders.includes(holder)) this.extraHolders.add(holder); }
-        else { this.gone.delete(holder); this.stale.add(holder); }
+        if (this.gone.has(holder)) this.gone.delete(holder);
+        else if (!shown && !this.base?.item.holders.includes(holder)) this.extraHolders.add(holder);
       } else if (![...this.cards.values()].some(card => card.open && card.holderKey === holder)) {
         this.extraHolders.delete(holder);
         if (shown) this.gone.add(holder);
-      } else if (shown) this.stale.add(holder);
-    }, () => {
-      // An unknown card's agent is unknown too, so every shown chain may have changed.
-      const holder = this.cards.get(id)?.holderKey;
-      return holder ? [holder] : this.shownHolders();
+      }
     });
   }
 
@@ -411,9 +418,6 @@ export class WorkItemSheetLive {
       this.questions.set(id, shown ? { id, question: row.question, options: row.options, assignmentId: row.assignmentId,
         raiserId: row.raiserId, raisedAt: row.raisedAt, deadlineAt: row.deadlineAt,
         asker: this.name(raiserSession(row.raiserId)) } : null);
-    }, () => {
-      const holder = refs.assignmentId ? this.cards.get(refs.assignmentId)?.holderKey : undefined;
-      return holder ? [holder] : [];
     });
   }
 
@@ -424,15 +428,14 @@ export class WorkItemSheetLive {
       if (!row || !this.newer(`session ${key}`, row.rowVersion)) return;
       if (row.displayName) this.options.names.set(key, row.displayName);
       if (row.retired) this.setHead(key, [{ kind: 'retired', agent: this.name(key) }]);
-    }, () => [key]);
+    });
   }
 
   // Reads: one per key per window, in order, for this generation only.
 
-  private want<T>(key: string, run: (signal: AbortSignal) => Promise<T>, apply: (row: T) => void,
-    affected: () => Iterable<string> = () => []): void {
-    this.dirty.set(key, { key, run, apply, affected } as Read<unknown>);
-    if (this.active && !this.paused) this.schedule(key);
+  private want<T>(key: string, run: (signal: AbortSignal) => Promise<T>, apply: (row: T) => void): void {
+    this.dirty.set(key, { key, run, apply } as Read<unknown>);
+    if (this.active) this.schedule(key);
   }
 
   private schedule(key: string): void {
@@ -445,7 +448,7 @@ export class WorkItemSheetLive {
 
   private flush(key: string): void {
     const read = this.dirty.get(key);
-    if (!read || !this.active || this.paused || this.disposed) return;
+    if (!read || !this.active || this.disposed) return;
     this.dirty.delete(key);
     this.inflight.add(key);
     const generation = this.generation;
@@ -464,17 +467,12 @@ export class WorkItemSheetLive {
       if (!settle() || this.disposed) return;
       if ((this.applied.get(key) ?? 0) > request) return;
       this.applied.set(key, request);
-      // An answer, even "not found", settles an earlier failure for this key.
-      this.failed.delete(key);
+      if (key.startsWith('wake ') || key.startsWith('item ')) this.recent.set(key, row);
       read.apply(row);
       this.publish();
     }, () => {
-      // A refused or unusable read is not an answer. What it would have updated is
-      // shown as possibly changed until a later read of the key answers or the reader
-      // refreshes; it is not tried again on its own.
-      if (!settle() || this.disposed) return;
-      this.failed.set(key, new Set(read.affected()));
-      this.publish();
+      // A failed read changes nothing shown; the next dialog read covers it.
+      settle();
     });
   }
 
@@ -532,7 +530,6 @@ export class WorkItemSheetLive {
 
   private setHead(holder: string, steps: readonly ChainStep[]): void {
     this.heads.set(holder, steps);
-    this.stale.delete(holder);
     this.gone.delete(holder);
   }
 
@@ -556,6 +553,7 @@ export class WorkItemSheetLive {
   /** One known wait step, as its newest row says. */
   private liveWait(step: ChainStep, wakeId: string | undefined): ChainStep | 'over' | undefined {
     if (!wakeId || step.kind !== 'wait') return undefined;
+    if (this.goneWakes.has(wakeId)) return 'over';
     const wait = this.waits.get(wakeId);
     if (!wait) return undefined;
     if (wait.state !== 'pending') return 'over';
@@ -563,29 +561,23 @@ export class WorkItemSheetLive {
       recurring: wait.recurring };
   }
 
-  private chain(holder: string | null | undefined, steps: readonly ChainStep[]): { steps: readonly ChainStep[]; stale: boolean } {
+  private chain(holder: string | null | undefined, steps: readonly ChainStep[]): readonly ChainStep[] {
     const wakes = this.base?.stepWakes;
     const out: ChainStep[] = [];
-    let stale = holder ? this.stale.has(holder) || this.itemUnfollowed || this.unfollowedSessions.has(holder) ||
-      [...this.failed.values()].some(holders => holders.has(holder)) : false;
     for (const [at, step] of steps.entries()) {
       if (step.kind === 'running' && step.turnSeq !== undefined && this.endedTurns.has(step.turnSeq)) continue;
       const wakeId = wakes?.get(step) ?? this.headWakes.get(step);
       const live = this.liveWait(step, wakeId);
       if (live === 'over') {
         const wait = wakeId ? this.waits.get(wakeId) : undefined;
-        if (at === 0 && wait?.state === 'fired') {
-          // The reminder went off: a turn is about to start for it.
-          out.push({ kind: 'queued', agent: this.name(wait.sessionKey ?? holder ?? null) });
-        } else {
-          out.push(...steps.slice(at));
-          stale = true;
-        }
+        // The reminder went off: a turn is about to start for it. A wait canceled or
+        // gone ends the chain there until the next dialog read says what follows.
+        if (at === 0 && wait?.state === 'fired') out.push({ kind: 'queued', agent: this.name(wait.sessionKey ?? holder ?? null) });
         break;
       }
       out.push(live ?? step);
     }
-    return { steps: out, stale };
+    return out;
   }
 
   private publish(): void {
@@ -599,15 +591,14 @@ export class WorkItemSheetLive {
         const holder = group.holder;
         if (holder && this.gone.has(holder)) continue;
         if (holder && placed.has(holder) && this.heads.has(holder)) continue;
-        const { steps, stale } = this.chain(holder, (holder && this.heads.get(holder)) || group.steps);
+        const steps = this.chain(holder, (holder && this.heads.get(holder)) || group.steps);
         if (holder) placed.add(holder);
         const agent = holder ? this.name(holder) : group.agent;
-        groups.push({ ...group, agent: agent === UNKNOWN_AGENT ? group.agent : agent, steps, ...(stale ? { stale: true } : {}) });
+        groups.push({ ...group, agent: agent === UNKNOWN_AGENT ? group.agent : agent, steps });
       }
       for (const [holder, head] of this.heads) {
         if (placed.has(holder) || this.gone.has(holder) || !this.holds(holder)) continue;
-        const { steps, stale } = this.chain(holder, head);
-        groups.push({ agent: this.name(holder), holder, steps, ...(stale ? { stale: true } : {}) });
+        groups.push({ agent: this.name(holder), holder, steps: this.chain(holder, head) });
         this.extraHolders.delete(holder);
       }
       let questions = base.questions;
@@ -620,11 +611,10 @@ export class WorkItemSheetLive {
         questions = base.questions === undefined && merged.size === 0 ? undefined : [...merged.values()];
       }
       data = { ...base, groups, questions, moreHolders: base.moreHolders + this.extraHolders.size,
-        ...(this.extraHolders.size ? { moreHoldersChanged: true, joined: [...this.extraHolders] } : {}),
-        ...([...this.failed.keys()].some(key => key.startsWith('question ')) ? { questionsStale: true } : {}) };
+        ...(this.extraHolders.size ? { joined: [...this.extraHolders] } : {}) };
     }
     this.version += 1;
-    this.snapshot = { data, paused: this.paused, refreshing: this.rebuilding };
+    this.snapshot = { data };
     for (const listener of this.listeners) listener();
   }
 }

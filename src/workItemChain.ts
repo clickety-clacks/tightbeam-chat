@@ -89,8 +89,6 @@ export interface ChainGroup {
   readonly steps: readonly ChainStep[];
   /** The holder whose card this chain was read through; null when the card names none. */
   readonly holder?: string | null;
-  /** A later notice may have changed this, and no single record can say how. */
-  readonly stale?: boolean;
 }
 
 export interface HolderActivity {
@@ -105,12 +103,8 @@ export interface WorkItemSheetData {
   readonly questions: readonly (WorkItemQuestion & { readonly asker: string })[] | undefined;
   readonly groups: readonly ChainGroup[];
   readonly moreHolders: number;
-  /** A later notice changed the count of agents not shown. */
-  readonly moreHoldersChanged?: boolean;
   /** Agents a later card row showed joining, already counted in `moreHolders`. */
   readonly joined?: readonly string[];
-  /** A question's read failed, so the questions shown may have changed. */
-  readonly questionsStale?: boolean;
   readonly assignmentRunning?: readonly number[];
   readonly holderActivity?: readonly HolderActivity[];
   /** Running turns read through an open card of this item, so tied to it even without a job reference. */

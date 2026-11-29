@@ -149,7 +149,7 @@ describe('the open dialog on a live connection', () => {
     await pass(300);
     expect(within(dialog).getByRole('heading', { name: 'Product: Renamed live item' })).toBeTruthy();
     await pass(130_000);
-    expect(gateway.since(mark)).toEqual([`GET pills/work-item/${ID}`]);
+    expect(gateway.since(mark).filter(line => line.startsWith('GET pills/work-item/'))).toEqual([`GET pills/work-item/${ID}`]);
     expect(pills.getSnapshot()[0].stale).toBe(false);
   });
 
@@ -176,68 +176,109 @@ describe('the open dialog on a live connection', () => {
     hidden.mockRestore();
   });
 
-  it('after a lost connection, rebuilds the visible dialog once after its subscriptions are ready', async () => {
+  it('after a lost connection, reads the visible dialog once after its subscriptions are ready, then every 30 s', async () => {
     const { gateway, dialog } = await open();
+    const before = dialog.innerHTML;
     const cards = gateway.reads('pills/cards/');
     gateway.drop();
     await pass(0);
-    expect(within(dialog).getByText(/This may have changed since it was read/)).toBeTruthy();
-    // Nothing is read while the subscription is gone.
+    expect(dialog.innerHTML).toBe(before);
     expect(gateway.reads('pills/cards/')).toBe(cards);
     await pass(1_100);
     expect(gateway.connections).toBe(2);
     expect(gateway.reads('pills/cards/')).toBe(cards + 1);
-    expect(within(dialog).queryByText(/This may have changed since it was read/)).toBeNull();
     const resubscribed = gateway.log.filter(line => line.startsWith('subscribe'));
     expect(resubscribed.filter(line => line === `subscribe sheet:${ID}`)).toHaveLength(2);
-    await pass(130_000);
+    await pass(29_000);
     expect(gateway.reads('pills/cards/')).toBe(cards + 1);
+    await pass(1_000);
+    expect(gateway.reads('pills/cards/')).toBe(cards + 2);
   });
 
-  it('treats reload_required as a lost connection: one rebuild, no more', async () => {
+  it('treats reload_required as a lost connection: one read after readiness', async () => {
     const { gateway } = await open();
     const cards = gateway.reads('pills/cards/');
     gateway.raw({ type: 'reload_required', reason: 'backlog_overflow' });
     await pass(1_100);
     expect(gateway.reads('pills/cards/')).toBe(cards + 1);
-    await pass(60_000);
+    await pass(29_000);
     expect(gateway.reads('pills/cards/')).toBe(cards + 1);
   });
 
-  it('offers Refresh under a part that may have changed, and runs the opening read once per tap', async () => {
-    const { gateway, dialog } = await open();
-    expect(within(dialog).queryByRole('button', { name: 'Refresh this work item' })).toBeNull();
-    gateway.waitState = 'canceled';
-    gateway.notice('sheet-session:agent:a', 'wake.canceled', { wakeId: 'w_a', sessionKey: 'agent:a' });
-    await pass(300);
-    const button = within(dialog).getByRole('button', { name: 'Refresh this work item' });
-    expect(button.textContent).toBe('Refresh');
-    expect(button.closest('p')!.textContent).toBe('This may have changed since it was read. Refresh');
-    expect(button.closest('.tb-chat-work-group-stale')).not.toBeNull();
-    const cards = gateway.reads('pills/cards/');
-    gateway.waitState = 'pending';
-    act(() => { button.click(); });
-    expect((button as HTMLButtonElement).disabled).toBe(true);
-    act(() => { button.click(); });
-    await until(() => expect(within(dialog).queryByRole('button', { name: 'Refresh this work item' })).toBeNull());
-    expect(gateway.reads('pills/cards/')).toBe(cards + 1);
-    expect(dialog.querySelector('.tb-chat-work-group-stale')).toBeNull();
-  });
+  describe('the 30-second read of what notices cannot keep current', () => {
+    const lines = (gateway: Gateway, from: number) => gateway.since(from);
+    const opening = (gateway: Gateway) => gateway.log.filter(line => line.startsWith('GET '));
 
-  it('dims the more-agents line and offers Refresh when a notice changed the count', async () => {
-    const { gateway, dialog } = await open();
-    gateway.current = item({ holders: ['agent:a', 'agent:joined'], rowVersion: 2 });
-    gateway.notice(`work-item:${ID}`, 'work_item.updated', { workItemId: ID });
-    await pass(300);
-    const line = within(dialog).getByText('1 more agent has this work.');
-    expect(line.closest('.tb-chat-work-group-stale')).not.toBeNull();
-    const button = within(dialog).getByRole('button', { name: 'Refresh this work item' });
-    // The header chip keeps its wording.
-    expect(within(dialog).getByText('Waiting', { exact: true })).toBeTruthy();
-    const cards = gateway.reads('pills/cards/');
-    act(() => { button.click(); });
-    await until(() => expect(within(dialog).queryByRole('button', { name: 'Refresh this work item' })).toBeNull());
-    expect(gateway.reads('pills/cards/')).toBe(cards + 1);
+    it('repeats the bounded opening read once per cycle, each record once', async () => {
+      const { gateway } = await open();
+      const first = opening(gateway).filter(line => !line.startsWith('GET sessions/'));
+      const mark = gateway.log.length;
+      await pass(29_000);
+      expect(lines(gateway, mark)).toEqual([]);
+      await pass(1_000);
+      // The agent's name is cached; everything else the opening read read, once.
+      expect(lines(gateway, mark)).toEqual(first);
+      await pass(30_000);
+      expect(lines(gateway, mark)).toEqual([...first, ...first]);
+    });
+
+    it('does not read again a wait a notice already read in the cycle', async () => {
+      const { gateway } = await open();
+      const mark = gateway.log.length;
+      gateway.notice('sheet-session:agent:a', 'wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
+      await pass(300);
+      await pass(29_700);
+      expect(lines(gateway, mark).filter(line => line === 'GET pills/wake/w_a')).toHaveLength(1);
+      expect(gateway.reads('pills/cards/')).toBe(2);
+      // The next cycle, with no notice in it, reads the wait itself.
+      await pass(30_000);
+      expect(lines(gateway, mark).filter(line => line === 'GET pills/wake/w_a')).toHaveLength(2);
+    });
+
+    it('shows what changed without a notice, at the next cycle, with nothing else on screen', async () => {
+      const { gateway, dialog } = await open();
+      gateway.waitReason = 'Changed with no notice';
+      gateway.questions = [{ id: 'dr_1', question: 'Ship it?', options: [], assignmentId: 'asg_a', raiserId: null, raisedAt: 1, deadlineAt: null }];
+      await pass(30_000);
+      expect(within(dialog).getByText('Changed with no notice')).toBeTruthy();
+      expect(within(dialog).getByText('Ship it?')).toBeTruthy();
+      // Answered elsewhere: gone at the next cycle.
+      gateway.questions = [];
+      await pass(30_000);
+      expect(within(dialog).queryByText('Ship it?')).toBeNull();
+      expect(dialog.textContent).not.toContain('may have changed');
+      expect(within(dialog).queryByRole('button', { name: /Refresh/ })).toBeNull();
+    });
+
+    it('reads nothing while hidden, and resumes when shown', async () => {
+      const { gateway } = await open();
+      const mark = gateway.log.length;
+      const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      await pass(120_000);
+      expect(lines(gateway, mark)).toEqual([]);
+      hidden.mockReturnValue('visible');
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      await pass(0);
+      expect(gateway.reads('pills/cards/')).toBe(2);
+      hidden.mockRestore();
+    });
+
+    it('keeps what is shown when a cycle fails, and tries again on the next', async () => {
+      const { gateway, dialog } = await open();
+      const before = dialog.innerHTML;
+      gateway.refused.add(`pills/cards/${ID}`);
+      await pass(30_000);
+      expect(gateway.reads('pills/cards/')).toBe(2);
+      expect(dialog.innerHTML).toBe(before);
+      gateway.refused.clear();
+      gateway.waitReason = 'Back again';
+      await pass(29_000);
+      expect(gateway.reads('pills/cards/')).toBe(2);
+      await pass(1_000);
+      expect(gateway.reads('pills/cards/')).toBe(3);
+      expect(within(dialog).getByText('Back again')).toBeTruthy();
+    });
   });
 
   it('unsubscribes on dismissal and reads nothing after', async () => {
@@ -247,7 +288,7 @@ describe('the open dialog on a live connection', () => {
       .toEqual([`unsubscribe sheet-session:agent:a`, `unsubscribe sheet:${ID}`]);
     const mark = gateway.log.length;
     gateway.notice('sheet-session:agent:a', 'wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
-    await pass(1_000);
+    await pass(130_000);
     expect(gateway.since(mark)).toEqual([]);
   });
 
@@ -258,7 +299,7 @@ describe('the open dialog on a live connection', () => {
     const pills = new WorkItemPills({ transport: gateway.transport, refreshItems: () => {} });
     await act(async () => { await pills.watch(summaries(93).keys()); pills.setItems(summaries(93)); });
     const live = new WorkItemSheetLive({ id: id(1), reads: gateway.transport, names: new AgentNames(), onItem: () => {},
-      changesSeen: () => 0, onRebuild: () => {} });
+      changesSeen: () => 0, onRead: () => {} });
     const handle = pills.openSheet(id(1), live);
     handle.setSessions(['agent:1', 'agent:2', 'agent:3', 'agent:4', 'agent:5', 'agent:6']);
     await pass(0);
@@ -288,88 +329,16 @@ describe('the open dialog on a live connection', () => {
     pills.dispose();
   });
 
-  describe('questions whose later changes cannot reach the dialog', () => {
-    const opening = (gateway: Gateway) => gateway.log.filter(line => line.startsWith('GET '));
-    const operator = (gateway: Gateway) => { gateway.questions = [{ id: 'dr_1', question: 'Ship it?', options: ['Yes', 'No'],
-      assignmentId: 'asg_a', raiserId: 'agent:agent:a', raisedAt: 1, deadlineAt: null }]; };
-    const agent = (gateway: Gateway) => { gateway.agentQuestions = [{ question: 'Which branch?', assignmentId: 'asg_a',
-      raiserSessionKey: 'agent:a', expecterSessionKey: 'agent:z', raisedAt: 1 }]; };
-
-    it('marks a shown operator question from its first render, with no extra reads', async () => {
-      const { gateway, dialog } = await open(operator, 'Ship it?');
-      const reads = opening(gateway);
-      const question = within(dialog).getByText('Ship it?').closest('.tb-chat-work-question')!;
-      expect(question.closest('.tb-chat-work-group-stale')).not.toBeNull();
-      const hint = question.parentElement!.querySelector('.tb-chat-work-stale-note')!;
-      expect(hint.textContent).toBe('This may have changed since it was read. Refresh');
-      expect(within(hint as HTMLElement).getByRole('button', { name: 'Refresh this work item' })).toBeTruthy();
-      // Only the wait's own chain is shown undimmed: it shows no question.
-      const chain = within(dialog).getByText('Check back later').closest('.tb-chat-work-chain')!;
-      expect(chain.closest('.tb-chat-work-group-stale')).toBeNull();
-      expect(within(dialog).getAllByRole('button', { name: 'Refresh this work item' })).toHaveLength(1);
-      await pass(130_000);
-      expect(opening(gateway)).toEqual(reads);
-      expect(reads.filter(line => line.startsWith('GET pills/cards/'))).toHaveLength(1);
-    });
-
-    it('marks a chain that waits on another agent’s answer, with no extra reads', async () => {
-      const { gateway, dialog } = await open(agent, 'Which branch?');
-      const reads = opening(gateway);
-      const chain = within(dialog).getByText('Which branch?').closest('.tb-chat-work-chain')!;
-      const group = chain.closest('.tb-chat-work-group-stale')!;
-      expect(group).not.toBeNull();
-      expect(within(group as HTMLElement).getByRole('button', { name: 'Refresh this work item' })).toBeTruthy();
-      await pass(130_000);
-      expect(opening(gateway)).toEqual(reads);
-    });
-
-    it('leaves a dialog without questions unmarked', async () => {
-      const { dialog } = await open();
-      expect(dialog.querySelector('.tb-chat-work-group-stale')).toBeNull();
-      expect(within(dialog).queryByRole('button', { name: 'Refresh this work item' })).toBeNull();
-    });
-
-    it('runs the bounded opening read once per Refresh, and keeps marking a question still open', async () => {
-      const { gateway, dialog } = await open(operator, 'Ship it?');
-      const cards = gateway.reads('pills/cards/');
-      const button = within(dialog).getByRole('button', { name: 'Refresh this work item' }) as HTMLButtonElement;
-      act(() => { button.click(); });
-      expect(button.disabled).toBe(true);
-      act(() => { button.click(); });
-      await until(() => expect((within(dialog).getByRole('button', { name: 'Refresh this work item' }) as HTMLButtonElement).disabled).toBe(false));
-      expect(gateway.reads('pills/cards/')).toBe(cards + 1);
-      expect(gateway.reads('pills/open-questions')).toBe(2);
-      // Answered elsewhere: the next Refresh shows it gone.
-      gateway.questions = [];
-      act(() => { within(dialog).getByRole('button', { name: 'Refresh this work item' }).click(); });
-      await until(() => expect(within(dialog).queryByText('Ship it?')).toBeNull());
-      expect(gateway.reads('pills/cards/')).toBe(cards + 2);
-      expect(within(dialog).queryByRole('button', { name: 'Refresh this work item' })).toBeNull();
-    });
-  });
-
   describe('subscriptions the connection cannot carry', () => {
-    const chainOf = (dialog: HTMLElement) => within(dialog).getByText('Check back later').closest('.tb-chat-work-chain')!;
-
     it.each([[100, 'no dialog subscriptions'], [99, 'only the item subscription']])(
-      'marks an agent it cannot follow from its first render, and after Refresh (%i pills: %s)', async (count) => {
+      'still shows the latest from the 30-second read (%i pills: %s), with nothing else on screen', async (count) => {
         const { gateway, dialog } = await open(undefined, 'Check back later', count - 1);
-        const subscribed = gateway.log.filter(line => line.startsWith('subscribe sheet'));
-        expect(subscribed).toEqual(count === 100 ? [] : [`subscribe sheet:${ID}`]);
-        expect(chainOf(dialog).closest('.tb-chat-work-group-stale')).not.toBeNull();
-        const button = within(dialog).getByRole('button', { name: 'Refresh this work item' });
-        const cards = gateway.reads('pills/cards/');
-        act(() => { button.click(); });
-        await until(() => expect(gateway.reads('pills/cards/')).toBe(cards + 1));
-        await pass(100);
-        expect(chainOf(dialog).closest('.tb-chat-work-group-stale')).not.toBeNull();
-        expect(within(dialog).getByRole('button', { name: 'Refresh this work item' })).toBeTruthy();
+        expect(gateway.log.filter(line => line.startsWith('subscribe sheet'))).toEqual(count === 100 ? [] : [`subscribe sheet:${ID}`]);
+        gateway.waitReason = 'Read by the cycle';
+        await pass(30_000);
+        expect(within(dialog).getByText('Read by the cycle')).toBeTruthy();
+        expect(dialog.textContent).not.toContain('may have changed');
       });
-
-    it('leaves a followed agent unmarked', async () => {
-      const { dialog } = await open(undefined, 'Check back later', 97);
-      expect(chainOf(dialog).closest('.tb-chat-work-group-stale')).toBeNull();
-    });
   });
 
   it.each(['card first', 'item first'])('counts a joining agent once, whichever notice comes first (%s)', async (order) => {
@@ -391,16 +360,16 @@ describe('the open dialog on a live connection', () => {
     const closed = (gateway: Gateway) => gateway.notice('sheet-session:agent:a', 'assignment.closed', { assignmentId: 'asg_a', sessionKey: 'agent:a' });
     const chain = (dialog: HTMLElement) => within(dialog).queryByText('Check back later')?.closest('.tb-chat-work-chain') ?? null;
 
-    it('a refused card read marks its holder’s group, and nothing is read again', async () => {
+    it('a refused card read changes nothing shown, and nothing is read until the next cycle', async () => {
       const { gateway, dialog } = await open();
+      const before = dialog.innerHTML;
       gateway.refused.add('pills/assignment/asg_a');
       const mark = gateway.log.length;
       closed(gateway);
       await pass(300);
       expect(gateway.since(mark)).toEqual(['GET pills/assignment/asg_a']);
-      expect(chain(dialog)!.closest('.tb-chat-work-group-stale')).not.toBeNull();
-      expect(within(dialog).getByRole('button', { name: 'Refresh this work item' })).toBeTruthy();
-      await pass(130_000);
+      expect(dialog.innerHTML).toBe(before);
+      await pass(29_000);
       expect(gateway.since(mark)).toEqual(['GET pills/assignment/asg_a']);
     });
 
@@ -430,7 +399,6 @@ describe('the open dialog on a live connection', () => {
       await pass(300);
       expect(gateway.reads('pills/assignment/asg_a')).toBe(2);
       expect(dialog.innerHTML).toBe(before);
-      expect(chain(dialog)!.closest('.tb-chat-work-group-stale')).toBeNull();
     });
   });
 });
