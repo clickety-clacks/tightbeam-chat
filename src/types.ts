@@ -578,12 +578,12 @@ export interface ChatRuntime {
   subscribe(listener: () => void): () => void;
   loadOlder(): Promise<void>;
   setToolCallsEnabled?(enabled: boolean): void;
-  retryToolCalls?(): void;
-  retryTurnEvents?(): void;
-  retryRecordEvents?(): void;
+  retryToolCalls?(): void | Promise<void>;
+  retryTurnEvents?(): void | Promise<void>;
+  retryRecordEvents?(): void | Promise<void>;
   /** Re-read the newest loaded filed items once. */
   refreshWorkItems?(): Promise<void>;
-  retryWorkItemList?(): void;
+  retryWorkItemList?(): void | Promise<void>;
   /** Present only when the host turns pills on. */
   readonly workItemPills?: { readonly pills: WorkItemPills; readonly transport: WorkItemPillsTransport };
   send(content: string, clientMessageId?: string, hostSend?: HostSendContext): string | null;
@@ -617,7 +617,11 @@ export interface ChatRuntime {
   /** Reflect an accepted attempt that reached a caught-up snapshot without its row. */
   markHostSendUncertain(clientMessageId: string, reason: 'accepted-unreconciled'): void;
   /** Restart bypasses an in-flight attempt for explicit manual recovery. */
-  rebuild(options?: { restart?: boolean }): Promise<void>;
+  rebuild(options?: {
+    restart?: boolean;
+    /** Collects the feed opening and optional history reads this rebuild starts. */
+    retryWork?: Promise<unknown>[];
+  }): Promise<void>;
   dispose(): void;
 }
 

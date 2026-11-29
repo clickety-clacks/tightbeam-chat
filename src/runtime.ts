@@ -458,20 +458,20 @@ class SessionRuntime implements ChatRuntime {
     return Number.isFinite(time) ? time : Infinity;
   }
 
-  retryRecordEvents = (): void => {
+  retryRecordEvents = async (): Promise<void> => {
     if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') {
-      void this.recordEventHistory?.retry(this.recordEventFloor());
+      await this.recordEventHistory?.retry(this.recordEventFloor());
     }
   };
 
-  private refreshRecordEventHistory(): void {
+  private async refreshRecordEventHistory(): Promise<void> {
     if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') {
-      void this.recordEventHistory?.refresh(this.recordEventFloor());
+      await this.recordEventHistory?.refresh(this.recordEventFloor());
     }
   }
 
-  retryWorkItemList = (): void => {
-    if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') this.filedWorkItems?.retryFailed();
+  retryWorkItemList = async (): Promise<void> => {
+    if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') await this.filedWorkItems?.retryFailed();
   };
 
   refreshWorkItems = async (): Promise<void> => {
@@ -976,8 +976,8 @@ class SessionRuntime implements ChatRuntime {
     if (enabled) void this.startTools();
   };
 
-  retryToolCalls = (): void => { void this.startTools(); };
-  retryTurnEvents = (): void => { void this.startTurnEvents(); };
+  retryToolCalls = (): Promise<void> => this.startTools();
+  retryTurnEvents = (): Promise<void> => this.startTurnEvents();
 
   private notifyHostSend(id: string, signal: HostSendSignal): void {
     for (const observer of [...(this.hostSendObservers.get(id) ?? [])]) observer(signal);
@@ -1274,10 +1274,10 @@ class SessionRuntime implements ChatRuntime {
     // states with no retry, such as lost authorization.
   }
 
-  private noteLiveFeedRecovered(): void {
+  private noteLiveFeedRecovered(): Promise<void> | undefined {
     const connection = this.connection;
     if (this.disposed || !connection) return;
-    this.refreshRecordEventHistory();
+    const activity = this.refreshRecordEventHistory();
     this.liveRecoveryPending = true;
     if (this.liveRecoveryStatusTimer) clearTimeout(this.liveRecoveryStatusTimer);
     const connectedAt = Math.max(Date.now() + LIVE_STABLE_OPEN_MS,
@@ -1292,6 +1292,7 @@ class SessionRuntime implements ChatRuntime {
       this.retryDelayMs = 250;
       if (this.state.liveConnectionState !== 'connected') this.publish({ liveConnectionState: 'connected' });
     }, Math.max(0, connectedAt - Date.now()));
+    return activity;
   }
 
   private clearLiveFeedStatusTimers(): void {
@@ -1529,7 +1530,7 @@ class SessionRuntime implements ChatRuntime {
     });
   }
 
-  rebuild = (options?: { restart?: boolean }): Promise<void> => {
+  rebuild = (options?: { restart?: boolean; retryWork?: Promise<unknown>[] }): Promise<void> => {
     if (options?.restart) {
       if (this.disposed || this.state.status === 'unauthorized') return Promise.resolve();
       // A suspended connection/read can outlive the background interval. Start
@@ -1541,15 +1542,17 @@ class SessionRuntime implements ChatRuntime {
     // An explicit recovery supersedes a retry that may have been throttled.
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
-    const work = this.doRebuild();
+    const work = this.doRebuild(options?.retryWork);
     const tracked = work.finally(() => {
       if (this.rebuildPromise === tracked) this.rebuildPromise = undefined;
     });
     this.rebuildPromise = tracked;
+    // The snapshot settles on its own; retryWork collects the feed opening and optional
+    // history reads it started, so a manual Retry can stay in flight until they settle.
     return tracked;
   };
 
-  private async doRebuild(): Promise<void> {
+  private async doRebuild(historyReads?: Promise<unknown>[]): Promise<void> {
     if (this.disposed || !this.checkIdentity()) return;
     const priorOldest = this.state.records[0];
     const priorDepth = this.restoreDepth;
@@ -1623,6 +1626,12 @@ class SessionRuntime implements ChatRuntime {
         } catch (error) {
           opening = Promise.reject(error);
         }
+        // A manual Retry stays in flight until this feed opens, fails or is cancelled.
+        historyReads?.push(new Promise<void>((resolve) => {
+          opening.then(() => resolve(), () => resolve());
+          if (connectionController.signal.aborted) resolve();
+          else connectionController.signal.addEventListener('abort', () => resolve(), { once: true });
+        }));
         void opening.then((connection) => {
           liveAttemptSettled = true;
           if (!this.isCurrent(binding.generation) || connectionController.signal.aborted || binding.doubted ||
@@ -1897,13 +1906,16 @@ class SessionRuntime implements ChatRuntime {
         hasOlder, historyError: this.failedOlderPage?.error ?? (tail ? historyError : this.state.historyError),
         sessionError, sessionNotFound, conversationError, liveError,
       });
-      if (this.connection && !liveError && !lateFeedNeedsCatchUp) this.noteLiveFeedRecovered();
+      let activity: Promise<void> | undefined;
+      if (this.connection && !liveError && !lateFeedNeedsCatchUp) activity = this.noteLiveFeedRecovered();
       else {
         if (!this.connection && liveError) this.noteLiveFeedUnavailable();
-        this.refreshRecordEventHistory();
+        activity = this.refreshRecordEventHistory();
       }
-      void this.startTools();
-      void this.startTurnEvents();
+      const tools = this.startTools();
+      const turns = this.startTurnEvents();
+      historyReads?.push(tools, turns);
+      if (activity) historyReads?.push(activity);
       for (const send of sends) {
         if (send.reconciled) this.notifyHostSend(send.clientMessageId, { kind: 'reconciled' });
       }
