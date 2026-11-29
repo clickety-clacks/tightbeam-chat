@@ -471,4 +471,31 @@ describe('the open dialog on a live connection', () => {
     expect(withLive).not.toContain('Refresh');
     expect(withLive).not.toContain('may have changed');
   });
+
+  it('stops the opening read when hidden mid-read, and runs it when shown', async () => {
+    const gateway = new Gateway();
+    let release!: () => void;
+    gateway.holdCards = new Promise<void>(resolve => { release = resolve; });
+    const pills = new WorkItemPills({ transport: gateway.transport, refreshItems: () => {} });
+    await act(async () => { await pills.watch([ID]); pills.setItems(new Map([[ID, gateway.current]])); });
+    render(<WorkItems pills={pills} transport={gateway.transport} folded={false} onShown={() => {}} onOpen={() => {}}
+      onClose={() => {}} openId={ID} />);
+    await pass(0);
+    expect(gateway.reads('pills/cards/')).toBe(1);
+    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      const mark = gateway.log.length;
+      gateway.holdCards = undefined;
+      release();
+      await pass(60_000);
+      expect(gateway.since(mark)).toEqual([]);
+      hidden.mockReturnValue('visible');
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      const dialog = screen.getByRole('dialog');
+      await until(() => within(dialog).getByText('Check back later'));
+      expect(gateway.reads('pills/cards/')).toBe(2);
+      expect(gateway.reads('pills/wake/')).toBe(1);
+    } finally { hidden.mockRestore(); pills.dispose(); }
+  });
 });

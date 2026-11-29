@@ -311,6 +311,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       const tracked = sheetLive ? viaLive(transport, sheetLive) : undefined;
       return readWorkItemSheet(id, tracked?.reads ?? transport, names, local.signal).then((data) => {
         if (stopped()) return;
+        if (!again) opening = 'done';
         // A later read with any part that failed would show less than is shown: keep what is shown.
         if (again && tracked?.failed()) { sheetLive?.readFailed(startedIn); return; }
         setNow(Date.now());
@@ -328,6 +329,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
         }
       }, () => {
         if (stopped()) return;
+        if (!again) opening = 'done';
         // A later read that fails keeps what is shown and is tried again on the next cycle.
         if (again) sheetLive?.readFailed(startedIn);
         else setState({ status: 'failed' });
@@ -343,12 +345,26 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       handle = pills.openSheet(id, sheetLive);
     }
     setLive(sheetLive);
-    const visibility = () => sheetLive?.setActive(pageShown());
+    // With live updates, the opening read also makes no read while the page is
+    // hidden: hidden mid-read, it stops, and runs again when the page is shown.
+    let opening: 'waiting' | 'reading' | 'owed' | 'done' = 'waiting';
+    let openingStop: AbortController | undefined;
+    const startOpening = () => {
+      if (controller.signal.aborted) return;
+      if (sheetLive && !pageShown()) { opening = 'owed'; return; }
+      opening = 'reading';
+      openingStop = sheetLive ? new AbortController() : undefined;
+      void readSheet(false, openingStop?.signal);
+    };
+    const visibility = () => {
+      const shown = pageShown();
+      if (!shown && opening === 'reading' && openingStop) { openingStop.abort(); opening = 'owed'; }
+      sheetLive?.setActive(shown);
+      if (shown && opening === 'owed') startOpening();
+    };
     document.addEventListener('visibilitychange', visibility);
     // Subscribe before the opening read, so nothing falls between them.
-    void (handle?.ready ?? Promise.resolve()).catch(() => {}).then(() => {
-      if (!controller.signal.aborted) void readSheet(false);
-    });
+    void (handle?.ready ?? Promise.resolve()).catch(() => {}).then(startOpening);
     return () => {
       controller.abort();
       document.removeEventListener('visibilitychange', visibility);
