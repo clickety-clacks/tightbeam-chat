@@ -8,7 +8,8 @@
       }
     ],
     "compatibleTightbeam": ["0.1.15", "0.1.16"],
-    "breakingChanges": "none"
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "986dbc5657a256309ca38b1d3bb71a9fae486029", "result": "confirmed"}
   },
   {
     "version": "v0.1.129",
