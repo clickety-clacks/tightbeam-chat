@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { formatVisibleIds } from './activityPresentation';
 import { stripProvenanceMarkup } from './displayText';
 import {
-  AgentNames, foundState, readWorkItemSheet, type ChainStep, type WaitTarget, type WorkItemSheetData, type WorkItemSheetTransport,
+  AgentNames, foundState, readWorkItemSheet, type ChainGroup, type ChainStep, type WaitTarget, type WorkItemSheetData, type WorkItemSheetTransport,
 } from './workItemChain';
 import { workItemBaseState, type WorkItemPill, type WorkItemPills, type WorkItemPillState } from './workItemPills';
 import { isWorkItemId } from './workItemId';
@@ -233,6 +233,19 @@ const endings: Readonly<Partial<Record<WorkItemPillState, string>>> = {
 
 const STALE_NOTE = 'This may have changed since it was read.';
 
+/**
+ * Whether a shown question's later transitions (answered, ruled, returned, withdrawn,
+ * superseded) reach the dialog. They do not yet: those notices carry only the
+ * question's own key, which no dialog subscription can filter on (Gateway
+ * limitation 3 in art_24fdd787). Until decision-request notices carry workItemId
+ * and assignmentId on every transition (wi_db064a6f) and Chat consumes them, every
+ * shown question is marked as possibly changed. This is the one place to change.
+ */
+const QUESTION_TRANSITIONS_REACH_DIALOG = false;
+/** A chain that waits on another agent's answer shows that agent-to-agent question. */
+const showsQuestion = (group: ChainGroup): boolean =>
+  group.steps.some(step => step.kind === 'wait' && step.target.kind === 'agent');
+
 /** Under a part a notice may have changed: say so, and offer the dialog's one bounded read again. */
 function StaleNote({ refreshing, onRefresh }: { readonly refreshing: boolean; readonly onRefresh: () => void }) {
   return <p className="tb-chat-work-note tb-chat-work-stale-note">{STALE_NOTE}{' '}
@@ -383,7 +396,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       return joined ? { moreHolders: kept.moreHolders + joined, moreHoldersChanged: true } : {};
     })(),
   } : kept;
-  const refresh = () => { live?.refresh(); };
+  // Refresh repeats the bounded opening read once; without live updates, through the same retry as Try again.
+  const refresh = () => { if (live) live.refresh(); else setAttempt((value) => value + 1); };
+  const refreshing = live ? liveView.refreshing : state.status === 'looking';
   const currentGroups = data?.groups.flatMap(group => {
     const steps = group.steps.filter(step =>
       step.kind !== 'running' || step.turnSeq === undefined ||
@@ -444,21 +459,27 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
             {lead && <p>{lead}</p>}
             {liveView.paused && <p className="tb-chat-work-note" role="status">{STALE_NOTE}</p>}
             {data.questions === undefined && <p className="tb-chat-work-note">Your open questions could not be read, so this may also be waiting on you.</p>}
-            {data.questions?.map((question) => <div className="tb-chat-work-question" key={question.id}>
+            {data.questions?.length ? <div className={QUESTION_TRANSITIONS_REACH_DIALOG ? undefined : 'tb-chat-work-group-stale'}>
+            {data.questions.map((question) => <div className="tb-chat-work-question" key={question.id}>
               <h3>Waiting on you</h3>
               <p className="tb-chat-work-question-text">{formatVisibleIds(stripProvenanceMarkup(question.question))}</p>
               {question.options.length > 0 && <ul>{question.options.map((option) => <li key={option}>{plain(option)}</li>)}</ul>}
               <When since={question.raisedAt} until={question.deadlineAt} untilLabel="Answer by" now={now} />
               <p className="tb-chat-work-note">Asked by {plain(question.asker)}</p>
             </div>)}
-            {groups.map((group, index) => <div key={index} className={group.stale ? 'tb-chat-work-group-stale' : undefined}>
-              {groups.length > 1 && <p className="tb-chat-work-group">{plain(group.agent)}</p>}
-              <ol className="tb-chat-work-chain">{group.steps.map((step, at) => <Step key={at} step={step} now={now} />)}</ol>
-              {group.stale && !liveView.paused && <StaleNote refreshing={liveView.refreshing} onRefresh={refresh} />}
-            </div>)}
+            {!QUESTION_TRANSITIONS_REACH_DIALOG && !liveView.paused && <StaleNote refreshing={refreshing} onRefresh={refresh} />}
+            </div> : null}
+            {groups.map((group, index) => {
+              const stale = group.stale || (!QUESTION_TRANSITIONS_REACH_DIALOG && showsQuestion(group));
+              return <div key={index} className={stale ? 'tb-chat-work-group-stale' : undefined}>
+                {groups.length > 1 && <p className="tb-chat-work-group">{plain(group.agent)}</p>}
+                <ol className="tb-chat-work-chain">{group.steps.map((step, at) => <Step key={at} step={step} now={now} />)}</ol>
+                {stale && !liveView.paused && <StaleNote refreshing={refreshing} onRefresh={refresh} />}
+              </div>;
+            })}
             {data.moreHolders > 0 && <div className={data.moreHoldersChanged ? 'tb-chat-work-group-stale' : undefined}>
               <p className="tb-chat-work-note tb-chat-work-more">{data.moreHolders} more {data.moreHolders === 1 ? 'agent has' : 'agents have'} this work.</p>
-              {data.moreHoldersChanged && !liveView.paused && <StaleNote refreshing={liveView.refreshing} onRefresh={refresh} />}
+              {data.moreHoldersChanged && !liveView.paused && <StaleNote refreshing={refreshing} onRefresh={refresh} />}
             </div>}
             {groups.length === 0 && ended && <p className="tb-chat-work-box">{ended}{item?.failReason && ` ${plain(item.failReason)}`}</p>}
           </>}

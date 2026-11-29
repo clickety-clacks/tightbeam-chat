@@ -18,6 +18,8 @@ class Gateway {
   current = item();
   waitReason = 'Check back later';
   waitState = 'pending';
+  questions: Record<string, unknown>[] = [];
+  agentQuestions: Record<string, unknown>[] = [];
   connections = 0;
   private emit?: (frame: unknown) => void;
   private close?: () => void;
@@ -42,8 +44,8 @@ class Gateway {
           conditionKind: null, conditionScope: null, dueAt: Date.now() + 3_600_000, createdAt: 1, reason: this.waitReason,
           assignmentId: 'asg_a', workItemId: null, rowVersion: this.log.length } });
       }
-      if (path === 'pills/open-questions') return json({ questions: [] });
-      if (path.startsWith('pills/agent-questions')) return json({ questions: [] });
+      if (path === 'pills/open-questions') return json({ questions: this.questions });
+      if (path.startsWith('pills/agent-questions')) return json({ questions: this.agentQuestions });
       if (path.startsWith('sessions/')) return json({ item: { displayName: 'Agent A', state: 'active', rowVersion: 1 } });
       return json({ error: { code: 'not_found' } }, 404);
     },
@@ -80,14 +82,15 @@ async function until<T>(check: () => T): Promise<T> {
   }
 }
 
-async function open() {
+async function open(setup: (gateway: Gateway) => void = () => {}, shown = 'Check back later') {
   const gateway = new Gateway();
+  setup(gateway);
   const pills = new WorkItemPills({ transport: gateway.transport, refreshItems: () => pills.setItems(new Map([[ID, gateway.current]])) });
   await act(async () => { await pills.watch([ID]); pills.setItems(new Map([[ID, gateway.current]])); });
   const props = { pills, transport: gateway.transport, folded: false, onShown: () => {}, onOpen: () => {}, onClose: () => {} };
   const view = render(<WorkItems {...props} openId={ID} />);
   const dialog = await until(() => screen.getByRole('dialog'));
-  await until(() => within(dialog).getByText('Check back later'));
+  await until(() => within(dialog).getByText(shown));
   // The strip may reread this item; let it see it so a double read would show.
   act(() => { pills.setVisible(new Set([ID])); });
   return { gateway, pills, dialog, view, closeDialog: () => view.rerender(<WorkItems {...props} />) };
@@ -272,5 +275,65 @@ describe('the open dialog on a live connection', () => {
     expect(active().most).toBe(100);
     handle.close();
     pills.dispose();
+  });
+
+  describe('questions whose later changes cannot reach the dialog', () => {
+    const opening = (gateway: Gateway) => gateway.log.filter(line => line.startsWith('GET '));
+    const operator = (gateway: Gateway) => { gateway.questions = [{ id: 'dr_1', question: 'Ship it?', options: ['Yes', 'No'],
+      assignmentId: 'asg_a', raiserId: 'agent:agent:a', raisedAt: 1, deadlineAt: null }]; };
+    const agent = (gateway: Gateway) => { gateway.agentQuestions = [{ question: 'Which branch?', assignmentId: 'asg_a',
+      raiserSessionKey: 'agent:a', expecterSessionKey: 'agent:z', raisedAt: 1 }]; };
+
+    it('marks a shown operator question from its first render, with no extra reads', async () => {
+      const { gateway, dialog } = await open(operator, 'Ship it?');
+      const reads = opening(gateway);
+      const question = within(dialog).getByText('Ship it?').closest('.tb-chat-work-question')!;
+      expect(question.closest('.tb-chat-work-group-stale')).not.toBeNull();
+      const hint = question.parentElement!.querySelector('.tb-chat-work-stale-note')!;
+      expect(hint.textContent).toBe('This may have changed since it was read. Refresh');
+      expect(within(hint as HTMLElement).getByRole('button', { name: 'Refresh this work item' })).toBeTruthy();
+      // Only the wait's own chain is shown undimmed: it shows no question.
+      const chain = within(dialog).getByText('Check back later').closest('.tb-chat-work-chain')!;
+      expect(chain.closest('.tb-chat-work-group-stale')).toBeNull();
+      expect(within(dialog).getAllByRole('button', { name: 'Refresh this work item' })).toHaveLength(1);
+      await pass(130_000);
+      expect(opening(gateway)).toEqual(reads);
+      expect(reads.filter(line => line.startsWith('GET pills/cards/'))).toHaveLength(1);
+    });
+
+    it('marks a chain that waits on another agent’s answer, with no extra reads', async () => {
+      const { gateway, dialog } = await open(agent, 'Which branch?');
+      const reads = opening(gateway);
+      const chain = within(dialog).getByText('Which branch?').closest('.tb-chat-work-chain')!;
+      const group = chain.closest('.tb-chat-work-group-stale')!;
+      expect(group).not.toBeNull();
+      expect(within(group as HTMLElement).getByRole('button', { name: 'Refresh this work item' })).toBeTruthy();
+      await pass(130_000);
+      expect(opening(gateway)).toEqual(reads);
+    });
+
+    it('leaves a dialog without questions unmarked', async () => {
+      const { dialog } = await open();
+      expect(dialog.querySelector('.tb-chat-work-group-stale')).toBeNull();
+      expect(within(dialog).queryByRole('button', { name: 'Refresh this work item' })).toBeNull();
+    });
+
+    it('runs the bounded opening read once per Refresh, and keeps marking a question still open', async () => {
+      const { gateway, dialog } = await open(operator, 'Ship it?');
+      const cards = gateway.reads('pills/cards/');
+      const button = within(dialog).getByRole('button', { name: 'Refresh this work item' }) as HTMLButtonElement;
+      act(() => { button.click(); });
+      expect(button.disabled).toBe(true);
+      act(() => { button.click(); });
+      await until(() => expect((within(dialog).getByRole('button', { name: 'Refresh this work item' }) as HTMLButtonElement).disabled).toBe(false));
+      expect(gateway.reads('pills/cards/')).toBe(cards + 1);
+      expect(gateway.reads('pills/open-questions')).toBe(2);
+      // Answered elsewhere: the next Refresh shows it gone.
+      gateway.questions = [];
+      act(() => { within(dialog).getByRole('button', { name: 'Refresh this work item' }).click(); });
+      await until(() => expect(within(dialog).queryByText('Ship it?')).toBeNull());
+      expect(gateway.reads('pills/cards/')).toBe(cards + 2);
+      expect(within(dialog).queryByRole('button', { name: 'Refresh this work item' })).toBeNull();
+    });
   });
 });

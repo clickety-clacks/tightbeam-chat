@@ -307,6 +307,7 @@
 }
 
 /* A chain a later notice may have changed; shown, but quieter, until it is read again. */
-.tb-chat-work-group-stale .tb-chat-work-chain, .tb-chat-work-group-stale .tb-chat-work-more { opacity: .6; }
+.tb-chat-work-group-stale .tb-chat-work-chain, .tb-chat-work-group-stale .tb-chat-work-more,
+.tb-chat-work-group-stale .tb-chat-work-question { opacity: .6; }
 .tb-chat-work-refresh { font: inherit; color: inherit; text-decoration: underline; background: none; border: 0; padding: 0; cursor: pointer; }
 .tb-chat-work-refresh:disabled { opacity: .5; cursor: default; }
