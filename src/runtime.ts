@@ -469,6 +469,10 @@ class SessionRuntime implements ChatRuntime {
     }
   }
 
+  retryWorkItemList = (): void => {
+    if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') this.filedWorkItems?.retryFailed();
+  };
+
   refreshWorkItems = async (): Promise<void> => {
     if (!this.disposed && this.checkIdentity() && this.state.status !== 'unauthorized') await this.filedWorkItems?.refresh();
   };

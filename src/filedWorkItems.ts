@@ -136,6 +136,12 @@ export class FiledWorkItems {
    * filings if that read is owed), then any owed row beyond the newest page as a subset. A
    * failure keeps the same scope owed for the next retry.
    */
+  retryFailed(): void {
+    if (this.controller.signal.aborted || this.retrying || (!this.owedNewest && !this.visibleOwed().length)) return;
+    this.cancelRetry();
+    this.runOwed();
+  }
+
   private runOwed(): void {
     this.failedAt = -Infinity;
     this.retrying = true;

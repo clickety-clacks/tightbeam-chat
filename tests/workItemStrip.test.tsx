@@ -28,7 +28,7 @@ class Visible {
 }
 
 function chat(items: readonly WorkItemSummary[], options: {
-  pills?: boolean; failList?: boolean | 'network'; partialList?: number; message?: string;
+  pills?: boolean; failSession?: boolean; failList?: boolean | 'network'; partialList?: number; message?: string;
   emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean; idleOnTap?: boolean; questionOnTap?: boolean;
   waitOnNotice?: boolean; turnJobRef?: null; waitMissing?: boolean; assignmentMissing?: boolean; agentQuestion?: boolean;
   turnAnswer?: 'no status' | 'no row' | 'other item';
@@ -92,7 +92,7 @@ function chat(items: readonly WorkItemSummary[], options: {
       raiserSessionKey: 'agent:a', expecterSessionKey: 'agent:z', raisedAt: 1 }] : []; },
     readAgentName: async () => { count('name'); return 'Coder'; },
   };
-  const { openChanges, readTail, readOlder } = fixture;
+  const { openChanges, readTail, readOlder, readSession: fixtureReadSession } = fixture;
   const forSession = async (sessionKey: string, result: ReturnType<typeof readTail>) => {
     const page = await result;
     return { ...page, records: page.records.map(record => ({
@@ -103,6 +103,10 @@ function chat(items: readonly WorkItemSummary[], options: {
     openChanges: (_key: string, callbacks: ChangeCallbacks, signal: AbortSignal) => {
       notices = callbacks;
       return openChanges('fixture-session', callbacks, signal);
+    },
+    readSession: async (key: string) => {
+      if (options.failSession) throw new Error('Session request failed');
+      return fixtureReadSession(key);
     },
     readTail: (key: string) => forSession(key, readTail()),
     readOlder: (key: string, before: string) => forSession(key, readOlder(key, before)),
@@ -469,6 +473,24 @@ describe('the sheet', () => {
     expect(await pills()).toHaveLength(1);
     expect(screen.queryByText('Couldn’t load work items')).toBeNull();
     expect(run.counts).toEqual({ page: 2 });
+  });
+
+  it('puts a joint history and pill failure in one status and retries the owed pill list once', async () => {
+    const options = { failSession: true, failList: true };
+    const run = chat([summary(1)], options);
+    const detail = await screen.findByText('Couldn’t load work items');
+    expect(detail.closest('details')?.open).toBe(false);
+    expect(detail.closest('.tb-chat-work-strip')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
+    expect(run.counts.page).toBe(1);
+
+    options.failSession = false;
+    options.failList = false;
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/ }));
+    expect(await pills()).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByText("Some history couldn't load")).toBeNull());
+    expect(screen.queryByText('Couldn’t load work items')).toBeNull();
+    expect(run.counts.page).toBe(2);
   });
 
   it('leaves the strip absent after a successful empty list', async () => {

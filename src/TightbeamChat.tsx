@@ -3477,6 +3477,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     : state.toolCallsEnabled && state.toolCallsLoading ? 'Loading tool history…' : undefined);
   const showRuntimeNotice = Boolean(noticeText);
   const runtimeNoticeIsError = Boolean(terminalNotice || (!reconnecting && historyDetails.length));
+  const showOutageNotice = reconnecting || runtimeNoticeIsError;
+  const pillFailureInNotice = showOutageNotice && state.workItemPillsFetchFailed;
   const showConfiguredConversationLink = !reconnecting && configuredConversationHref &&
     (needsReconnect || terminalNotice);
   const retryHistory = async () => {
@@ -3484,6 +3486,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     // An outstanding tool failure participates in this retry even if its
     // standalone warning is still inside the display grace period.
     if (toolError) setToolCallsErrorAfterGrace(toolError);
+    if (pillFailureInNotice) runtime.retryWorkItemList?.();
     if (needsReconnect || reconnecting) {
       await runtime.rebuild({ restart: true });
       if (state.historyError && runtime.getSnapshot().historyError) await loadOlder();
@@ -3765,10 +3768,11 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         {(reconnecting || state.sessionNotFound || (!terminalNotice && historyDetails.length > 0)) &&
           <button type="button" onClick={retryHistory}>Retry</button>}
       </div>
-      {(historyDetails.length > 0 || showConfiguredConversationLink || (reconnecting && state.liveError)) &&
+      {(historyDetails.length > 0 || pillFailureInNotice || showConfiguredConversationLink || (reconnecting && state.liveError)) &&
         <details className="tb-chat-runtime-notice-details">
           <summary>Details</summary>
           {historyDetails.map(([label, detail]) => <p key={label}>{label}: {formatVisibleIds(detail)}</p>)}
+          {pillFailureInNotice && <p>Couldn’t load work items</p>}
           {reconnecting && state.liveError && <p>Connection: {formatVisibleIds(state.liveError)}</p>}
           {showConfiguredConversationLink && <a href={configuredConversationHref}>Open the configured conversation</a>}
         </details>}
@@ -3843,7 +3847,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       recoverySnapshot={recoverySnapshot} agentName={agentName}
       suppressStatus={host.optedIn} onSettings={openSettings} onSubmitted={reading.scrollToLatest} />}
     {runtime.workItemPills && <WorkItems pills={runtime.workItemPills.pills} transport={runtime.workItemPills.transport}
-      folded={workItemsFolded} fetchFailed={state.workItemPillsFetchFailed} onShown={setWorkItemsShown}
+      folded={workItemsFolded} fetchFailed={!showOutageNotice && state.workItemPillsFetchFailed} onShown={setWorkItemsShown}
       openId={workItemOpen ? openedWorkItem.id : undefined} onOpen={openWorkItem} onClose={closeWorkItem}
       onInsert={!host.composerHidden || (host.draftInsertRequested && host.ready) ? insertWorkItemId : undefined} />}
     {overlay && <ReleaseNotesDialog overlay={overlay} entries={bundledNotes} onClose={closeOverlay}
