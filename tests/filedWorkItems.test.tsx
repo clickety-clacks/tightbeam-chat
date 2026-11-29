@@ -1149,9 +1149,13 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
         // A zero-delay re-arm loop would create thousands; owed rows out of view arm nothing.
         expect(timers.mock.calls.length).toBeLessThan(40);
         timers.mockRestore();
+        // The partial page's own replays already returned rows 1 and 2, settling them, so coming
+        // back into view needs no separate read for them.
+        const before = run.list.length;
         run.pills.setVisible(ids(1, 2), true);
         await vi.advanceTimersByTimeAsync(0);
-        expect(run.kinds().at(-1)).toBe('subset:wi_1,wi_2');
+        expect(run.list).toHaveLength(before);
+        expect([run.live.item, run.live.turn]).toEqual([0, 0]);
       } finally { run.stop(); }
     });
 
