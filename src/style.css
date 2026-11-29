@@ -225,6 +225,43 @@ body {
   background: transparent;
   box-shadow: none;
 }
+/* The top edge, locked. The transcript itself is cut at the pin line, so every message, a
+   shrinking prompt included, leaves under exactly that line. The cut is one static shape
+   for the whole transcript: nothing follows the scroll, so the edge cannot move or wobble.
+   (Without the cut, a shrinking prompt slides off the transcript's own top instead.) */
+.tb-chat-viewport[data-pinned-edge="sticks"] { clip-path: inset(var(--tb-chat-pin-line, 0px) 0 0 0); }
+/* Round corners on that edge: two corner pieces the browser holds at the pin line, as it
+   holds the box. They paint the page's colour outside the corner's curve, and are seen only
+   while their prompt is under the cut and has not yet become its summary. */
+.tb-chat-pinned-caps {
+  position: sticky;
+  top: calc(var(--tb-chat-pin-line, 10px) - var(--tb-chat-viewport-padding-top, 0px));
+  height: 0;
+  visibility: hidden;
+}
+.tb-chat-pinned-caps > i {
+  position: absolute;
+  top: 0;
+  /* A hair above the line too, where the cut can fall between two pixels. */
+  box-shadow: 0 -2px 0 var(--tb-chat-background);
+}
+.tb-chat-pinned-caps > i:first-child {
+  left: 0;
+  width: var(--tb-chat-pinned-cap-left, 28px);
+  height: var(--tb-chat-pinned-cap-left, 28px);
+  background: radial-gradient(circle at 100% 100%, transparent calc(var(--tb-chat-pinned-cap-left, 28px) - .5px),
+    var(--tb-chat-background) calc(var(--tb-chat-pinned-cap-left, 28px) + .5px));
+}
+.tb-chat-pinned-caps > i:last-child {
+  right: 0;
+  width: var(--tb-chat-pinned-cap-right, 28px);
+  height: var(--tb-chat-pinned-cap-right, 28px);
+  background: radial-gradient(circle at 0 100%, transparent calc(var(--tb-chat-pinned-cap-right, 28px) - .5px),
+    var(--tb-chat-background) calc(var(--tb-chat-pinned-cap-right, 28px) + .5px));
+}
+.tb-chat-viewport[data-pinned-edge="sticks"] .tb-chat-bubble[data-pinned-held]:not([data-pinned-prompt]) .tb-chat-pinned-caps {
+  visibility: visible;
+}
 /* A rail needs its row to hold it, which the first rule here does with :has(). A browser
    without :has() shows no summary boxes at all rather than misplaced ones. */
 .tb-chat-pinned-rail { display: none; }
@@ -309,6 +346,8 @@ body {
   line-height: 1;
 }
 .tb-chat-pinned-dismiss:hover { background: color-mix(in srgb, var(--tb-chat-human-surface) 78%, var(--tb-chat-text)); }
+/* Under the cut nothing shows above the pin line, so the button hangs off the box's side only. */
+.tb-chat-viewport[data-pinned-edge="sticks"] .tb-chat-pinned-dismiss { top: .2rem; left: -.6rem; }
 
 .tb-chat-scroll-latest {
   display: inline-flex;

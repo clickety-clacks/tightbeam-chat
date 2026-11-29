@@ -1,14 +1,16 @@
 /**
  * The pinned-prompt model (wi_181ae343, redesigned on wi_df0d8962).
  *
- * What the reader sees: a prompt reaching the top slides off the top of the transcript, its
- * text scrolling with it; over its last stretch its text gives way to its summary; it stops
+ * What the reader sees: a prompt reaching the top sticks at the pin line and shrinks, its
+ * text scrolling inside; over its last stretch its text gives way to its summary; it stops
  * as the summary; and the next prompt pushes it off.
  *
  * Every prompt has one summary box: its text in smaller type, clamped to the line cap (two
- * lines, one on a narrow pane). The box is the only thing that ever sits at the pin line,
+ * lines, one on a narrow pane). The box is the only thing that ever stops at the pin line,
  * and it cannot be taller than the cap. The prompt itself is never copied: it only scrolls,
- * and shrinking is simply the prompt leaving.
+ * and shrinking is simply the prompt leaving under the transcript's top edge, which the
+ * stylesheet puts at the pin line. That edge is one fixed cut for the whole transcript,
+ * not something placed per frame, so a shrinking prompt's top edge cannot move.
  *
  * The box lives in a rail: a box that starts at the prompt's top and ends just above the
  * next prompt (at the end of the conversation for the latest prompt). Inside its rail the
