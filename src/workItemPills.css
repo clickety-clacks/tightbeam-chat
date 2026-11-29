@@ -305,3 +305,6 @@
   .tb-chat-work-ring::after { border-style: dotted; border-right-color: var(--tb-chat-fjord); animation: none; }
   .tb-chat-work-sheet { animation: none; }
 }
+
+/* A chain a later notice may have changed; shown, but quieter, until it is read again. */
+.tb-chat-work-group-stale .tb-chat-work-chain { opacity: .6; }

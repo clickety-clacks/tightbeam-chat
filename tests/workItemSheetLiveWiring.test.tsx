@@ -1,0 +1,201 @@
+import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WorkItems } from '../src/WorkItemStrip';
+import { WorkItemPills } from '../src/workItemPills';
+import { createWorkItemPillsTransport } from '../src/workItemPillsTransport';
+import type { WorkItemSummary } from '../src/types';
+
+const ID = 'wi_00000000-0000-4000-8000-000000000001';
+const item = (patch: Partial<WorkItemSummary> = {}): WorkItemSummary => ({ id: ID, title: 'Product: Live item', state: 'open',
+  started: true, holders: ['agent:a'], failReason: null, createdAt: 1, rowVersion: 1, ...patch });
+
+/** A Gateway behind the Chat service routes: every request and every subscription is recorded. */
+class Gateway {
+  log: string[] = [];
+  frames: Record<string, unknown>[] = [];
+  current = item();
+  waitReason = 'Check back later';
+  waitState = 'pending';
+  connections = 0;
+  private emit?: (frame: unknown) => void;
+  private close?: () => void;
+  private seq = 0;
+
+  readonly transport = createWorkItemPillsTransport({
+    baseUrl: 'https://chat.example/__chat/',
+    responseTimeoutMs: 60_000,
+    heartbeatTimeoutMs: 600_000,
+    fetch: async (input) => {
+      const url = new URL(input);
+      const path = decodeURIComponent(url.pathname.replace('/__chat/api/', ''));
+      this.log.push(`GET ${path}${url.search}`);
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+      if (path.startsWith('pills/work-item/')) return json({ item: this.current });
+      if (path.startsWith('pills/cards/')) return json({ item: this.current, cards: [{ id: 'asg_a', state: 'open', holderKey: 'agent:a' }] });
+      if (path === 'pills/breathing/assignment/asg_a') {
+        return json({ reason: 'pending_wake', holders: ['agent:a'], wake: { wakeId: 'w_a', sessionKey: 'agent:a', dueAt: Date.now() + 3_600_000, createdAt: 1 } });
+      }
+      if (path.startsWith('pills/wake/w_a')) {
+        return json({ wake: { wakeId: 'w_a', sessionKey: 'agent:a', creatorSessionKey: 'agent:a', state: this.waitState, consumer: null,
+          conditionKind: null, conditionScope: null, dueAt: Date.now() + 3_600_000, createdAt: 1, reason: this.waitReason,
+          assignmentId: 'asg_a', workItemId: null, rowVersion: this.log.length } });
+      }
+      if (path === 'pills/open-questions') return json({ questions: [] });
+      if (path.startsWith('pills/agent-questions')) return json({ questions: [] });
+      if (path.startsWith('sessions/')) return json({ item: { displayName: 'Agent A', state: 'active', rowVersion: 1 } });
+      return json({ error: { code: 'not_found' } }, 404);
+    },
+    openAuthenticatedWorkChanges: async () => {
+      this.connections += 1;
+      this.seq = 0;
+      return {
+        send: (frame) => {
+          this.frames.push(frame);
+          this.log.push(`${frame.type} ${String(frame.subscriptionId)}`);
+          if (frame.type === 'subscribe') queueMicrotask(() => this.emit?.({ type: 'subscription_ready', subscriptionId: frame.subscriptionId }));
+        },
+        listen: (onFrame, onClose) => { this.emit = onFrame; this.close = () => onClose(); return () => { this.emit = undefined; }; },
+        close: () => { this.emit = undefined; },
+      };
+    },
+  });
+
+  notice(subscriptionId: string, className: string, refs: Record<string, unknown>) {
+    this.emit?.({ type: 'change', seq: ++this.seq, subscriptionId, class: className, refs, payload: { never: 'state' } });
+  }
+  raw(frame: Record<string, unknown>) { this.emit?.(frame); }
+  drop() { this.close?.(); }
+  reads(prefix: string) { return this.log.filter(line => line.startsWith(`GET ${prefix}`)).length; }
+  since(mark: number) { return this.log.slice(mark).filter(line => line.startsWith('GET ')); }
+}
+
+const pass = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+/** Advance the clock in small steps until the check passes. */
+async function until<T>(check: () => T): Promise<T> {
+  for (let step = 0; ; step += 1) {
+    try { return check(); } catch (error) { if (step > 40) throw error; }
+    await pass(25);
+  }
+}
+
+async function open() {
+  const gateway = new Gateway();
+  const pills = new WorkItemPills({ transport: gateway.transport, refreshItems: () => pills.setItems(new Map([[ID, gateway.current]])) });
+  await act(async () => { await pills.watch([ID]); pills.setItems(new Map([[ID, gateway.current]])); });
+  const props = { pills, transport: gateway.transport, folded: false, onShown: () => {}, onOpen: () => {}, onClose: () => {} };
+  const view = render(<WorkItems {...props} openId={ID} />);
+  const dialog = await until(() => screen.getByRole('dialog'));
+  await until(() => within(dialog).getByText('Check back later'));
+  // The strip may reread this item; let it see it so a double read would show.
+  act(() => { pills.setVisible(new Set([ID])); });
+  return { gateway, pills, dialog, view, closeDialog: () => view.rerender(<WorkItems {...props} />) };
+}
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] }); });
+afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+describe('the open dialog on a live connection', () => {
+  it('subscribes for the item before its opening read, then for the agents it shows', async () => {
+    const { gateway } = await open();
+    const at = (line: string) => gateway.log.indexOf(line);
+    expect(at(`subscribe sheet:${ID}`)).toBeGreaterThan(-1);
+    expect(at(`subscribe sheet:${ID}`)).toBeLessThan(at(`GET pills/cards/${ID}`));
+    expect(at('subscribe sheet-session:agent:a')).toBeGreaterThan(at(`GET pills/cards/${ID}`));
+    const filters = gateway.frames.filter(frame => frame.type === 'subscribe').map(frame => [frame.subscriptionId, frame.filters]);
+    expect(filters).toEqual([
+      [`work-item:${ID}`, { workItemId: ID, classes: ['work_item.', 'turn.started', 'turn.ended'] }],
+      [`sheet:${ID}`, { workItemId: ID, classes: ['assignment.', 'wake.', 'decision_request.'] }],
+      ['sheet-session:agent:a', { sessionKey: 'agent:a',
+        classes: ['turn.started', 'turn.ended', 'wake.', 'assignment.', 'decision_request.opened', 'session.retired'] }],
+    ]);
+  });
+
+  it('turns a burst of notices for the shown wait into one wait read, and ignores unrelated ones', async () => {
+    const { gateway, dialog } = await open();
+    const mark = gateway.log.length;
+    gateway.waitReason = 'Moved to tomorrow';
+    for (let n = 0; n < 4; n += 1) gateway.notice('sheet-session:agent:a', 'wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
+    gateway.notice('sheet-session:agent:a', 'wake.scheduled', { wakeId: 'w_unrelated', sessionKey: 'agent:a' });
+    gateway.notice('sheet-session:agent:a', 'turn.started', { turnSeq: 99, sessionKey: 'agent:a' });
+    gateway.notice(`sheet:${ID}`, 'assignment.opened', { assignmentId: 'asg_x', workItemId: 'wi_00000000-0000-4000-8000-000000000009' });
+    gateway.notice('sheet-session:agent:a', 'decision_request.opened', { decisionRequestId: 'dr_x', sessionKey: 'agent:a' });
+    await pass(300);
+    expect(gateway.since(mark)).toEqual(['GET pills/wake/w_a']);
+    expect(within(dialog).getByText('Moved to tomorrow')).toBeTruthy();
+  });
+
+  it('reads the item once for its notice and the strip does not read it again', async () => {
+    const { gateway, dialog, pills } = await open();
+    const mark = gateway.log.length;
+    gateway.current = item({ title: 'Product: Renamed live item', rowVersion: 2 });
+    gateway.notice(`work-item:${ID}`, 'work_item.updated', { workItemId: ID });
+    gateway.notice(`work-item:${ID}`, 'work_item.updated', { workItemId: ID });
+    await pass(300);
+    expect(within(dialog).getByRole('heading', { name: 'Product: Renamed live item' })).toBeTruthy();
+    await pass(130_000);
+    expect(gateway.since(mark)).toEqual([`GET pills/work-item/${ID}`]);
+    expect(pills.getSnapshot()[0].stale).toBe(false);
+  });
+
+  it('shows a fired wait as about to start, from its one row', async () => {
+    const { gateway, dialog } = await open();
+    gateway.waitState = 'fired';
+    gateway.notice('sheet-session:agent:a', 'wake.fired', { wakeId: 'w_a', sessionKey: 'agent:a' });
+    await pass(300);
+    expect(within(dialog).getByText('Has a message or turn about to start.')).toBeTruthy();
+  });
+
+  it('reads nothing while the page is hidden, then once per key when shown', async () => {
+    const { gateway } = await open();
+    const mark = gateway.log.length;
+    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    for (let n = 0; n < 3; n += 1) gateway.notice('sheet-session:agent:a', 'wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
+    await pass(5_000);
+    expect(gateway.since(mark)).toEqual([]);
+    hidden.mockReturnValue('visible');
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await pass(300);
+    expect(gateway.since(mark)).toEqual(['GET pills/wake/w_a']);
+    hidden.mockRestore();
+  });
+
+  it('after a lost connection, rebuilds the visible dialog once after its subscriptions are ready', async () => {
+    const { gateway, dialog } = await open();
+    const cards = gateway.reads('pills/cards/');
+    gateway.drop();
+    await pass(0);
+    expect(within(dialog).getByText(/This may have changed since it was read/)).toBeTruthy();
+    // Nothing is read while the subscription is gone.
+    expect(gateway.reads('pills/cards/')).toBe(cards);
+    await pass(1_100);
+    expect(gateway.connections).toBe(2);
+    expect(gateway.reads('pills/cards/')).toBe(cards + 1);
+    expect(within(dialog).queryByText(/This may have changed since it was read/)).toBeNull();
+    const resubscribed = gateway.log.filter(line => line.startsWith('subscribe'));
+    expect(resubscribed.filter(line => line === `subscribe sheet:${ID}`)).toHaveLength(2);
+    await pass(130_000);
+    expect(gateway.reads('pills/cards/')).toBe(cards + 1);
+  });
+
+  it('treats reload_required as a lost connection: one rebuild, no more', async () => {
+    const { gateway } = await open();
+    const cards = gateway.reads('pills/cards/');
+    gateway.raw({ type: 'reload_required', reason: 'backlog_overflow' });
+    await pass(1_100);
+    expect(gateway.reads('pills/cards/')).toBe(cards + 1);
+    await pass(60_000);
+    expect(gateway.reads('pills/cards/')).toBe(cards + 1);
+  });
+
+  it('unsubscribes on dismissal and reads nothing after', async () => {
+    const { gateway, closeDialog } = await open();
+    closeDialog();
+    expect(gateway.log.filter(line => line.startsWith('unsubscribe')).sort())
+      .toEqual([`unsubscribe sheet-session:agent:a`, `unsubscribe sheet:${ID}`]);
+    const mark = gateway.log.length;
+    gateway.notice('sheet-session:agent:a', 'wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
+    await pass(1_000);
+    expect(gateway.since(mark)).toEqual([]);
+  });
+});

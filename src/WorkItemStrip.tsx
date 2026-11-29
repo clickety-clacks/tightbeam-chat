@@ -9,6 +9,7 @@ import { workItemBaseState, type WorkItemPill, type WorkItemPills, type WorkItem
 import { isWorkItemId } from './workItemId';
 import type { WorkItemCloseReason, WorkItemSummary } from './types';
 import { agoText, clockText, untilText } from './workItemTime';
+import { WorkItemSheetLive, type WorkItemSheetLiveReads, type WorkItemSheetLiveView } from './workItemSheetLive';
 import './workItemPills.css';
 
 type ShownState = WorkItemPillState | 'waiting' | 'you';
@@ -230,14 +231,24 @@ const endings: Readonly<Partial<Record<WorkItemPillState, string>>> = {
   failed: 'Ended without being done.', shelved: 'Put aside on purpose.',
 };
 
+const STALE_NOTE = 'This may have changed since it was read. Close and reopen to see the latest.';
+
 type SheetState = { readonly status: 'looking' } | { readonly status: 'failed' } | { readonly status: 'gone' }
   | { readonly status: 'ready'; readonly data: WorkItemSheetData } | { readonly status: 'updated' };
 
-/** Everything here is read only because the reader tapped this one pill. */
+type SheetReads = WorkItemSheetTransport & Partial<WorkItemSheetLiveReads>;
+const liveReads = (transport: SheetReads): WorkItemSheetLiveReads | undefined =>
+  transport.readAssignment && transport.readQuestion && transport.readSession && transport.readTurn
+    ? transport as WorkItemSheetLiveReads : undefined;
+const NO_LIVE: WorkItemSheetLiveView = { data: undefined, paused: false };
+const noLive = () => () => {};
+const pageShown = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+
+/** Everything here is read only because the reader tapped this one pill, or because a notice named a record it shows. */
 export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }: {
   readonly id: string;
   readonly pills: WorkItemPills;
-  readonly transport: WorkItemSheetTransport;
+  readonly transport: SheetReads;
   readonly names: AgentNames;
   readonly onClose: () => void;
   readonly onInsert?: (id: string) => boolean;
@@ -255,24 +266,61 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   const closeButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const readNow = useRef(!settled);
+  // Open work stays current from notices while the dialog is open, when the connection can carry its subscriptions.
+  const [live, setLive] = useState<WorkItemSheetLive>();
+  const liveView = useSyncExternalStore(live?.subscribe ?? noLive, live?.getSnapshot ?? (() => NO_LIVE), live?.getSnapshot ?? (() => NO_LIVE));
 
   useEffect(() => {
     if (!readNow.current) return;
     const controller = new AbortController();
     setState({ status: 'looking' });
-    const seen = pills.changesSeen(id);
-    const generation = nextWorkItemActivityGeneration();
-    readWorkItemSheet(id, transport, names, controller.signal).then((data) => {
-      if (controller.signal.aborted) return;
-      setNow(Date.now());
-      setState(data ? { status: 'ready', data } : { status: 'gone' });
-      if (data) {
-        const running = data.groups.flatMap(({ steps: [step] }) =>
-          step?.kind === 'running' && step.tied && step.turnSeq !== undefined ? [step.turnSeq] : []);
-        pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation, data.holderActivity, data.assignmentTurns);
-      }
-    }, () => { if (!controller.signal.aborted) setState({ status: 'failed' }); });
-    return () => controller.abort();
+    const reads = liveReads(transport);
+    let sheetLive: WorkItemSheetLive | undefined;
+    let handle: ReturnType<WorkItemPills['openSheet']> | undefined;
+    /** The bounded opening read; after a lost subscription, the same read once more as recovery. */
+    const readSheet = (recovery: boolean) => {
+      const seen = pills.changesSeen(id);
+      const generation = nextWorkItemActivityGeneration();
+      const startedIn = sheetLive?.currentGeneration();
+      return readWorkItemSheet(id, transport, names, controller.signal).then((data) => {
+        if (controller.signal.aborted) return;
+        setNow(Date.now());
+        if (!recovery || data) setState(data ? { status: 'ready', data } : { status: 'gone' });
+        if (data) {
+          const running = data.groups.flatMap(({ steps: [step] }) =>
+            step?.kind === 'running' && step.tied && step.turnSeq !== undefined ? [step.turnSeq] : []);
+          pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation, data.holderActivity, data.assignmentTurns);
+          sheetLive?.setBase(data, startedIn);
+          handle?.setSessions(sheetLive?.sessions() ?? []);
+        } else sheetLive?.rebuildFailed();
+      }, () => {
+        if (controller.signal.aborted) return;
+        if (recovery) sheetLive?.rebuildFailed();
+        else setState({ status: 'failed' });
+      });
+    };
+    if (reads && pills.sheetSupported()) {
+      sheetLive = new WorkItemSheetLive({ id, reads, names,
+        onItem: (summary, seen) => pills.acceptItem(summary, seen),
+        changesSeen: () => pills.changesSeen(id),
+        onRebuild: () => { void readSheet(true); },
+        itemTitle: (other) => pills.getSnapshot().find(pill => pill.id === other)?.title });
+      sheetLive.setActive(pageShown());
+      handle = pills.openSheet(id, sheetLive);
+    }
+    setLive(sheetLive);
+    const visibility = () => sheetLive?.setActive(pageShown());
+    document.addEventListener('visibilitychange', visibility);
+    // Subscribe before the opening read, so nothing falls between them.
+    void (handle?.ready ?? Promise.resolve()).catch(() => {}).then(() => {
+      if (!controller.signal.aborted) void readSheet(false);
+    });
+    return () => {
+      controller.abort();
+      document.removeEventListener('visibilitychange', visibility);
+      handle?.close();
+      sheetLive?.dispose();
+    };
   }, [attempt, id, names, pills, transport]);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -307,13 +355,23 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       setCopyFeedback({ status: 'unavailable' });
     }
   };
-  const tap = state.status === 'ready' ? state.data : undefined;
+  const tap = state.status === 'ready' ? liveView.data ?? state.data : undefined;
   const summary = pill?.summary;
   const item = tap && (!summary || tap.item.rowVersion > summary.rowVersion) ? tap.item : summary;
-  // A state or holder change can invalidate the tap's wait chain and questions.
-  // Discard those details so a later return to the same state cannot revive them.
-  const data = tap && item && tap.item.state === item.state && tap.item.holders.length === item.holders.length
-    && tap.item.holders.every(holder => item.holders.includes(holder)) ? tap : undefined;
+  const sameHolders = tap && item && tap.item.holders.length === item.holders.length &&
+    tap.item.holders.every(holder => item.holders.includes(holder));
+  // A state change can invalidate the tap's wait chain and questions; without live
+  // updates, so can a holder change. Discard those details so a later return to
+  // the same state cannot revive them.
+  const kept = tap && item && tap.item.state === item.state && (sameHolders || live) ? tap : undefined;
+  // With live updates, a holder who left drops out, and one who joined is counted
+  // until the dialog can read what they do.
+  const data = kept && live && !sameHolders && item ? {
+    ...kept,
+    groups: kept.groups.filter(group => !group.holder || item.holders.includes(group.holder)),
+    moreHolders: kept.moreHolders + item.holders.filter(holder => !kept.item.holders.includes(holder) &&
+      !kept.groups.some(group => group.holder === holder)).length,
+  } : kept;
   const currentGroups = data?.groups.flatMap(group => {
     const steps = group.steps.filter(step =>
       step.kind !== 'running' || step.turnSeq === undefined ||
@@ -330,7 +388,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     if (tap && !data) setState({ status: 'updated' });
   }, [tap, data]);
   const base = item && item !== summary ? workItemBaseState(item) : pill?.state ?? 'held';
-  const shown: ShownState = (data && foundState({ ...data, groups: currentGroups })) ??
+  const found = data && foundState({ ...data, groups: currentGroups });
+  // A turn the strip confirmed running outranks a wait the dialog read earlier.
+  const shown: ShownState = (live && found !== 'you' && item?.state === 'open' && pill?.state === 'working' ? 'working' : found) ??
     (item?.state === 'open' && pill?.batchActive ? 'working' : base);
   const ended = base === 'done' ? `${stateText(base, false, item)}.` : item && endings[base];
   const canUseId = state.status !== 'gone' && item && isWorkItemId(id);
@@ -370,6 +430,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
             onClick={() => setAttempt((value) => value + 1)}>Try again</button></p>}
           {data && <>
             {lead && <p>{lead}</p>}
+            {liveView.paused && <p className="tb-chat-work-note" role="status">{STALE_NOTE}</p>}
             {data.questions === undefined && <p className="tb-chat-work-note">Your open questions could not be read, so this may also be waiting on you.</p>}
             {data.questions?.map((question) => <div className="tb-chat-work-question" key={question.id}>
               <h3>Waiting on you</h3>
@@ -378,9 +439,10 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
               <When since={question.raisedAt} until={question.deadlineAt} untilLabel="Answer by" now={now} />
               <p className="tb-chat-work-note">Asked by {plain(question.asker)}</p>
             </div>)}
-            {groups.map((group, index) => <div key={index}>
+            {groups.map((group, index) => <div key={index} className={group.stale ? 'tb-chat-work-group-stale' : undefined}>
               {groups.length > 1 && <p className="tb-chat-work-group">{plain(group.agent)}</p>}
               <ol className="tb-chat-work-chain">{group.steps.map((step, at) => <Step key={at} step={step} now={now} />)}</ol>
+              {group.stale && !liveView.paused && <p className="tb-chat-work-note">{STALE_NOTE}</p>}
             </div>)}
             {data.moreHolders > 0 && <p className="tb-chat-work-note">{data.moreHolders} more {data.moreHolders === 1 ? 'agent has' : 'agents have'} this work.</p>}
             {groups.length === 0 && ended && <p className="tb-chat-work-box">{ended}{item?.failReason && ` ${plain(item.failReason)}`}</p>}
@@ -394,7 +456,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
 /** Strip and sheet together, for one opened conversation. */
 export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, onOpen, onClose, onInsert }: {
   readonly pills: WorkItemPills;
-  readonly transport: WorkItemSheetTransport;
+  readonly transport: SheetReads;
   readonly folded: boolean;
   readonly onShown: (shown: boolean) => void;
   readonly fetchFailed?: boolean;

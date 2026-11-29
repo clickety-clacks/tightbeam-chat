@@ -1,4 +1,5 @@
 import type { HolderActivity } from './workItemChain';
+import { SHEET_ITEM_CLASSES, SHEET_SESSION_CLASSES, type WorkItemSheetLive } from './workItemSheetLive';
 import { nextWorkItemActivityGeneration } from './workItemActivity';
 import type { WorkItemSummary } from './types';
 
@@ -13,12 +14,42 @@ export interface WorkItemTurn {
 /** A change notice. It only says what to read again; it is never current state. */
 export type WorkItemChange =
   | { readonly kind: 'item'; readonly workItemId: string }
-  | { readonly kind: 'turn'; readonly workItemId: string; readonly turnSeq: number; readonly ended: boolean; readonly assignmentId?: string | null };
+  | { readonly kind: 'turn'; readonly workItemId: string; readonly turnSeq: number; readonly ended: boolean; readonly assignmentId?: string | null;
+      /** The notice's session reference; it routes the notice and is never shown as state on its own. */
+      readonly sessionKey?: string | null }
+  | WorkItemSheetChange;
+
+/** The references a notice carries. They say what to read again, never what changed. */
+export interface WorkItemNoticeRefs {
+  readonly workItemId?: string;
+  readonly sessionKey?: string;
+  readonly assignmentId?: string;
+  readonly wakeId?: string;
+  readonly turnSeq?: number;
+  readonly decisionRequestId?: string;
+}
+
+/** A notice on one of the open dialog's own subscriptions. */
+export interface WorkItemSheetChange {
+  readonly kind: 'sheet';
+  readonly subscriptionId: string;
+  readonly className: string;
+  readonly refs: WorkItemNoticeRefs;
+}
+
+export interface WorkItemSheetFilters {
+  readonly workItemId?: string;
+  readonly sessionKey?: string;
+  readonly classes: readonly string[];
+}
 
 export interface WorkItemChangeConnection {
   /** Resolves once the Gateway confirms the subscription for this one work item. */
   watch(workItemId: string): Promise<void>;
   unwatch(workItemId: string): void;
+  /** One subscription for the open dialog; resolves when the Gateway confirms it. Absent on older transports. */
+  subscribe?(subscriptionId: string, filters: WorkItemSheetFilters): Promise<void>;
+  unsubscribe?(subscriptionId: string): void;
   close(): void;
 }
 
@@ -160,6 +191,9 @@ export class WorkItemPills {
   private readonly early = new Map<string, { changes: number; readonly turns: Map<number, string | null | undefined>; readonly ended: Set<number> }>();
   /** Items filed while this page watched; the list read has not covered them yet. */
   private readonly filedLive = new Map<string, { readonly from: number; state: 'waiting' | 'reading' | 'read' }>();
+  /** The open dialog's own subscriptions, on the current connection only. */
+  private sheet: { readonly id: string; readonly live: WorkItemSheetLive; sessions: readonly string[];
+    subscribed: Map<string, Promise<void>>; connection?: WorkItemChangeConnection } | undefined;
 
   constructor(private readonly options: WorkItemPillsOptions) {
     this.now = options.now ?? Date.now;
@@ -280,7 +314,76 @@ export class WorkItemPills {
 
   changesSeen(id: string): number { return this.entries.get(id)?.changes ?? 0; }
 
+  /** An open dialog read this item for a notice; use it rather than reading it again. */
+  acceptItem(summary: WorkItemSummary, seen: number): void {
+    const entry = this.entries.get(summary.id);
+    if (!entry || this.lifetime.signal.aborted) return;
+    entry.lastRereadAt = this.now();
+    this.applyRead(entry, summary, seen);
+    this.publish();
+  }
+
+  /** Whether the connection can carry an open dialog's own subscriptions. */
+  sheetSupported(): boolean {
+    return typeof this.connection?.subscribe === 'function' && typeof this.connection.unsubscribe === 'function';
+  }
+
+  /**
+   * Keep one open dialog current. Its subscriptions share this connection and its
+   * reconnects; `ready` settles once they are confirmed (or cannot be made).
+   */
+  openSheet(id: string, live: WorkItemSheetLive): { readonly ready: Promise<void>; setSessions(keys: readonly string[]): void; close(): void } {
+    this.closeSheet();
+    const sheet = { id, live, sessions: [] as readonly string[], subscribed: new Map<string, Promise<void>>() };
+    this.sheet = sheet;
+    const ready = this.subscribeSheet();
+    return {
+      ready,
+      setSessions: (keys) => {
+        if (this.sheet !== sheet) return;
+        sheet.sessions = keys;
+        void this.subscribeSheet();
+      },
+      close: () => { if (this.sheet === sheet) this.closeSheet(); },
+    };
+  }
+
+  private closeSheet(): void {
+    const sheet = this.sheet;
+    if (!sheet) return;
+    this.sheet = undefined;
+    if (sheet.connection && sheet.connection === this.connection) {
+      for (const subscriptionId of sheet.subscribed.keys()) sheet.connection.unsubscribe?.(subscriptionId);
+    }
+  }
+
+  /** Subscribe what the open dialog needs and drop what it no longer does, within the connection's cap. */
+  private subscribeSheet(): Promise<void> {
+    const sheet = this.sheet;
+    const connection = this.connection;
+    if (!sheet || !connection?.subscribe || !connection.unsubscribe) return Promise.resolve();
+    if (sheet.connection !== connection) { sheet.connection = connection; sheet.subscribed = new Map(); }
+    const room = Math.max(0, MAX_WORK_ITEM_PILLS - this.watched.size);
+    const wanted = new Map<string, WorkItemSheetFilters>([[`sheet:${sheet.id}`, { workItemId: sheet.id, classes: SHEET_ITEM_CLASSES }]]);
+    for (const sessionKey of sheet.sessions) wanted.set(`sheet-session:${sessionKey}`, { sessionKey, classes: SHEET_SESSION_CLASSES });
+    for (const subscriptionId of [...sheet.subscribed.keys()]) {
+      if (!wanted.has(subscriptionId)) { sheet.subscribed.delete(subscriptionId); connection.unsubscribe(subscriptionId); }
+    }
+    for (const [subscriptionId, filters] of [...wanted].slice(0, room)) {
+      if (sheet.subscribed.has(subscriptionId)) continue;
+      const ready = connection.subscribe(subscriptionId, filters);
+      ready.catch(() => {});
+      sheet.subscribed.set(subscriptionId, ready);
+    }
+    const all = Promise.all(sheet.subscribed.values()).then(() => {
+      if (this.sheet === sheet && sheet.connection === this.connection) sheet.live.ready();
+    });
+    all.catch(() => {});
+    return all;
+  }
+
   dispose(): void {
+    this.closeSheet();
     this.lifetime.abort();
     this.connection?.close();
     if (this.timer) clearTimeout(this.timer);
@@ -370,6 +473,7 @@ export class WorkItemPills {
       this.watched.clear();
       this.ready.clear();
       this.markAllUnknown();
+      this.sheet?.live.lost();
       this.scheduleReconnect();
     };
     try {
@@ -401,6 +505,7 @@ export class WorkItemPills {
     await Promise.all(this.watchWanted());
     if (!connection || this.connection !== connection) return;
     this.caughtUp = true;
+    if (this.sheet && this.sheet.connection !== connection) void this.subscribeSheet();
     this.pump();
   }
 
@@ -417,6 +522,21 @@ export class WorkItemPills {
   }
 
   private receive(change: WorkItemChange): void {
+    if (change.kind === 'sheet') {
+      const sheet = this.sheet;
+      if (sheet && sheet.subscribed.has(change.subscriptionId)) {
+        sheet.live.receive({ className: change.className, refs: change.refs,
+          via: change.subscriptionId.startsWith('sheet-session:') ? 'session' : 'item' });
+      }
+      return;
+    }
+    if (this.sheet?.id === change.workItemId) {
+      this.sheet.live.receive(change.kind === 'item'
+        ? { className: 'work_item.updated', refs: { workItemId: change.workItemId }, via: 'pill' }
+        : { className: change.ended ? 'turn.ended' : 'turn.started', via: 'pill', refs: { workItemId: change.workItemId,
+          turnSeq: change.turnSeq, ...(change.sessionKey ? { sessionKey: change.sessionKey } : {}),
+          ...(change.assignmentId ? { assignmentId: change.assignmentId } : {}) } });
+    }
     const entry = this.entries.get(change.workItemId);
     if (!entry) {
       if (!this.wanted.has(change.workItemId)) return;
