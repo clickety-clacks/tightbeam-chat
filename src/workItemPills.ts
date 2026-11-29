@@ -115,6 +115,8 @@ export interface WorkItemPillsOptions {
   readonly onFiledRead?: (summary: WorkItemSummary) => void;
   /** The pills in view changed. */
   readonly onVisibleChange?: () => void;
+  /** A pending list retry will read this row; its pill waits for that rather than reading alone. */
+  readonly coveredByList?: (id: string) => boolean;
   readonly now?: () => number;
 }
 
@@ -223,8 +225,9 @@ export class WorkItemPills {
   setVisible(ids: ReadonlySet<string>, pageVisible = true): void {
     this.visible = ids;
     this.pageVisible = pageVisible;
-    this.pump();
+    // First, so a list retry covering returning rows is armed before any single-item read.
     this.options.onVisibleChange?.();
+    this.pump();
   }
 
   /** What is in view now, for a list retry that must fetch only visible rows. */
@@ -467,6 +470,7 @@ export class WorkItemPills {
   private rereadAt(id: string, entry: Entry): number {
     // A missed stretch is settled by the one list read, not item by item.
     if (!entry.stale || entry.reading || entry.readingTurns.size > 0 || entry.unreadTurns.size > 0 || this.gap || !this.connection || !this.inView(id) || this.ringing(entry)) return Infinity;
+    if (this.options.coveredByList?.(id)) return Infinity;
     return Math.max(entry.lastChangeAt + SETTLE_MS, entry.lastRereadAt + REREAD_INTERVAL_MS);
   }
 
