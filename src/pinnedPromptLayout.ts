@@ -60,7 +60,9 @@ export function pinEase(prompt: Edges, box: Edges): number {
   const boxHeight = box.bottom - box.top;
   // What is left of the prompt below the box's top, beyond what the box will cover.
   const excess = prompt.bottom - box.bottom - SETTLE_SLACK;
-  const span = Math.min(EASE_DISTANCE, Math.max(1, prompt.bottom - prompt.top - boxHeight));
+  // A prompt with less than the ease distance to shrink eases over what it has, from the
+  // moment the browser takes hold of its box, so the ease never starts part-way.
+  const span = Math.min(EASE_DISTANCE, Math.max(1, prompt.bottom - prompt.top - boxHeight - SETTLE_SLACK - HELD));
   return Math.min(1, Math.max(0, 1 - excess / span));
 }
 

@@ -116,6 +116,23 @@ describe('pinned prompt model', () => {
     })).toEqual([]);
   });
 
+  it('starts every ease from nothing: no prompt\'s text changes at the moment the browser takes hold of its box', () => {
+    let previous: Shown | undefined;
+    expect(sweep((shown, fail) => {
+      if (previous && previous.length === shown.length && Math.abs(previous[0].prompt.top - shown[0].prompt.top - .5) < 1e-6) {
+        shown.forEach((entry, index) => {
+          const before = previous![index];
+          const short = entry.height - (entry.card.bottom - entry.card.top) < 2;
+          // A prompt no taller than its box has nothing to shrink through: its summary simply takes over.
+          if (!short && before.ease === 0 && entry.ease > .5 / Math.max(1, entry.height - (entry.card.bottom - entry.card.top) - 2) + 1e-9) {
+            fail(`card ${index} ease started at ${entry.ease}`);
+          }
+        });
+      }
+      previous = shown;
+    }, .5)).toEqual([]);
+  });
+
   it('eases a prompt\'s text into its summary only while it is held, and pins exactly when the ease completes', () => {
     expect(sweep((shown, fail) => {
       for (const [index, entry] of shown.entries()) {
@@ -137,7 +154,7 @@ describe('pinned prompt model', () => {
       if (previous && previous.length === shown.length && Math.abs(previous[0].prompt.top - shown[0].prompt.top - .5) < 1e-6) {
         shown.forEach((entry, index) => {
           // Prompts with the whole ease distance to shrink through. Shorter ones ease faster.
-          if (entry.height - (entry.card.bottom - entry.card.top) < EASE_DISTANCE) return;
+          if (entry.height - (entry.card.bottom - entry.card.top) < EASE_DISTANCE + 2) return;
           const change = entry.ease - previous![index].ease;
           if (change < -1e-9) fail(`card ${index} ease went back by ${change} while scrolling on`);
           if (change > .5 / EASE_DISTANCE + 1e-9) fail(`card ${index} ease jumped by ${change}`);
