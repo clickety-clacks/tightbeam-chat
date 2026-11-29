@@ -218,15 +218,19 @@ describe('scroll-pinned prompts without scroll timelines', () => {
     expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(false);
   });
 
-  it('draws a copy at the bubble position and width, shortening with the scroll, and hides the original', () => {
+  it('draws a copy at the bubble position and width, at its summary height, and hides the original', () => {
     mount();
-    scrollTo(190);
+    // A (300px, 80px summary) pins only once 80px of it is left below the pin line: at 310.
+    scrollTo(300);
+    expect(slotFor('A')?.hasAttribute('data-pinned') ?? false).toBe(false);
+    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(false);
+    scrollTo(410);
     const slot = slotFor('A')!;
     expect(slot.style.left).toBe('120px');
     expect(slot.style.width).toBe('240px');
     expect(translate(slot)).toBe(10);
-    // 100px scrolled past the pin point: the text has moved up 100px inside the bubble.
-    expect(translate(slot.querySelector<HTMLElement>('.tb-chat-pinned-body'))).toBe(-100);
+    // At its summary height: the text above the last 80px stays scrolled away inside.
+    expect(translate(slot.querySelector<HTMLElement>('.tb-chat-pinned-body'))).toBe(-220);
     expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(true);
     expect(slot.hasAttribute('data-pinned')).toBe(true);
     expect(slot.hasAttribute('aria-hidden')).toBe(false);
@@ -275,13 +279,14 @@ describe('scroll-pinned prompts without scroll timelines', () => {
 
   it('lands in the state of the position after a jump, either way', () => {
     mount();
-    scrollTo(1400);
+    scrollTo(1450);
     expect(slotFor('C')!.hasAttribute('data-pinned')).toBe(true);
     expect(slotFor('A')).toBeNull();
-    scrollTo(200);
+    scrollTo(400);
     expect(slotFor('C')?.hasAttribute('data-pinned') ?? false).toBe(false);
     expect(rows.get('C')!.hasAttribute('data-pinned-original')).toBe(false);
-    expect(translate(slotFor('A')?.querySelector<HTMLElement>('.tb-chat-pinned-body'))).toBe(-110);
+    expect(slotFor('A')!.hasAttribute('data-pinned')).toBe(true);
+    expect(translate(slotFor('A')?.querySelector<HTMLElement>('.tb-chat-pinned-body'))).toBe(-220);
   });
 
   it('jumps to the original and dismisses from the pinned copy', () => {
@@ -345,7 +350,7 @@ describe('scroll-pinned prompts without scroll timelines', () => {
   it('keeps the copied bubble and summary text out of reach of focus and screen readers while pinned', () => {
     rows.get('A')!.innerHTML = 'See <a href="#x">this link</a> <button type="button">Retry</button>';
     mount();
-    scrollTo(200);
+    scrollTo(400);
     const slot = slotFor('A')!;
     expect(slot.hasAttribute('data-pinned')).toBe(true);
     expect(slot.hasAttribute('inert')).toBe(false);
@@ -362,14 +367,15 @@ describe('scroll-pinned prompts without scroll timelines', () => {
     expect(screen.queryByRole('link', { name: 'this link' })).toBeNull();
   });
 
-  it('shrinks a prompt with an image to its text summary even when the text is short', () => {
+  it('pins a prompt with an image at its summary height even when the text is short', () => {
     rows.get('C')!.append(document.createElement('img'));
     const list = prompts.map(prompt => prompt.identity === 'send:C' ? { ...prompt, text: 'Look at this' } : prompt);
     mount({}, list);
+    // Taller than its summary: it scrolls normally until only the summary's height is left.
     scrollTo(1290 + 50);
-    // Taller than its one-line text: the bubble shortens with the scroll, clipping the image.
-    expect(translate(slotFor('C')!.querySelector<HTMLElement>('.tb-chat-pinned-body'))).toBe(-50);
+    expect(slotFor('C')?.hasAttribute('data-pinned') ?? false).toBe(false);
     scrollTo(1290 + 500);
+    expect(slotFor('C')!.hasAttribute('data-pinned')).toBe(true);
     expect(translate(slotFor('C')!.querySelector<HTMLElement>('.tb-chat-pinned-body'))).toBe(-(layout.C.height - summaryHeight));
   });
 
@@ -521,6 +527,49 @@ describe('scroll-pinned prompts without scroll timelines', () => {
       act(() => { fireEvent.scroll(viewport); });
       expect(translate(slotFor('A'))).toBe(1000 - 950 - 8 - 80);
     }
+  });
+
+  it('never draws a pinned copy taller than its summary, at any position or after any change', () => {
+    // Mike: if it's pinned it should never be more than two lines (one on a narrow pane).
+    // Pinned and capped are one state, so every pinned copy here is at most its summary.
+    observeResizes();
+    rows.get('C')!.append(document.createElement('img'));
+    const list = prompts.map(prompt => prompt.identity === 'send:A'
+      ? { ...prompt, text: 'Plan the walk:\nStart at the gate\nStop at the lookout\nPicnic below the crest\nBack by the track' }
+      : prompt);
+    mount({}, list);
+    let cap = summaryHeight;
+    const check = (label: string) => {
+      for (const key of ['A', 'B', 'C'] as const) {
+        const slot = slotFor(key);
+        if (!slot?.hasAttribute('data-pinned')) continue;
+        const drawn = Number.parseFloat(slot.style.height) + translate(slot.querySelector<HTMLElement>('.tb-chat-pinned-body'));
+        expect(drawn, `${label}: ${key}`).toBeLessThanOrEqual(Math.min(cap, layout[key].height) + 1e-6);
+      }
+    };
+    const sweep = (label: string) => {
+      for (let position = 0; position <= 2400; position += 7) { scrollTo(position); check(`${label} down ${position}`); }
+      for (let position = 2400; position >= 0; position -= 7) { scrollTo(position); check(`${label} up ${position}`); }
+    };
+    sweep('first load');
+    // A reply streams in below the latest prompt while it is pinned: the end keeps moving.
+    for (let update = 0; update < 20; update++) {
+      extraHeight = update * 37;
+      scrollTop = 2400 + extraHeight;
+      measureNow();
+      check(`streaming ${update}`);
+    }
+    extraHeight = 0;
+    // Unpin and pin again, at every prompt.
+    for (const position of [0, 500, 0, 1100, 200, 1500, 400, 2400]) { scrollTo(position); check(`re-pin ${position}`); }
+    // The pane narrows to a folded width: one line, so a smaller summary.
+    responsiveSummary = true;
+    paneWidth = 380;
+    cap = 60;
+    measureNow();
+    sweep('narrow');
+    responsiveSummary = false;
+    paneWidth = 800;
   });
 
   it('does not drift over a long streamed reply, however positions read while it streams', () => {

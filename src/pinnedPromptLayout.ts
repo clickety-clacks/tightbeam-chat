@@ -1,13 +1,15 @@
 /**
  * Where a pinned user prompt is drawn, as a pure function of the scroll position.
  *
- * The rules (wi_181ae343):
- * 1. A prompt scrolls normally until its top reaches the pin line.
- * 2. A prompt no taller than its summary pins at once and does not shrink.
- * 3. A taller prompt keeps its top at the pin line while its bottom moves with the
- *    scroll, so it gets shorter; its full text keeps scrolling up inside, clipped at
- *    the top edge.
- * 4. It stops shrinking at its summary height, then the full text fades into the summary.
+ * The rules (wi_181ae343, with Mike's cap: a pinned prompt is never taller than its
+ * summary, at most two lines, one on a narrow pane):
+ * 1. A prompt scrolls normally until it pins.
+ * 2. A prompt no taller than its summary pins when its top reaches the pin line.
+ * 3. A taller prompt keeps scrolling normally, its top lines leaving the view, until only
+ *    its summary's height of it remains below the pin line. It pins there, at its summary
+ *    height, showing exactly what was in view, so nothing moves at the handoff.
+ * 4. Then its full text fades into the summary. A pinned prompt is at its summary height
+ *    in every frame: being pinned and being capped are the same state.
  * 5. Width never changes (nothing here describes width).
  * 6. The next prompt pushes a pinned prompt up and off, exactly with the scroll.
  * 7. Scrolling back is the mirror image.
@@ -53,8 +55,6 @@ export interface PinnedPromptOptions {
 }
 
 export type PinnedPromptPhase =
-  /** Top at the pin line, getting shorter as the scroll moves. */
-  | 'shrinking'
   /** At summary height; the full text is fading into the summary. */
   | 'fading'
   /** At summary height and showing the summary (or a short prompt at its own height). */
@@ -83,7 +83,10 @@ export interface PinnedPromptFrame {
 export interface PinnedPromptBreakpoints {
   /** At and before this scroll position the prompt is in its natural place. */
   readonly pin: number;
-  /** Shrinking ends here. Equal to `pin` for a prompt no taller than its summary. */
+  /**
+   * Where the prompt reaches its summary height. It pins only here, so this always equals
+   * `pin`; kept so callers that place things below a settled prompt keep one name for it.
+   */
   readonly shrinkEnd: number;
   /** The fade is complete here. Equal to `shrinkEnd` when there is nothing to fade. */
   readonly fadeEnd: number;
@@ -159,8 +162,9 @@ export function pinnedPromptBreakpoints(prompts: readonly PinnedPromptGeometry[]
   const height = prompt.height;
   const summary = effectiveSummaryHeight(prompt, options.minSummaryHeight);
   const line = promptPinLine(prompt, options);
-  const pin = prompt.top - line;
-  const shrinkEnd = pin + (height - summary);
+  // Pinned only once no more than the summary's height of it is left below the pin line.
+  const pin = prompt.top - line + (height - summary);
+  const shrinkEnd = pin;
   const fadeEnd = height > summary ? shrinkEnd + options.fadeDistance : shrinkEnd;
   const next = nextPinnable(prompts, index);
   if (!next) return { pin, shrinkEnd, fadeEnd, pushStart: Infinity, gone: Infinity };
@@ -183,7 +187,8 @@ function frameValues(scrollTop: number, prompts: readonly PinnedPromptGeometry[]
   const height = prompt.height;
   const summary = effectiveSummaryHeight(prompt, options.minSummaryHeight);
   const line = promptPinLine(prompt, options);
-  const visibleHeight = height - clamp(scrollTop - points.pin, 0, height - summary);
+  // Pinned means capped: the visible bubble is the summary's height in every frame.
+  const visibleHeight = summary;
   const next = nextPinnable(prompts, index);
   const top = next
     ? Math.min(line, next.top - scrollTop - pushGapBefore(prompt, next, options) - visibleHeight)
@@ -209,8 +214,7 @@ export function pinnedPromptFrameAt(scrollTop: number, prompts: readonly PinnedP
   if (scrollTop <= points.pin || scrollTop >= points.gone) return undefined;
   const values = frameValues(scrollTop, prompts, index, options, points);
   const phase: PinnedPromptPhase = values.top < promptPinLine(prompt, options) ? 'pushed'
-    : scrollTop < points.shrinkEnd ? 'shrinking'
-      : values.fade > 0 && values.fade < 1 ? 'fading' : 'pinned';
+    : values.fade > 0 && values.fade < 1 ? 'fading' : 'pinned';
   return { index, phase, ...values };
 }
 

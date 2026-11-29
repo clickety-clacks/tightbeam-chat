@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  pinnedPromptBreakpoints, pinnedPromptFrameAt, pinnedPromptFrames, pinnedPromptKeyframes,
+  effectiveSummaryHeight, pinnedPromptBreakpoints, pinnedPromptFrameAt, pinnedPromptFrames, pinnedPromptKeyframes,
   type PinnedPromptFrame, type PinnedPromptGeometry, type PinnedPromptOptions,
 } from '../src/pinnedPromptLayout';
 
@@ -18,15 +18,16 @@ const naturalTop = (prompt: PinnedPromptGeometry, scrollTop: number) => prompt.t
 const bottom = (frame: PinnedPromptFrame) => frame.top + frame.height;
 
 describe('pinned prompt layout', () => {
-  it('rule 1: a prompt scrolls normally until its top reaches the pin line', () => {
-    for (const scrollTop of [0, 40, 89.5, 90]) {
+  it('rule 1: a prompt scrolls normally until it pins', () => {
+    // A tall prompt keeps scrolling past the pin line until only its summary's height of it
+    // is left below the line: 100 - 10 + (300 - 80).
+    for (const scrollTop of [0, 40, 90, 200, 309.5, 310]) {
       expect(frameAt(scrollTop, 0)).toBeUndefined();
       expect(pinnedPromptFrames(scrollTop, prompts, options)).toEqual([]);
     }
-    expect(naturalTop(tall, 90)).toBe(options.pinLine);
-    const justPinned = frameAt(91, 0)!;
+    const justPinned = frameAt(311, 0)!;
     expect(justPinned.top).toBe(options.pinLine);
-    expect(justPinned.height).toBe(299);
+    expect(justPinned.height).toBe(80);
   });
 
   it('rule 2: a prompt no taller than its summary pins at once and never shrinks or fades', () => {
@@ -40,20 +41,47 @@ describe('pinned prompt layout', () => {
     }
   });
 
-  it('rule 3: a taller prompt keeps its top at the pin line while its bottom and text move with the scroll', () => {
-    let previous: PinnedPromptFrame | undefined;
-    for (let scrollTop = 91; scrollTop < 310; scrollTop += 7) {
-      const frame = frameAt(scrollTop, 0)!;
-      expect(frame.phase).toBe('shrinking');
-      expect(frame.top).toBe(options.pinLine);
-      // The bottom is the prompt's natural bottom.
-      expect(bottom(frame)).toBeCloseTo(tall.top + tall.height - scrollTop, 9);
-      // The full text sits where it naturally would, clipped above the bubble's top.
-      expect(frame.top + frame.innerOffset).toBeCloseTo(naturalTop(tall, scrollTop), 9);
-      expect(frame.innerOffset).toBeLessThanOrEqual(0);
-      expect(frame.fade).toBe(0);
-      if (previous) expect(frame.height).toBeLessThan(previous.height);
-      previous = frame;
+  it('rule 3: a taller prompt pins at its summary height showing exactly what was in view', () => {
+    // Scrolling normally past the pin line, nothing is pinned; the prompt is in its place.
+    for (let scrollTop = 91; scrollTop <= 310; scrollTop += 7) expect(frameAt(scrollTop, 0)).toBeUndefined();
+    const { pin } = pinnedPromptBreakpoints(prompts, 0, options);
+    expect(pin).toBe(310);
+    const frame = frameAt(pin + 1e-6, 0)!;
+    // The bubble is the summary's height, its bottom where the natural bottom is, and the full
+    // text exactly where it naturally sits, clipped above the bubble's top: nothing moves.
+    expect(frame).toMatchObject({ top: options.pinLine, height: 80 });
+    expect(bottom(frame)).toBeCloseTo(tall.top + tall.height - pin, 4);
+    expect(frame.top + frame.innerOffset).toBeCloseTo(naturalTop(tall, pin), 4);
+    expect(frame.fade).toBeCloseTo(0, 4);
+  });
+
+  it('a pinned prompt is at its summary height in every frame, never taller (Mike: never more than two lines)', () => {
+    // Many shapes: tall and short prompts, summaries above and below their minimum, close
+    // and distant neighbours, so pushing, fading and pinning all occur.
+    const shapes: PinnedPromptGeometry[][] = [prompts];
+    let seed = 7;
+    const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (let set = 0; set < 40; set++) {
+      let top = random() * 50;
+      shapes.push(Array.from({ length: 4 }, () => {
+        const height = 20 + random() * 400;
+        const prompt = { top, height, summaryHeight: 20 + random() * 120 };
+        top += height + random() * 500;
+        return prompt;
+      }));
+    }
+    for (const minimum of [0, 52]) {
+      const withMinimum = { ...options, minSummaryHeight: minimum };
+      for (const shape of shapes) {
+        const end = shape.at(-1)!.top + shape.at(-1)!.height + 400;
+        for (let scrollTop = 0; scrollTop < end; scrollTop += 1.5) {
+          for (const frame of pinnedPromptFrames(scrollTop, shape, withMinimum)) {
+            const prompt = shape[frame.index];
+            expect(frame.height).toBe(effectiveSummaryHeight(prompt, minimum));
+            expect(frame.height).toBeLessThanOrEqual(Math.max(prompt.summaryHeight, minimum) + 1e-9);
+          }
+        }
+      }
     }
   });
 
@@ -61,7 +89,8 @@ describe('pinned prompt layout', () => {
     const { shrinkEnd, fadeEnd } = pinnedPromptBreakpoints(prompts, 0, options);
     expect(shrinkEnd).toBe(310);
     expect(fadeEnd).toBe(350);
-    expect(frameAt(shrinkEnd, 0)).toMatchObject({ height: 80, innerOffset: -220, fade: 0 });
+    expect(frameAt(shrinkEnd, 0)).toBeUndefined();
+    expect(frameAt(shrinkEnd + 1e-6, 0)).toMatchObject({ height: 80, innerOffset: -220 });
     expect(frameAt(330, 0)).toMatchObject({ phase: 'fading', top: 10, height: 80, innerOffset: -220, fade: .5 });
     expect(frameAt(fadeEnd, 0)).toMatchObject({ phase: 'pinned', height: 80, fade: 1 });
     for (const scrollTop of [400, 600, 900]) {
@@ -118,13 +147,11 @@ describe('pinned prompt layout', () => {
     const down = positions.map(scrollTop => pinnedPromptFrames(scrollTop, prompts, options));
     const up = [...positions].reverse().map(scrollTop => pinnedPromptFrames(scrollTop, prompts, options)).reverse();
     expect(up).toEqual(down);
-    // Coming back, the bubble grows, the summary fades back to the full text, and then
-    // it rejoins its natural place with nothing left over.
+    // Coming back, the summary fades back to the full text, and then the prompt rejoins its
+    // natural place with nothing left over, at its summary height up to the last frame.
     expect(frameAt(340, 0)!.fade).toBeGreaterThan(frameAt(320, 0)!.fade);
-    expect(frameAt(250, 0)!.height).toBeGreaterThan(frameAt(300, 0)!.height);
-    expect(frameAt(90.001, 0)).toMatchObject({ top: 10 });
-    expect(frameAt(90.001, 0)!.height).toBeCloseTo(tall.height, 2);
-    expect(frameAt(90, 0)).toBeUndefined();
+    expect(frameAt(310.001, 0)).toMatchObject({ top: 10, height: 80 });
+    expect(frameAt(310, 0)).toBeUndefined();
   });
 
   it('rules 7 and 8: every value is continuous across each breakpoint, so nothing jumps either way', () => {
@@ -139,11 +166,12 @@ describe('pinned prompt layout', () => {
         expect(after.innerOffset).toBeCloseTo(before.innerOffset, 4);
         expect(after.fade).toBeCloseTo(before.fade, 4);
       }
-      // Leaving the natural place: the frame starts exactly where the prompt naturally is.
+      // Leaving the natural place: the text starts exactly where the prompt naturally is,
+      // and the bubble's bottom is the natural bottom.
       const entering = pinnedPromptFrameAt(points.pin + 1e-6, prompts, index, options)!;
-      expect(entering.top).toBeCloseTo(naturalTop(prompts[index], points.pin), 4);
-      expect(entering.height).toBeCloseTo(prompts[index].height, 4);
-      expect(entering.innerOffset).toBeCloseTo(0, 4);
+      const natural = naturalTop(prompts[index], points.pin);
+      expect(entering.top + entering.innerOffset).toBeCloseTo(natural, 4);
+      expect(bottom(entering)).toBeCloseTo(natural + prompts[index].height, 4);
     }
   });
 
@@ -157,21 +185,23 @@ describe('pinned prompt layout', () => {
     }
     // Jumping back and forth between distant positions never carries anything across.
     expect(pinnedPromptFrames(1400, prompts, options)).toEqual(pinnedPromptFrames(1400, prompts, options));
-    expect(pinnedPromptFrames(95, prompts, options).map(frame => frame.index)).toEqual([0]);
+    expect(pinnedPromptFrames(95, prompts, options)).toEqual([]);
+    expect(pinnedPromptFrames(333, prompts, options).map(frame => frame.index)).toEqual([0]);
     expect(pinnedPromptFrames(1400, prompts, options).map(frame => frame.index)).toEqual([2]);
   });
 
-  it('rule 6: a prompt pushed the moment it stops shrinking moves continuously across that point', () => {
+  it('rule 6: a prompt pushed the moment it pins starts exactly where it naturally is', () => {
     // The next prompt sits right under a tall one, closer than the push gap, so pushing
-    // starts exactly where shrinking ends.
+    // starts exactly where it pins.
     const tight = [{ top: 100, height: 300, summaryHeight: 80 }, { top: 404, height: 60, summaryHeight: 60 }];
     const points = pinnedPromptBreakpoints(tight, 0, options);
-    expect(points.pushStart).toBe(points.shrinkEnd);
-    const before = pinnedPromptFrameAt(points.pushStart - 1e-6, tight, 0, options)!;
+    expect(points.pushStart).toBe(points.pin);
+    expect(pinnedPromptFrameAt(points.pushStart - 1e-6, tight, 0, options)).toBeUndefined();
     const after = pinnedPromptFrameAt(points.pushStart + 1e-6, tight, 0, options)!;
-    expect(before.phase).toBe('shrinking');
     expect(after.phase).toBe('pushed');
-    for (const key of ['top', 'height', 'innerOffset', 'fade'] as const) expect(after[key]).toBeCloseTo(before[key], 4);
+    expect(after.height).toBe(80);
+    expect(after.top + after.innerOffset).toBeCloseTo(naturalTop(tight[0], points.pin), 4);
+    expect(bottom(after)).toBeCloseTo(naturalTop(tight[0], points.pin) + 300, 4);
     // From there it moves exactly with the scroll, touching the next prompt.
     const later = pinnedPromptFrameAt(points.pushStart + 30, tight, 0, options)!;
     expect(later.top).toBeCloseTo(after.top - 30, 4);
@@ -202,8 +232,9 @@ describe('pinned prompt layout', () => {
       const prompt = [{ top: 100, height: 300, summaryHeight }];
       const { shrinkEnd, pin } = pinnedPromptBreakpoints(prompt, 0, withMinimum);
       const fallback = Number.isNaN(summaryHeight) ? 300 : 52;
-      expect(shrinkEnd - pin).toBe(300 - fallback);
-      expect(pinnedPromptFrameAt(shrinkEnd + 100, prompt, 0, withMinimum)!.height).toBe(fallback);
+      expect(shrinkEnd).toBe(pin);
+      expect(pin).toBe(100 - 10 + (300 - fallback));
+      expect(pinnedPromptFrameAt(pin + 100, prompt, 0, withMinimum)!.height).toBe(fallback);
     }
     // A prompt shorter than the minimum keeps its own height.
     const tiny = [{ top: 100, height: 40, summaryHeight: 10 }];

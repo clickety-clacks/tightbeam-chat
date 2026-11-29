@@ -301,6 +301,10 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     const contentScreenTop = content?.getBoundingClientRect().top ?? 0;
     const measured: Measured[] = [];
     const rowsByIndex: HTMLElement[] = [];
+    // A prompt pins only at its summary height, so a summary not yet measured must never be
+    // taken as the full height: that would pin it with every line. Until it is measured near
+    // the pin line, it is taken as the capped summary of a text prompt at this pane width.
+    let capEstimate: number | undefined;
     for (const prompt of promptsRef.current) {
       const row = getRow(prompt.scrollKey);
       if (!row) continue;
@@ -313,10 +317,10 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
         : bounds.top - portTop + scrollTop) - ownSlide(row);
       if (measured.length && top < measured[measured.length - 1].top) break;
       rowsByIndex.push(row);
+      const known = summaries.current.get(row)?.summaryHeight;
+      if (known === undefined && capEstimate === undefined) capEstimate = capFor(row, bounds.width, summaryLines);
       measured.push({ identity: prompt.identity, scrollKey: prompt.scrollKey, top, height: bounds.height,
-        // Until measured near the pin line, a summary is taken as the full height: pin
-        // points and push-off points do not depend on it.
-        summaryHeight: summaries.current.get(row)?.summaryHeight ?? bounds.height,
+        summaryHeight: Math.min(bounds.height, known ?? capEstimate ?? bounds.height),
         left: bounds.left - portLeft, width: bounds.width });
     }
     const previousOptions = layout.current.options;
@@ -344,6 +348,19 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     });
     layout.current = { ...layout.current, options: { ...layout.current.options, minSummaryHeight } };
   }, [getRow, viewport]);
+
+  /** The capped summary height of a text prompt shaped like `row`: `lines` lines plus padding. */
+  const capFor = useCallback((row: HTMLElement, width: number, lines: number): number | undefined => {
+    const probe = measure.current;
+    if (!probe) return undefined;
+    const style = getComputedStyle(row);
+    probe.style.width = `${width}px`;
+    probe.style.padding = `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`;
+    // More lines than the cap: the clamp in style.css limits them to the cap.
+    (probe.firstElementChild as HTMLElement).textContent = Array.from({ length: lines + 1 }, () => 'M').join('\n');
+    (probe.lastElementChild as HTMLElement).hidden = true;
+    return probe.getBoundingClientRect().height;
+  }, []);
 
   /** Measure the smaller, clamped text and any photo strip at the bubble's own width. */
   const summaryFor = useCallback((row: HTMLElement, width: number, text: string, lines: number) => {
