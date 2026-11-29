@@ -19,6 +19,7 @@ class Gateway {
   waitReason = 'Check back later';
   waitState = 'pending';
   questions: Record<string, unknown>[] = [];
+  cards = new Map<string, Record<string, unknown>>();
   agentQuestions: Record<string, unknown>[] = [];
   connections = 0;
   private emit?: (frame: unknown) => void;
@@ -43,6 +44,10 @@ class Gateway {
         return json({ wake: { wakeId: 'w_a', sessionKey: 'agent:a', creatorSessionKey: 'agent:a', state: this.waitState, consumer: null,
           conditionKind: null, conditionScope: null, dueAt: Date.now() + 3_600_000, createdAt: 1, reason: this.waitReason,
           assignmentId: 'asg_a', workItemId: null, rowVersion: this.log.length } });
+      }
+      if (path.startsWith('pills/assignment/')) {
+        const card = this.cards.get(path.slice('pills/assignment/'.length));
+        return card ? json({ assignment: card }) : json({ error: { code: 'not_found' } }, 404);
       }
       if (path === 'pills/open-questions') return json({ questions: this.questions });
       if (path.startsWith('pills/agent-questions')) return json({ questions: this.agentQuestions });
@@ -82,11 +87,15 @@ async function until<T>(check: () => T): Promise<T> {
   }
 }
 
-async function open(setup: (gateway: Gateway) => void = () => {}, shown = 'Check back later') {
+const filler = (n: number) => `wi_00000000-0000-4000-8000-${String(1000 + n).padStart(12, '0')}`;
+
+async function open(setup: (gateway: Gateway) => void = () => {}, shown = 'Check back later', otherPills = 0) {
   const gateway = new Gateway();
   setup(gateway);
-  const pills = new WorkItemPills({ transport: gateway.transport, refreshItems: () => pills.setItems(new Map([[ID, gateway.current]])) });
-  await act(async () => { await pills.watch([ID]); pills.setItems(new Map([[ID, gateway.current]])); });
+  const loaded = () => new Map([[ID, gateway.current],
+    ...Array.from({ length: otherPills }, (_, n) => [filler(n), item({ id: filler(n), createdAt: 0 })] as const)]);
+  const pills = new WorkItemPills({ transport: gateway.transport, refreshItems: () => pills.setItems(loaded()) });
+  await act(async () => { await pills.watch(loaded().keys()); pills.setItems(loaded()); });
   const props = { pills, transport: gateway.transport, folded: false, onShown: () => {}, onOpen: () => {}, onClose: () => {} };
   const view = render(<WorkItems {...props} openId={ID} />);
   const dialog = await until(() => screen.getByRole('dialog'));
@@ -335,5 +344,44 @@ describe('the open dialog on a live connection', () => {
       expect(gateway.reads('pills/cards/')).toBe(cards + 2);
       expect(within(dialog).queryByRole('button', { name: 'Refresh this work item' })).toBeNull();
     });
+  });
+
+  describe('subscriptions the connection cannot carry', () => {
+    const chainOf = (dialog: HTMLElement) => within(dialog).getByText('Check back later').closest('.tb-chat-work-chain')!;
+
+    it.each([[100, 'no dialog subscriptions'], [99, 'only the item subscription']])(
+      'marks an agent it cannot follow from its first render, and after Refresh (%i pills: %s)', async (count) => {
+        const { gateway, dialog } = await open(undefined, 'Check back later', count - 1);
+        const subscribed = gateway.log.filter(line => line.startsWith('subscribe sheet'));
+        expect(subscribed).toEqual(count === 100 ? [] : [`subscribe sheet:${ID}`]);
+        expect(chainOf(dialog).closest('.tb-chat-work-group-stale')).not.toBeNull();
+        const button = within(dialog).getByRole('button', { name: 'Refresh this work item' });
+        const cards = gateway.reads('pills/cards/');
+        act(() => { button.click(); });
+        await until(() => expect(gateway.reads('pills/cards/')).toBe(cards + 1));
+        await pass(100);
+        expect(chainOf(dialog).closest('.tb-chat-work-group-stale')).not.toBeNull();
+        expect(within(dialog).getByRole('button', { name: 'Refresh this work item' })).toBeTruthy();
+      });
+
+    it('leaves a followed agent unmarked', async () => {
+      const { dialog } = await open(undefined, 'Check back later', 97);
+      expect(chainOf(dialog).closest('.tb-chat-work-group-stale')).toBeNull();
+    });
+  });
+
+  it.each(['card first', 'item first'])('counts a joining agent once, whichever notice comes first (%s)', async (order) => {
+    const { gateway, dialog } = await open();
+    gateway.cards.set('asg_b', { id: 'asg_b', state: 'open', workItemId: ID, holderKey: 'agent:b', rowVersion: 1 });
+    const card = () => gateway.notice(`sheet:${ID}`, 'assignment.opened', { assignmentId: 'asg_b', workItemId: ID, sessionKey: 'agent:opener' });
+    const itemChange = () => {
+      gateway.current = item({ holders: ['agent:a', 'agent:b'], rowVersion: 2 });
+      gateway.notice(`work-item:${ID}`, 'work_item.updated', { workItemId: ID });
+    };
+    if (order === 'card first') { card(); await pass(300); itemChange(); }
+    else { itemChange(); await pass(300); card(); }
+    await pass(300);
+    expect(within(dialog).getByText('1 more agent has this work.')).toBeTruthy();
+    expect(gateway.since(0).filter(line => line === 'GET pills/assignment/asg_b')).toHaveLength(1);
   });
 });

@@ -366,8 +366,16 @@ export class WorkItemPills {
     for (const subscriptionId of ids.slice(Math.max(0, room)).reverse()) {
       sheet.subscribed.delete(subscriptionId);
       connection.unsubscribe(subscriptionId);
-      sheet.live.unfollowed(subscriptionId.startsWith('sheet-session:') ? subscriptionId.slice('sheet-session:'.length) : null);
     }
+    this.reportFollowing();
+  }
+
+  /** Tell the dialog which of its wanted subscriptions it has, so what it cannot follow is marked. */
+  private reportFollowing(): void {
+    const sheet = this.sheet;
+    if (!sheet) return;
+    sheet.live.setFollowing(sheet.subscribed.has(`sheet:${sheet.id}`),
+      sheet.sessions.filter(key => !sheet.subscribed.has(`sheet-session:${key}`)));
   }
 
   /** Subscribe what the open dialog needs and drop what it no longer does, within the connection's cap. */
@@ -389,6 +397,7 @@ export class WorkItemPills {
       ready.catch(() => {});
       sheet.subscribed.set(subscriptionId, ready);
     }
+    this.reportFollowing();
     const all = Promise.all(sheet.subscribed.values()).then(() => {
       if (this.sheet === sheet && sheet.connection === this.connection) sheet.live.ready();
     });

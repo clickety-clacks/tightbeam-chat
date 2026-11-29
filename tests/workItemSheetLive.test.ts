@@ -402,14 +402,30 @@ describe('what a row changes', () => {
     expect(run.group('agent:a')!.steps[0]).toMatchObject({ kind: 'wait' });
   });
 
-  it('marks agents it can no longer follow as possibly changed', () => {
+  it('marks agents it cannot follow as possibly changed, through a rebuild', () => {
     const run = harness();
     run.live.setBase(opening());
-    run.live.unfollowed('agent:b');
+    run.live.setFollowing(true, ['agent:b']);
     expect(run.group('agent:b')).toMatchObject({ stale: true });
     expect(run.group('agent:a')!.stale).toBeUndefined();
-    run.live.unfollowed(null);
+    run.live.refresh();
+    run.live.setBase(opening(), run.live.currentGeneration());
+    expect(run.group('agent:b')).toMatchObject({ stale: true });
+    run.live.setFollowing(false, []);
     expect(run.group('agent:a')).toMatchObject({ stale: true });
+    run.live.setFollowing(true, []);
+    expect(run.view().data!.groups.some(group => group.stale)).toBe(false);
+  });
+
+  it('does not count again an agent the opening read already counted', async () => {
+    const run = harness();
+    const data = opening();
+    run.live.setBase({ ...data, item: summary({ holders: ['agent:a', 'agent:b', 'agent:hidden'] }), moreHolders: 1 });
+    run.rows.cards.set('asg_h2', { id: 'asg_h2', open: true, workItemId: ID, holderKey: 'agent:hidden', rowVersion: 1 });
+    run.send('assignment.opened', { assignmentId: 'asg_h2', workItemId: ID }, 'item');
+    await run.settle();
+    expect(run.view().data).toMatchObject({ moreHolders: 1 });
+    expect(run.view().data!.moreHoldersChanged).toBeUndefined();
   });
 
   it('drops a holder whose last card closed and counts one who joined', async () => {

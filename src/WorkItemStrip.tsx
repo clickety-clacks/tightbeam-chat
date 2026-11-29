@@ -391,8 +391,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     ...kept,
     groups: kept.groups.filter(group => !group.holder || item.holders.includes(group.holder)),
     ...(() => {
+      // An agent the live card rows already counted is not counted again from the item.
       const joined = item.holders.filter(holder => !kept.item.holders.includes(holder) &&
-        !kept.groups.some(group => group.holder === holder)).length;
+        !kept.groups.some(group => group.holder === holder) && !kept.joined?.includes(holder)).length;
       return joined ? { moreHolders: kept.moreHolders + joined, moreHoldersChanged: true } : {};
     })(),
   } : kept;

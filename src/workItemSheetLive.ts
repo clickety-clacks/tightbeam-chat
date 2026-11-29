@@ -128,6 +128,8 @@ export class WorkItemSheetLive {
   private stale = new Set<string>();
   private gone = new Set<string>();
   private extraHolders = new Set<string>();
+  private itemUnfollowed = false;
+  private unfollowedSessions = new Set<string>();
   private questions = new Map<string, (WorkItemQuestion & { readonly asker: string }) | null>();
   private endedTurns = new Set<number>();
   private headWakes = new WeakMap<ChainStep, string>();
@@ -197,10 +199,18 @@ export class WorkItemSheetLive {
     else if (className === 'session.retired') this.onSessionNotice(refs);
   }
 
-  /** One agent's notices (or, for null, the item's own) no longer reach the dialog; its shown chains may go out of date. */
-  unfollowed(sessionKey: string | null): void {
-    if (this.disposed || !this.base) return;
-    for (const holder of this.shownHolders()) if (sessionKey === null || holder === sessionKey) this.stale.add(holder);
+  /**
+   * Which of the dialog's subscriptions the connection could carry. An agent (or,
+   * when the item's own is missing, every agent) without one is shown as possibly
+   * changed. This outlasts a rebuild or Refresh: it follows the subscriptions, not a read.
+   */
+  setFollowing(itemFollowed: boolean, unfollowedSessions: readonly string[]): void {
+    if (this.disposed) return;
+    const same = itemFollowed === !this.itemUnfollowed && unfollowedSessions.length === this.unfollowedSessions.size &&
+      unfollowedSessions.every(key => this.unfollowedSessions.has(key));
+    if (same) return;
+    this.itemUnfollowed = !itemFollowed;
+    this.unfollowedSessions = new Set(unfollowedSessions);
     this.publish();
   }
 
@@ -371,7 +381,8 @@ export class WorkItemSheetLive {
       if (open) {
         // A new or reopened card: one card row cannot say what the agent is now doing.
         if (shown) this.stale.add(holder);
-        else if (!this.gone.has(holder)) this.extraHolders.add(holder);
+        // Counted once: a holder the opening read already counted, shown or not, is not added again.
+        else if (!this.gone.has(holder)) { if (!this.base?.item.holders.includes(holder)) this.extraHolders.add(holder); }
         else { this.gone.delete(holder); this.stale.add(holder); }
       } else if (![...this.cards.values()].some(card => card.open && card.holderKey === holder)) {
         this.extraHolders.delete(holder);
@@ -533,7 +544,7 @@ export class WorkItemSheetLive {
   private chain(holder: string | null | undefined, steps: readonly ChainStep[]): { steps: readonly ChainStep[]; stale: boolean } {
     const wakes = this.base?.stepWakes;
     const out: ChainStep[] = [];
-    let stale = holder ? this.stale.has(holder) : false;
+    let stale = holder ? this.stale.has(holder) || this.itemUnfollowed || this.unfollowedSessions.has(holder) : false;
     for (const [at, step] of steps.entries()) {
       if (step.kind === 'running' && step.turnSeq !== undefined && this.endedTurns.has(step.turnSeq)) continue;
       const wakeId = wakes?.get(step) ?? this.headWakes.get(step);
@@ -586,7 +597,7 @@ export class WorkItemSheetLive {
         questions = base.questions === undefined && merged.size === 0 ? undefined : [...merged.values()];
       }
       data = { ...base, groups, questions, moreHolders: base.moreHolders + this.extraHolders.size,
-        ...(this.extraHolders.size ? { moreHoldersChanged: true } : {}) };
+        ...(this.extraHolders.size ? { moreHoldersChanged: true, joined: [...this.extraHolders] } : {}) };
     }
     this.version += 1;
     this.snapshot = { data, paused: this.paused, refreshing: this.rebuilding };

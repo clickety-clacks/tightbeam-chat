@@ -107,6 +107,8 @@ export interface WorkItemSheetData {
   readonly moreHolders: number;
   /** A later notice changed the count of agents not shown. */
   readonly moreHoldersChanged?: boolean;
+  /** Agents a later card row showed joining, already counted in `moreHolders`. */
+  readonly joined?: readonly string[];
   readonly assignmentRunning?: readonly number[];
   readonly holderActivity?: readonly HolderActivity[];
   /** Running turns read through an open card of this item, so tied to it even without a job reference. */
