@@ -42,6 +42,9 @@ export class FiledWorkItems {
   // An incomplete scan's start and end are opaque. A row returned by a
   // continuation from its end gives us a position known to be below that end.
   private readonly partialPages = new Map<string | undefined, Map<string | null, Position | undefined>>();
+  private readonly failedPageRequests = new Map<string | undefined,
+    { readonly limit: number; readonly rows: readonly Position[] }>();
+  private manualRetryAttempts?: Set<string | undefined>;
   private readonly emptyPartialParents = new Map<string, Set<string>>();
   private completeCoverage: CompleteRange[] = [];
   private readonly controller = new AbortController();
@@ -137,16 +140,36 @@ export class FiledWorkItems {
    * failure keeps the same scope owed for the next retry.
    */
   retryFailed(): void {
-    if (this.controller.signal.aborted || this.retrying || (!this.owedNewest && !this.visibleOwed().length)) return;
+    if (this.controller.signal.aborted || this.retrying ||
+        (!this.owedNewest && !this.visibleOwed().length && !this.hasFailedCoverage)) return;
     this.cancelRetry();
-    this.runOwed();
+    this.runOwed(true);
   }
 
-  private runOwed(): void {
+  private runOwed(manual = false): void {
     this.failedAt = -Infinity;
     this.retrying = true;
     this.enqueue(async () => {
-      try { await this.runOwedNow(); } finally { this.retrying = false; this.scheduleRetry(); }
+      const attempts = manual ? new Set<string | undefined>() : undefined;
+      const pending = manual ? [...this.failedPageRequests.keys()] : [];
+      this.manualRetryAttempts = attempts;
+      try {
+        if (!attempts) await this.runOwedNow();
+        else {
+          // The normal owed read gets first chance to cover these requests.
+          await this.runOwedNow().catch(() => this.failed(true));
+          for (const before of pending) {
+            const request = this.failedPageRequests.get(before);
+            if (!request || attempts.has(before)) continue;
+            this.lastRetryAt = Date.now();
+            await this.page(request.limit, request.rows, before).catch(() => {});
+          }
+        }
+      } finally {
+        this.manualRetryAttempts = undefined;
+        this.retrying = false;
+        this.scheduleRetry();
+      }
     }, true);
   }
 
@@ -359,8 +382,24 @@ export class FiledWorkItems {
     clearTimeout(timer);
   }
 
+  private rememberFailedPage(before: string | undefined, limit: number, rows: readonly Position[]): void {
+    const previous = this.failedPageRequests.get(before);
+    const byId = new Map((previous?.rows ?? []).map(row => [row.id, row]));
+    for (const row of rows) byId.set(row.id, row);
+    this.failedPageRequests.set(before, { limit: Math.max(previous?.limit ?? 0, limit), rows: [...byId.values()] });
+  }
+
   private async page(limit: number, rows: readonly Position[], before?: string): Promise<FiledWorkItemPage | undefined> {
     if (this.controller.signal.aborted) return;
+    const failedRequest = this.manualRetryAttempts && this.failedPageRequests.get(before);
+    if (failedRequest) {
+      // If the owed path lands on this cursor, cover both scopes in that one read.
+      limit = Math.max(limit, failedRequest.limit);
+      const byId = new Map(failedRequest.rows.map(row => [row.id, row]));
+      for (const row of rows) byId.set(row.id, row);
+      rows = [...byId.values()];
+    }
+    this.manualRetryAttempts?.add(before);
     if (before === undefined) this.tailRequested = true;
     const signal = this.controller.signal;
     const generation = nextWorkItemActivityGeneration();
@@ -371,6 +410,7 @@ export class FiledWorkItems {
         const failed = this.failedPages.get(before) ?? new Set<string>();
         for (const row of rows) failed.add(row.id);
         this.failedPages.set(before, failed);
+        this.rememberFailedPage(before, limit, rows);
         if (!alreadyFailed) this.onFailureChange?.(true);
       }
       throw error;
@@ -387,13 +427,20 @@ export class FiledWorkItems {
       if (!newest || newer(position, newest)) newest = position;
       if (!oldest || newer(oldest, position)) oldest = position;
     }
+    if (page.partial) this.rememberFailedPage(before, limit, rows);
     this.updateCoverage(page, rows, before, newest, oldest);
+    if (this.failedPageRequests.size && !page.partial) {
+      for (const cursor of this.failedPageRequests.keys()) {
+        if (!this.failedPages.has(cursor) && !this.partialPages.has(cursor)) this.failedPageRequests.delete(cursor);
+      }
+    }
     const floorAdvanced = oldest !== undefined && (!previousFloor || newer(previousFloor, oldest));
     // A wider partial refresh can skip omitted rows that the existing healthy
     // cursor could still recover on the next ordinary older load.
     const keepsHealthyCursor = before === undefined && page.partial && this.cursor && !this.olderFailed;
     if (floorAdvanced && !keepsHealthyCursor) this.floor = oldest;
     const followsCursor = before === this.cursor;
+    if (before !== undefined && followsCursor && !page.partial) this.olderFailed = false;
     const completeTail = before === undefined && !page.partial && !page.hasOlder;
     const nextCursor = page.hasOlder ? page.oldestCursor : null;
     const confirmedEnd = !page.partial && page.items.length === limit ? oldest : undefined;

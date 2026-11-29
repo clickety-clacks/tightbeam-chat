@@ -118,6 +118,48 @@ describe('filed work item reads', () => {
     }
   });
 
+  it('manually retries an exhausted partial newest page once, retaining the warning until covered', async () => {
+    const { gateway, reader, failures, items } = setup(1);
+    gateway.omitted.add(1);
+    reader.sync(range(1, 1), 'newest');
+    await flush();
+    expect(items().size).toBe(0);
+    expect(failures).toEqual([true]);
+
+    reader.retryFailed();
+    reader.retryFailed();
+    await flush();
+    expect(gateway.calls).toEqual([{ limit: 1 }, { limit: 1 }]);
+    expect(failures).toEqual([true]);
+
+    gateway.omitted.clear();
+    reader.retryFailed();
+    await flush();
+    expect(gateway.calls).toEqual([{ limit: 1 }, { limit: 1 }, { limit: 1 }]);
+    expect(items().has('wi_1')).toBe(true);
+    expect(failures).toEqual([true, false]);
+    reader.stop();
+  });
+
+  it('manually retries an older list failure with its original cursor and limit', async () => {
+    const { gateway, reader, failures, items } = setup(2);
+    reader.sync(range(2, 2), 'newest');
+    await flush();
+    gateway.unreadable = 1;
+    reader.sync(range(1, 2), 'older');
+    await flush();
+    expect(failures).toEqual([true]);
+    expect(items().has('wi_1')).toBe(false);
+
+    gateway.unreadable = 0;
+    reader.retryFailed();
+    await flush();
+    expect(gateway.calls).toEqual([{ limit: 1 }, { limit: 1, before: '2' }, { limit: 1, before: '2' }]);
+    expect(items().has('wi_1')).toBe(true);
+    expect(failures).toEqual([true, false]);
+    reader.stop();
+  });
+
   it('does not use older scrolling to retry a failed initial tail', async () => {
     const { gateway, reader } = setup(3);
     gateway.unreadable = 3;
