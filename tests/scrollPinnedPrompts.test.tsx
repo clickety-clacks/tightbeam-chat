@@ -433,8 +433,9 @@ describe('pinned prompt styles', () => {
     expect(held).toContain('top: calc(var(--tb-chat-pin-line, 10px) - var(--tb-chat-viewport-padding-top, 0px))');
     expect(rule('.tb-chat-pinned-surface > div > div')).toContain('background-size: auto');
     // Its border and shadow: held the same way above the bottom corners, in the row's own place at them.
-    expect(rule('.tb-chat-pinned-outline-end > div')).toContain('border-color: inherit');
-    expect(rule('.tb-chat-pinned-outline-end > div')).toContain('box-shadow: var(--tb-chat-pinned-shadow,');
+    const outline = rule('.tb-chat-pinned-outline > div > div,\n.tb-chat-pinned-outline-end > div');
+    expect(outline).toContain('border-color: inherit');
+    expect(outline).toContain('box-shadow: var(--tb-chat-pinned-shadow,');
     // The corners are cut out, not covered: nothing here paints the page's colour.
     const section = css.slice(css.indexOf('/* Scroll-pinned prompts'), css.indexOf('\n.tb-chat-scroll-latest {'));
     expect(section.length).toBeGreaterThan(2000);
