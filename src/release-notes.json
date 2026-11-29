@@ -1,5 +1,27 @@
 [
   {
+    "version": "v0.1.133",
+    "items": [
+      {
+        "title": "Work item pills retry on their own",
+        "description": "If only the work item pills fail to load or load partially, Chat retries while the page is visible. Retries start at 30 seconds and double up to 10 minutes."
+      },
+      {
+        "title": "Outage Retry ignores repeat taps",
+        "description": "While a Retry is reconnecting or refreshing reply ordering or activity, extra taps do not start another retry."
+      },
+      {
+        "title": "Expand long sent prompts",
+        "description": "When scroll-pinned prompts are off, sent prompts longer than ten lines show a preview by default. Use Show full message to expand the prompt in place."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "breakingChanges": [
+      "CHAT_LONG_PROMPT_CLAMP defaults to on when scroll-pinned prompts are off. Set CHAT_LONG_PROMPT_CLAMP=0 to keep it off, including if you previously used an explicit value such as false."
+    ],
+    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "883f861d3fa2a3729771bef5a56f6b2ae3e68c2a", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.132",
     "items": [
       {
