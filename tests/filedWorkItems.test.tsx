@@ -1114,6 +1114,30 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       } finally { run.stop(); }
     });
 
+    it('backs off a broken older range on its own while the newest list stays owed', async () => {
+      const run = wired();
+      try {
+        run.state.total = 52;
+        run.state.hasOlder = true;
+        run.state.older = [2, 1];
+        run.reader().sync(range(3, 52), 'newest');
+        await flush();
+        run.state.failList = true;
+        run.reader().sync(range(1, 52), 'older');
+        await flush();
+        run.state.total = 53;
+        run.reader().sync(range(1, 53), 'newest');
+        await flush();
+        const older = () => run.list.filter(call => call.before).length;
+        const newest = () => run.list.filter(call => !call.before && !call.ids).length;
+        expect([newest(), older()]).toEqual([2, 1]);
+        await vi.advanceTimersByTimeAsync(300_000);
+        // The owed newest read keeps 30 s (ten more); the older range replays at 30, 90 and 210 s only.
+        expect([newest(), older()]).toEqual([12, 4]);
+        expect([run.live.item, run.live.turn]).toEqual([0, 0]);
+      } finally { run.stop(); }
+    });
+
     it('keeps the newest-list failure on its 30 s cadence', async () => {
       const run = wired();
       try {
