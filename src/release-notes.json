@@ -8,7 +8,7 @@
       },
       {
         "title": "Retry failed reads together",
-        "description": "One Retry covers outstanding failed tool, activity and older-history reads, along with failed or partial work item pill pages. Extra taps while a retry is running have no effect. When history and pills both fail, the main status includes the pill warning. A pills-only failure shows the warning in the strip."
+        "description": "One Retry covers outstanding failed tool, activity and older-history reads, along with failed or partial work item pill pages. When history and pills both fail, the main status includes the pill warning. A pills-only failure shows the warning in the strip."
       },
       {
         "title": "Verification",
