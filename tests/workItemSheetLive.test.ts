@@ -69,12 +69,13 @@ function harness(options: { manual?: boolean } = {}) {
   };
   const items: { summary: WorkItemSummary; seen: number }[] = [];
   let rereads = 0;
+  const signals: AbortSignal[] = [];
   let seen = 3;
   const names = new AgentNames();
   names.set('agent:a', 'Agent A');
   names.set('agent:b', 'Agent B');
   const live = new WorkItemSheetLive({ id: ID, reads, names, onItem: (item, at) => items.push({ summary: item, seen: at }),
-    changesSeen: () => seen, onRead: () => { rereads += 1; },
+    changesSeen: () => seen, onRead: (signal) => { rereads += 1; signals.push(signal); },
     itemTitle: (id) => id === OTHER ? 'Product: Other' : undefined });
   const send = (className: string, refs: WorkItemSheetNotice['refs'], via: WorkItemSheetNotice['via'] = 'session') =>
     live.receive({ className, refs, via });
@@ -82,7 +83,7 @@ function harness(options: { manual?: boolean } = {}) {
   const view = () => live.getSnapshot();
   const group = (holder: string) => view().data?.groups.find(row => row.holder === holder);
   return { live, calls, pending, rows, items, send, settle, view, group, names, failing,
-    rereads: () => rereads, setSeen: (value: number) => { seen = value; } };
+    rereads: () => rereads, signals, setSeen: (value: number) => { seen = value; } };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -330,6 +331,32 @@ describe('the 30-second read', () => {
     await run.settle(29_999);
     expect(run.rereads()).toBe(1);
     await run.settle(1);
+    expect(run.rereads()).toBe(2);
+  });
+
+  it('stops a dialog read when the page is hidden mid-read, and owes it when shown', async () => {
+    const run = harness();
+    run.live.setBase(opening());
+    await run.settle(30_000);
+    expect(run.rereads()).toBe(1);
+    run.live.setActive(false);
+    expect(run.signals[0].aborted).toBe(true);
+    await run.settle(60_000);
+    expect(run.rereads()).toBe(1);
+    run.live.setActive(true);
+    expect(run.rereads()).toBe(2);
+    expect(run.signals[1].aborted).toBe(false);
+  });
+
+  it('owes the reconnect read again when hidden during it', () => {
+    const run = harness();
+    run.live.setBase(opening());
+    run.live.lost();
+    run.live.ready();
+    expect(run.rereads()).toBe(1);
+    run.live.setActive(false);
+    expect(run.signals[0].aborted).toBe(true);
+    run.live.setActive(true);
     expect(run.rereads()).toBe(2);
   });
 

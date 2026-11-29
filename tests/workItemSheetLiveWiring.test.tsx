@@ -21,6 +21,7 @@ class Gateway {
   questions: Record<string, unknown>[] = [];
   cards = new Map<string, Record<string, unknown>>();
   refused = new Set<string>();
+  holdCards: Promise<void> | undefined;
   agentQuestions: Record<string, unknown>[] = [];
   connections = 0;
   private emit?: (frame: unknown) => void;
@@ -38,6 +39,7 @@ class Gateway {
       const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
       if (this.refused.has(path)) return json({ error: { code: 'gateway_refused' } }, 502);
       if (path.startsWith('pills/work-item/')) return json({ item: this.current });
+      if (path.startsWith('pills/cards/') && this.holdCards) await this.holdCards;
       if (path.startsWith('pills/cards/')) return json({ item: this.current, cards: [{ id: 'asg_a', state: 'open', holderKey: 'agent:a' }] });
       if (path === 'pills/breathing/assignment/asg_a') {
         return json({ reason: 'pending_wake', holders: ['agent:a'], wake: { wakeId: 'w_a', sessionKey: 'agent:a', dueAt: Date.now() + 3_600_000, createdAt: 1 } });
@@ -263,6 +265,46 @@ describe('the open dialog on a live connection', () => {
       expect(gateway.reads('pills/cards/')).toBe(2);
       hidden.mockRestore();
     });
+
+    it('stops a cycle hidden mid-read: no further read until shown, then the cycle runs', async () => {
+      const { gateway } = await open();
+      let release!: () => void;
+      gateway.holdCards = new Promise<void>(resolve => { release = resolve; });
+      await pass(30_000);
+      expect(gateway.reads('pills/cards/')).toBe(2);
+      const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      try {
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        const mark = gateway.log.length;
+        gateway.holdCards = undefined;
+        release();
+        await pass(60_000);
+        expect(gateway.since(mark)).toEqual([]);
+        hidden.mockReturnValue('visible');
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        await pass(0);
+        expect(gateway.reads('pills/cards/')).toBe(3);
+        expect(gateway.reads('pills/wake/')).toBe(2);
+      } finally { hidden.mockRestore(); }
+    });
+
+    it.each([['the open-questions list', 'pills/open-questions'], ['a wait', 'pills/wake/w_a']])(
+      'keeps what is shown when %s fails during a cycle, and retries on the next', async (_, path) => {
+        const normal = (html: string) => html.replace(/\d\d:\d\d [AP]M/g, 'hh:mm').replace(/in \d+ \w+/g, 'in …');
+        const { gateway, dialog } = await open((g) => { g.questions = [{ id: 'dr_1', question: 'Ship it?', options: [],
+          assignmentId: 'asg_a', raiserId: null, raisedAt: 1, deadlineAt: null }]; }, 'Ship it?');
+        const before = normal(dialog.innerHTML);
+        gateway.refused.add(path);
+        gateway.waitReason = 'Not shown while a part fails';
+        await pass(30_000);
+        expect(gateway.reads('pills/cards/')).toBe(2);
+        expect(normal(dialog.innerHTML)).toBe(before);
+        expect(dialog.textContent).not.toContain('could not be read');
+        gateway.refused.clear();
+        await pass(30_000);
+        expect(gateway.reads('pills/cards/')).toBe(3);
+        expect(within(dialog).getByText('Not shown while a part fails')).toBeTruthy();
+      });
 
     it('keeps what is shown when a cycle fails, and tries again on the next', async () => {
       const { gateway, dialog } = await open();

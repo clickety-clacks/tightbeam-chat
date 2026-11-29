@@ -241,16 +241,26 @@ const liveReads = (transport: SheetReads): WorkItemSheetLiveReads | undefined =>
 const NO_LIVE: WorkItemSheetLiveView = { data: undefined };
 const noLive = () => () => {};
 const pageShown = () => typeof document === 'undefined' || document.visibilityState === 'visible';
-/** The sheet's reads, taking a wait or item from a notice's read in the same cycle instead of reading it again. */
-const viaLive = (transport: WorkItemSheetTransport, live: WorkItemSheetLive): WorkItemSheetTransport => ({
-  readCards: (id, signal) => transport.readCards(id, signal),
-  readItem: (id, signal) => live.reuse<WorkItemSummary | undefined>(`item ${id}`) ?? transport.readItem(id, signal),
-  readBreathing: (kind, id, signal) => transport.readBreathing(kind, id, signal),
-  readWait: (id, signal) => live.reuse<Awaited<ReturnType<WorkItemSheetTransport['readWait']>>>(`wake ${id}`) ?? transport.readWait(id, signal),
-  readMyQuestions: (signal) => transport.readMyQuestions(signal),
-  readAgentQuestions: (raisers, signal) => transport.readAgentQuestions(raisers, signal),
-  readAgentName: (key, signal) => transport.readAgentName(key, signal),
-});
+/**
+ * The sheet's reads, taking a wait or item from a notice's read in the same cycle
+ * instead of reading it again, and noting whether any read failed: a later read
+ * with a failed part would show less than is already shown.
+ */
+function viaLive(transport: WorkItemSheetTransport, live: WorkItemSheetLive) {
+  let failed = false;
+  const watch = <T,>(read: Promise<T>): Promise<T> => read.catch((error: unknown) => { failed = true; throw error; });
+  const reads: WorkItemSheetTransport = {
+    readCards: (id, signal) => watch(transport.readCards(id, signal)),
+    readItem: (id, signal) => live.reuse<WorkItemSummary | undefined>(`item ${id}`) ?? watch(transport.readItem(id, signal)),
+    readBreathing: (kind, id, signal) => watch(transport.readBreathing(kind, id, signal)),
+    readWait: (id, signal) => live.reuse<Awaited<ReturnType<WorkItemSheetTransport['readWait']>>>(`wake ${id}`) ??
+      watch(transport.readWait(id, signal)),
+    readMyQuestions: (signal) => watch(transport.readMyQuestions(signal)),
+    readAgentQuestions: (raisers, signal) => watch(transport.readAgentQuestions(raisers, signal)),
+    readAgentName: (key, signal) => watch(transport.readAgentName(key, signal)),
+  };
+  return { reads, failed: () => failed };
+}
 
 /** Everything here is read only because the reader tapped this one pill, or because a notice named a record it shows. */
 export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }: {
@@ -286,14 +296,23 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     let sheetLive: WorkItemSheetLive | undefined;
     let handle: ReturnType<WorkItemPills['openSheet']> | undefined;
     /** The bounded opening read; while open and shown, the same read every 30 seconds and once after a reconnect. */
-    const readSheet = (again: boolean) => {
+    const readSheet = (again: boolean, stop?: AbortSignal) => {
       const seen = pills.changesSeen(id);
       const generation = nextWorkItemActivityGeneration();
       const startedIn = sheetLive?.currentGeneration();
+      // A later read stops when the page is hidden, as well as when the dialog closes.
+      const local = new AbortController();
+      const abort = () => local.abort();
+      controller.signal.addEventListener('abort', abort, { once: true });
+      stop?.addEventListener('abort', abort, { once: true });
+      if (controller.signal.aborted || stop?.aborted) local.abort();
+      const stopped = () => local.signal.aborted;
       // A wait or item a notice already read in this cycle is taken from that read.
-      const reads: WorkItemSheetTransport = sheetLive ? viaLive(transport, sheetLive) : transport;
-      return readWorkItemSheet(id, reads, names, controller.signal).then((data) => {
-        if (controller.signal.aborted) return;
+      const tracked = sheetLive ? viaLive(transport, sheetLive) : undefined;
+      return readWorkItemSheet(id, tracked?.reads ?? transport, names, local.signal).then((data) => {
+        if (stopped()) return;
+        // A later read with any part that failed would show less than is shown: keep what is shown.
+        if (again && tracked?.failed()) { sheetLive?.readFailed(startedIn); return; }
         setNow(Date.now());
         setState(data ? { status: 'ready', data } : { status: 'gone' });
         if (data) {
@@ -308,7 +327,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
           sheetLive?.dispose();
         }
       }, () => {
-        if (controller.signal.aborted) return;
+        if (stopped()) return;
         // A later read that fails keeps what is shown and is tried again on the next cycle.
         if (again) sheetLive?.readFailed(startedIn);
         else setState({ status: 'failed' });
@@ -318,7 +337,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       sheetLive = new WorkItemSheetLive({ id, reads, names,
         onItem: (summary, seen) => pills.acceptItem(summary, seen),
         changesSeen: () => pills.changesSeen(id),
-        onRead: () => { void readSheet(true); },
+        onRead: (signal) => { void readSheet(true, signal); },
         itemTitle: (other) => pills.getSnapshot().find(pill => pill.id === other)?.title });
       sheetLive.setActive(pageShown());
       handle = pills.openSheet(id, sheetLive);

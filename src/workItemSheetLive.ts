@@ -54,8 +54,12 @@ export interface WorkItemSheetLiveOptions {
   readonly onItem: (summary: WorkItemSummary, seen: number) => void;
   /** How many item notices the strip has counted, so a read only clears what it saw. */
   readonly changesSeen: () => number;
-  /** Start the dialog's bounded opening read again; its answer comes back through `setBase` or `readFailed`. */
-  readonly onRead: () => void;
+  /**
+   * Start the dialog's bounded opening read again; its answer comes back through
+   * `setBase` or `readFailed`. The signal aborts it when the page is hidden or the
+   * dialog closes, so no further read of it is made.
+   */
+  readonly onRead: (signal: AbortSignal) => void;
   /** A loaded item's title, so a wait on it can be named without reading it. */
   readonly itemTitle?: (id: string) => string | undefined;
   readonly coalesceMs?: number;
@@ -108,6 +112,9 @@ export class WorkItemSheetLive {
   private disposed = false;
   /** A read of the whole dialog (a cycle, or after a reconnect) is running; notices wait for it. */
   private reading = false;
+  private readController: AbortController | undefined;
+  /** The running dialog read is the one owed after a reconnect. */
+  private readForReconnect = false;
   /** The subscription was lost: read the dialog once its subscriptions are confirmed again. */
   private reconnectWanted = false;
   private readyIn = -1;
@@ -214,12 +221,14 @@ export class WorkItemSheetLive {
       for (const timer of this.timers.values()) clearTimeout(timer);
       this.timers.clear();
       this.clearCycle();
+      this.abandonRead();
       return;
     }
     if (!this.base || this.reading) return;
-    if ((this.reconnectWanted && this.readyIn === this.generation) || this.now() - this.lastReadAt >= this.cycleMs) {
+    const reconnect = this.reconnectWanted && this.readyIn === this.generation;
+    if (reconnect || this.now() - this.lastReadAt >= this.cycleMs) {
       this.reconnectWanted = false;
-      this.startRead();
+      this.startRead(reconnect);
       return;
     }
     for (const key of this.dirty.keys()) this.schedule(key);
@@ -239,7 +248,7 @@ export class WorkItemSheetLive {
     this.readyIn = this.generation;
     if (!this.reconnectWanted || !this.base || this.reading || !this.active) return;
     this.reconnectWanted = false;
-    this.startRead();
+    this.startRead(true);
   }
 
   /** A record a dialog read may take from a notice's read in this cycle instead of reading it again. */
@@ -254,12 +263,31 @@ export class WorkItemSheetLive {
     if (this.disposed) return;
     this.disposed = true;
     this.clearCycle();
+    this.readController?.abort();
+    this.readController = undefined;
     this.nextGeneration();
     this.listeners.clear();
   }
 
+  /** Hidden mid-read: stop it where it is. It is owed again, at once, when the page is shown. */
+  private abandonRead(): void {
+    if (!this.reading) return;
+    this.readController?.abort();
+    this.readController = undefined;
+    this.reading = false;
+    if (this.readForReconnect) this.reconnectWanted = true;
+    this.readForReconnect = false;
+    this.lastReadAt = Math.min(this.lastReadAt, this.now() - this.cycleMs);
+    this.reusable.clear();
+    const early = this.early;
+    this.early = [];
+    for (const notice of early) this.receive(notice);
+  }
+
   private finishRead(startedIn: number): void {
     this.reading = false;
+    this.readController = undefined;
+    this.readForReconnect = false;
     this.reusable.clear();
     this.recent.clear();
     this.lastReadAt = this.now();
@@ -271,7 +299,7 @@ export class WorkItemSheetLive {
     if (startedIn !== this.generation) this.reconnectWanted = true;
     if (this.reconnectWanted && this.readyIn === this.generation && this.active) {
       this.reconnectWanted = false;
-      this.startRead();
+      this.startRead(true);
       return;
     }
     this.scheduleCycle();
@@ -291,19 +319,21 @@ export class WorkItemSheetLive {
     }, Math.max(0, this.lastReadAt + this.cycleMs - this.now()));
   }
 
-  private startRead(): void {
+  private startRead(forReconnect = false): void {
     if (this.reading || this.disposed) return;
     this.clearCycle();
     // Records a notice already read since the last dialog read, with no newer notice for them, are not read again.
     this.reusable = new Map([...this.recent].filter(([key]) => !this.dirty.has(key) && !this.inflight.has(key)));
     this.recent.clear();
     this.reading = true;
+    this.readForReconnect = forReconnect;
+    this.readController = new AbortController();
     this.epoch += 1;
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.dirty.clear();
     this.inflight.clear();
-    this.options.onRead();
+    this.options.onRead(this.readController.signal);
   }
 
   private nextGeneration(): void {

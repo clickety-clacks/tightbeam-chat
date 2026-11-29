@@ -140,6 +140,8 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
   signal: AbortSignal, now: () => number = Date.now): Promise<WorkItemSheetData | undefined> {
   let reads = 0;
   const spend = <T>(read: () => Promise<T>): Promise<T> => {
+    // Once stopped (closed, or hidden mid-read), make no further read.
+    if (signal.aborted) return Promise.reject(new Error('Work item sheet closed.'));
     if (reads >= MAX_SHEET_READS) return Promise.reject(new ReadLimit());
     reads += 1;
     return read();
