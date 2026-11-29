@@ -4,10 +4,12 @@ import type {
   WorkItemBreathing, WorkItemCards, WorkItemQuestion, WorkItemSheetTransport, WorkItemWait, AgentQuestion,
 } from './workItemChain';
 import type {
-  WorkItemChange, WorkItemChangeConnection, WorkItemLiveTransport, WorkItemTurn,
+  WorkItemChange, WorkItemChangeConnection, WorkItemLiveTransport, WorkItemNoticeRefs, WorkItemTurn,
 } from './workItemPills';
+import type { WorkItemSheetLiveTransport } from './workItemSheetLive';
 
-export type WorkItemPillsTransport = WorkItemLiveTransport & WorkItemSheetTransport;
+/** The open dialog's own reads are optional: without them it keeps its opening read, as before. */
+export type WorkItemPillsTransport = WorkItemLiveTransport & WorkItemSheetTransport & Partial<WorkItemSheetLiveTransport>;
 
 export interface WorkItemPillsTransportConfig {
   /** Approved host route; no credentials, query, or fragment. */
@@ -28,7 +30,17 @@ const text = (value: unknown): string | null => typeof value === 'string' && val
 const number = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
 const rows = (value: unknown): Row[] => Array.isArray(value) ? value.filter(isRow) : [];
 
-export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfig): WorkItemPillsTransport {
+function noticeRefs(refs: Row): WorkItemNoticeRefs {
+  const out: { -readonly [K in keyof WorkItemNoticeRefs]: WorkItemNoticeRefs[K] } = {};
+  for (const key of ['workItemId', 'sessionKey', 'assignmentId', 'wakeId', 'decisionRequestId'] as const) {
+    const value = text(refs[key]);
+    if (value) out[key] = value;
+  }
+  if (Number.isSafeInteger(refs.turnSeq)) out.turnSeq = refs.turnSeq as number;
+  return out;
+}
+
+export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfig): WorkItemPillsTransport & WorkItemSheetLiveTransport {
   const base = config.baseUrl.replace(/\/$/, '');
   const responseTimeoutMs = config.responseTimeoutMs ?? 15_000;
   const heartbeatTimeoutMs = config.heartbeatTimeoutMs ?? 45_000;
@@ -89,7 +101,33 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
       const { wake } = body;
       return { id, sessionKey: text(wake.sessionKey), creatorSessionKey: text(wake.creatorSessionKey), state: text(wake.state),
         recurring: wake.consumer === 'cron', conditionKind: text(wake.conditionKind), conditionScope: text(wake.conditionScope),
-        dueAt: number(wake.dueAt), createdAt: number(wake.createdAt), reason: text(wake.reason) };
+        dueAt: number(wake.dueAt), createdAt: number(wake.createdAt), reason: text(wake.reason),
+        assignmentId: text(wake.assignmentId), workItemId: text(wake.workItemId), rowVersion: number(wake.rowVersion) };
+    },
+    async readAssignment(id, signal) {
+      const body = await read(one('assignment', id), signal);
+      if (!body) return undefined;
+      if (!isRow(body.assignment) || body.assignment.id !== id) throw new Error('Work item read returned unusable data.');
+      const card = body.assignment;
+      return { id, open: card.state === 'open', workItemId: text(card.workItemId), holderKey: text(card.holderKey),
+        rowVersion: number(card.rowVersion) };
+    },
+    async readQuestion(id, signal) {
+      const body = await read(one('question', id), signal);
+      if (!body) return undefined;
+      if (!isRow(body.question) || body.question.id !== id) throw new Error('Work item read returned unusable data.');
+      const row = body.question;
+      return { id, mine: row.mine === true, open: row.status === 'open', assignmentId: text(row.assignmentId),
+        rowVersion: number(row.rowVersion), question: text(row.question) ?? '', raiserId: text(row.raiserId),
+        raisedAt: number(row.raisedAt), deadlineAt: number(row.deadlineAt),
+        options: Array.isArray(row.options) ? row.options.filter((label): label is string => typeof label === 'string') : [] };
+    },
+    async readSession(sessionKey, signal) {
+      const body = await read(`sessions/${encodeURIComponent(sessionKey)}`, signal);
+      if (!body) return undefined;
+      if (!isRow(body.item)) throw new Error('Work item read returned unusable data.');
+      return { displayName: text(body.item.displayName), retired: body.item.state === 'retired',
+        rowVersion: number(body.item.rowVersion) };
     },
     async readMyQuestions(signal): Promise<readonly WorkItemQuestion[]> {
       const body = usable(await read('pills/open-questions', signal));
@@ -115,6 +153,7 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
       const channel = await config.openAuthenticatedWorkChanges(signal);
       const pending = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
       const watched = new Set<string>();
+      const sheetSubscriptions = new Set<string>();
       let closed = false;
       let lastSeq = 0;
       let heartbeat: ReturnType<typeof setTimeout> | undefined;
@@ -149,10 +188,15 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
             const refs = isRow(frame.refs) ? frame.refs : {};
             const workItemId = text(refs.workItemId);
             const name = text(frame.class) ?? '';
-            if (workItemId && watched.has(workItemId)) {
+            const subscriptionId = text(frame.subscriptionId);
+            if (subscriptionId && sheetSubscriptions.has(subscriptionId)) {
+              // The open dialog's own subscriptions; the pill path never sees these.
+              onChange({ kind: 'sheet', subscriptionId, className: name, refs: noticeRefs(refs) });
+            } else if (workItemId && watched.has(workItemId)) {
               if (name.startsWith('work_item.')) onChange({ kind: 'item', workItemId });
               else if ((name === 'turn.started' || name === 'turn.ended') && Number.isSafeInteger(refs.turnSeq)) {
-                onChange({ kind: 'turn', workItemId, turnSeq: refs.turnSeq as number, ended: name === 'turn.ended', assignmentId: text(refs.assignmentId) });
+                onChange({ kind: 'turn', workItemId, turnSeq: refs.turnSeq as number, ended: name === 'turn.ended',
+                  assignmentId: text(refs.assignmentId), sessionKey: text(refs.sessionKey) });
               }
             }
           }
@@ -176,6 +220,24 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
         unwatch(workItemId) {
           if (closed || !watched.delete(workItemId)) return;
           channel.send({ type: 'unsubscribe', subscriptionId: `work-item:${workItemId}` });
+        },
+        subscribe(subscriptionId, filters) {
+          return new Promise<void>((resolve, reject) => {
+            if (closed) { reject(new Error('Work item changes closed.')); return; }
+            sheetSubscriptions.add(subscriptionId);
+            const timer = setTimeout(() => lose(), responseTimeoutMs);
+            pending.set(subscriptionId, { resolve, reject, timer });
+            channel.send({ type: 'subscribe', protocolVersion: 2, subscriptionId, filters: {
+              ...(filters.workItemId ? { workItemId: filters.workItemId } : {}),
+              ...(filters.sessionKey ? { sessionKey: filters.sessionKey } : {}),
+              classes: [...filters.classes] } });
+          });
+        },
+        unsubscribe(subscriptionId) {
+          if (closed || !sheetSubscriptions.delete(subscriptionId)) return;
+          const wait = pending.get(subscriptionId);
+          if (wait) { pending.delete(subscriptionId); clearTimeout(wait.timer); wait.reject(new Error('Unsubscribed.')); }
+          channel.send({ type: 'unsubscribe', subscriptionId });
         },
         close,
       };

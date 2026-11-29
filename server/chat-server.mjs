@@ -314,7 +314,31 @@ const WORK_ITEM_PILL_PROJECTIONS = {
       assignmentId: textOrNull(wake.assignmentId), workItemId: textOrNull(wake.workItemId),
       conditionKind: textOrNull(wake.conditionKind), conditionScope: textOrNull(wake.conditionScope),
       dueAt: numberOrNull(wake.dueAt), createdAt: numberOrNull(wake.createdAt), reason: textOrNull(wake.waitReason),
+      rowVersion: numberOrNull(wake.rowVersion),
     } } : undefined;
+  },
+  assignment: (body) => {
+    const card = body.item;
+    return card && typeof card.id === 'string' ? { assignment: {
+      id: card.id, state: textOrNull(card.state), workItemId: textOrNull(card.workItemId),
+      holderKey: textOrNull(card.holderKey), rowVersion: numberOrNull(card.rowVersion),
+    } } : undefined;
+  },
+  // One question, by its key. Only the reader's own may be shown as waiting on them.
+  question: (body, principalKey) => {
+    const row = body.item;
+    if (!row || typeof row.id !== 'string') return undefined;
+    const mine = row.kind === 'operator' || row.kind === 'statute' ||
+      (!textOrNull(row.expecterSessionKey) && row.expecterUserId === principalKey);
+    return { question: {
+      id: row.id, mine, status: textOrNull(row.status), assignmentId: textOrNull(row.assignmentId),
+      rowVersion: numberOrNull(row.rowVersion),
+      ...(mine ? {
+        question: textOrNull(row.question), raiserId: textOrNull(row.raiserId), raisedAt: numberOrNull(row.raisedAt),
+        deadlineAt: numberOrNull(row.deadlineAt), options: (Array.isArray(row.options) ? row.options : [])
+          .map((option) => typeof option === 'string' ? option : option?.label).filter((label) => typeof label === 'string'),
+      } : {}),
+    } };
   },
   turn: (body) => {
     const turn = body.item;
@@ -371,6 +395,8 @@ function parseWorkItemPillsTarget(pathname, routeParams, principalKey) {
   if (!id) return undefined;
   if (projection === 'work-item') return { projection, includeActivity, path: `/api/work-items/${encodeURIComponent(id)}?${asUser}${includeActivity ? '&activeTurnSeqs=true' : ''}` };
   if (projection === 'wake') return { projection, path: `/api/wakes/${encodeURIComponent(id)}?${asUser}` };
+  if (projection === 'assignment') return { projection, path: `/api/assignments/${encodeURIComponent(id)}?${asUser}` };
+  if (projection === 'question') return { projection, path: `/api/decision-requests/${encodeURIComponent(id)}?${asUser}` };
   if (projection === 'cards') return { projection, ...dispatch('work-item-get', { workItemId: id }) };
   if (projection === 'turn' && /^[1-9][0-9]*$/.test(id) && Number.isSafeInteger(Number(id))) {
     return { projection, path: `/api/turns/${id}?${asUser}` };

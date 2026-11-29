@@ -26,6 +26,9 @@ export interface WorkItemWait {
   readonly dueAt: number | null;
   readonly createdAt: number | null;
   readonly reason: string | null;
+  readonly assignmentId?: string | null;
+  readonly workItemId?: string | null;
+  readonly rowVersion?: number | null;
 }
 
 export interface WorkItemQuestion {
@@ -81,7 +84,12 @@ export type ChainStep =
   | { readonly kind: 'unreadable'; readonly what: 'notice' | 'time' | 'item' | 'wait' }
   | { readonly kind: 'limit' };
 
-export interface ChainGroup { readonly agent: string; readonly steps: readonly ChainStep[] }
+export interface ChainGroup {
+  readonly agent: string;
+  readonly steps: readonly ChainStep[];
+  /** The holder whose card this chain was read through; null when the card names none. */
+  readonly holder?: string | null;
+}
 
 export interface HolderActivity {
   readonly holder: string;
@@ -95,10 +103,16 @@ export interface WorkItemSheetData {
   readonly questions: readonly (WorkItemQuestion & { readonly asker: string })[] | undefined;
   readonly groups: readonly ChainGroup[];
   readonly moreHolders: number;
+  /** Agents a later card row showed joining, already counted in `moreHolders`. */
+  readonly joined?: readonly string[];
   readonly assignmentRunning?: readonly number[];
   readonly holderActivity?: readonly HolderActivity[];
   /** Running turns read through an open card of this item, so tied to it even without a job reference. */
   readonly assignmentTurns?: readonly number[];
+  /** Every card the opening read returned, so later notices can be matched to this item. */
+  readonly cards?: WorkItemCards['cards'];
+  /** The wake each shown wait step was read from. */
+  readonly stepWakes?: WeakMap<ChainStep, string>;
   readonly reads: number;
 }
 
@@ -126,6 +140,8 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
   signal: AbortSignal, now: () => number = Date.now): Promise<WorkItemSheetData | undefined> {
   let reads = 0;
   const spend = <T>(read: () => Promise<T>): Promise<T> => {
+    // Once stopped (closed, or hidden mid-read), make no further read.
+    if (signal.aborted) return Promise.reject(new Error('Work item sheet closed.'));
     if (reads >= MAX_SHEET_READS) return Promise.reject(new ReadLimit());
     reads += 1;
     return read();
@@ -171,6 +187,7 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
   const questions = mine && await Promise.all(mine.filter((question) => question.assignmentId && cardIds.has(question.assignmentId))
     .map(async (question) => ({ ...question, asker: await name(raiserSession(question.raiserId)) })));
 
+  const stepWakes = new WeakMap<ChainStep, string>();
   const stopped = (error: unknown): ChainStep[] => [error instanceof ReadLimit ? { kind: 'limit' } : { kind: 'unreadable', what: 'item' }];
 
   /** A wait's record, then whatever it names. What was already read stays shown. */
@@ -179,21 +196,26 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
     const wait = await once(`wake ${wakeId}`, () => transport.readWait(wakeId, signal));
     if (!wait) return [{ kind: 'unreadable', what: 'wait' }];
     const agent = await name(wait.sessionKey ?? holder);
-    const step = { kind: 'wait' as const, agent, since: wait.createdAt, until: wait.dueAt, recurring: wait.recurring,
+    const base = { kind: 'wait' as const, agent, since: wait.createdAt, until: wait.dueAt, recurring: wait.recurring,
       reason: wait.reason, tied, setByOther: Boolean(wait.creatorSessionKey && wait.creatorSessionKey !== wait.sessionKey) };
-    if (!wait.conditionKind) return [{ ...step, target: { kind: 'time' } }, { kind: 'unreadable', what: 'time' }];
+    const step = (target: WaitTarget): ChainStep => {
+      const shown: ChainStep = { ...base, target };
+      stepWakes.set(shown, wakeId);
+      return shown;
+    };
+    if (!wait.conditionKind) return [step({ kind: 'time' }), { kind: 'unreadable', what: 'time' }];
     const target = FULL_ITEM.exec(wait.conditionScope ?? '')?.[1];
-    if (!target) return [{ ...step, target: { kind: 'notice', name: wait.conditionKind, scope: wait.conditionScope } },
+    if (!target) return [step({ kind: 'notice', name: wait.conditionKind, scope: wait.conditionScope }),
       { kind: 'unreadable', what: 'notice' }];
     if (visited.has(target)) {
-      return [{ ...step, target: { kind: 'item', title: target === item.id ? item.title : title ?? item.title } },
+      return [step({ kind: 'item', title: target === item.id ? item.title : title ?? item.title }),
         { kind: 'loop', title: target === item.id ? item.title : title ?? item.title }];
     }
     let named: WorkItemSummary | undefined;
     try { named = await once(`item ${target}`, () => transport.readItem(target, signal)); }
-    catch (error) { return [{ ...step, target: { kind: 'notice', name: wait.conditionKind, scope: null } }, ...stopped(error)]; }
-    if (!named) return [{ ...step, target: { kind: 'notice', name: wait.conditionKind, scope: null } }, { kind: 'unreadable', what: 'item' }];
-    return [{ ...step, target: { kind: 'item', title: named.title } }, ...await followItem(named, new Set([...visited, target])).catch(stopped)];
+    catch (error) { return [step({ kind: 'notice', name: wait.conditionKind, scope: null }), ...stopped(error)]; }
+    if (!named) return [step({ kind: 'notice', name: wait.conditionKind, scope: null }), { kind: 'unreadable', what: 'item' }];
+    return [step({ kind: 'item', title: named.title }), ...await followItem(named, new Set([...visited, target])).catch(stopped)];
   }
 
   async function followItem(target: WorkItemSummary, visited: ReadonlySet<string>): Promise<ChainStep[]> {
@@ -285,7 +307,7 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
       return (agent && await followState(agent, holder, null, false, visited, item.id)) ??
         [await idle(state && agent, holder, null)];
     })().catch(stopped);
-    return { agent: await name(holder), steps };
+    return { agent: await name(holder), steps, holder };
   }
 
   const followed: { readonly holder: string | null; readonly group: ChainGroup }[] = [];
@@ -310,7 +332,7 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
   const assignmentRunning = assignmentActivity.size === open.length
     ? [...assignmentActivity.values()].filter((seq): seq is number => seq !== null) : undefined;
   const assignmentTurns = [...new Set([...assignmentActivity.values()].filter((seq): seq is number => seq !== null))];
-  return { item, questions, groups, moreHolders, reads, holderActivity, assignmentTurns,
+  return { item, questions, groups, moreHolders, reads, holderActivity, assignmentTurns, cards: cards.cards, stepWakes,
     ...(assignmentRunning && { assignmentRunning }) };
 }
 

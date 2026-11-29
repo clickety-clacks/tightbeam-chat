@@ -9,6 +9,7 @@ import { workItemBaseState, type WorkItemPill, type WorkItemPills, type WorkItem
 import { isWorkItemId } from './workItemId';
 import type { WorkItemCloseReason, WorkItemSummary } from './types';
 import { agoText, clockText, untilText } from './workItemTime';
+import { WorkItemSheetLive, type WorkItemSheetLiveReads, type WorkItemSheetLiveView } from './workItemSheetLive';
 import './workItemPills.css';
 
 type ShownState = WorkItemPillState | 'waiting' | 'you';
@@ -233,11 +234,39 @@ const endings: Readonly<Partial<Record<WorkItemPillState, string>>> = {
 type SheetState = { readonly status: 'looking' } | { readonly status: 'failed' } | { readonly status: 'gone' }
   | { readonly status: 'ready'; readonly data: WorkItemSheetData } | { readonly status: 'updated' };
 
-/** Everything here is read only because the reader tapped this one pill. */
+type SheetReads = WorkItemSheetTransport & Partial<WorkItemSheetLiveReads>;
+const liveReads = (transport: SheetReads): WorkItemSheetLiveReads | undefined =>
+  transport.readAssignment && transport.readQuestion && transport.readSession && transport.readTurn
+    ? transport as WorkItemSheetLiveReads : undefined;
+const NO_LIVE: WorkItemSheetLiveView = { data: undefined };
+const noLive = () => () => {};
+const pageShown = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+/**
+ * The sheet's reads, taking a wait or item from a notice's read in the same cycle
+ * instead of reading it again, and noting whether any read failed: a later read
+ * with a failed part would show less than is already shown.
+ */
+function viaLive(transport: WorkItemSheetTransport, live: WorkItemSheetLive) {
+  let failed = false;
+  const watch = <T,>(read: Promise<T>): Promise<T> => read.catch((error: unknown) => { failed = true; throw error; });
+  const reads: WorkItemSheetTransport = {
+    readCards: (id, signal) => watch(transport.readCards(id, signal)),
+    readItem: (id, signal) => live.reuse<WorkItemSummary | undefined>(`item ${id}`) ?? watch(transport.readItem(id, signal)),
+    readBreathing: (kind, id, signal) => watch(transport.readBreathing(kind, id, signal)),
+    readWait: (id, signal) => live.reuse<Awaited<ReturnType<WorkItemSheetTransport['readWait']>>>(`wake ${id}`) ??
+      watch(transport.readWait(id, signal)),
+    readMyQuestions: (signal) => watch(transport.readMyQuestions(signal)),
+    readAgentQuestions: (raisers, signal) => watch(transport.readAgentQuestions(raisers, signal)),
+    readAgentName: (key, signal) => watch(transport.readAgentName(key, signal)),
+  };
+  return { reads, failed: () => failed };
+}
+
+/** Everything here is read only because the reader tapped this one pill, or because a notice named a record it shows. */
 export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }: {
   readonly id: string;
   readonly pills: WorkItemPills;
-  readonly transport: WorkItemSheetTransport;
+  readonly transport: SheetReads;
   readonly names: AgentNames;
   readonly onClose: () => void;
   readonly onInsert?: (id: string) => boolean;
@@ -255,24 +284,93 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   const closeButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const readNow = useRef(!settled);
+  // Open work stays current from notices while the dialog is open, when the connection can carry its subscriptions.
+  const [live, setLive] = useState<WorkItemSheetLive>();
+  const liveView = useSyncExternalStore(live?.subscribe ?? noLive, live?.getSnapshot ?? (() => NO_LIVE), live?.getSnapshot ?? (() => NO_LIVE));
 
   useEffect(() => {
     if (!readNow.current) return;
     const controller = new AbortController();
     setState({ status: 'looking' });
-    const seen = pills.changesSeen(id);
-    const generation = nextWorkItemActivityGeneration();
-    readWorkItemSheet(id, transport, names, controller.signal).then((data) => {
+    const reads = liveReads(transport);
+    let sheetLive: WorkItemSheetLive | undefined;
+    let handle: ReturnType<WorkItemPills['openSheet']> | undefined;
+    /** The bounded opening read; while open and shown, the same read every 30 seconds and once after a reconnect. */
+    const readSheet = (again: boolean, stop?: AbortSignal) => {
+      const seen = pills.changesSeen(id);
+      const generation = nextWorkItemActivityGeneration();
+      const startedIn = sheetLive?.currentGeneration();
+      // A later read stops when the page is hidden, as well as when the dialog closes.
+      const local = new AbortController();
+      const abort = () => local.abort();
+      controller.signal.addEventListener('abort', abort, { once: true });
+      stop?.addEventListener('abort', abort, { once: true });
+      if (controller.signal.aborted || stop?.aborted) local.abort();
+      const stopped = () => local.signal.aborted;
+      // A wait or item a notice already read in this cycle is taken from that read.
+      const tracked = sheetLive ? viaLive(transport, sheetLive) : undefined;
+      return readWorkItemSheet(id, tracked?.reads ?? transport, names, local.signal).then((data) => {
+        if (stopped()) return;
+        if (!again) opening = 'done';
+        // A later read with any part that failed would show less than is shown: keep what is shown.
+        if (again && tracked?.failed()) { sheetLive?.readFailed(startedIn); return; }
+        setNow(Date.now());
+        setState(data ? { status: 'ready', data } : { status: 'gone' });
+        if (data) {
+          const running = data.groups.flatMap(({ steps: [step] }) =>
+            step?.kind === 'running' && step.tied && step.turnSeq !== undefined ? [step.turnSeq] : []);
+          pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation, data.holderActivity, data.assignmentTurns);
+          sheetLive?.setBase(data, startedIn);
+          handle?.setSessions(sheetLive?.sessions() ?? []);
+        } else {
+          // The item is gone for this reader; there is nothing more to keep current.
+          handle?.close();
+          sheetLive?.dispose();
+        }
+      }, () => {
+        if (stopped()) return;
+        if (!again) opening = 'done';
+        // A later read that fails keeps what is shown and is tried again on the next cycle.
+        if (again) sheetLive?.readFailed(startedIn);
+        else setState({ status: 'failed' });
+      });
+    };
+    if (reads && pills.sheetSupported()) {
+      sheetLive = new WorkItemSheetLive({ id, reads, names,
+        onItem: (summary, seen) => pills.acceptItem(summary, seen),
+        changesSeen: () => pills.changesSeen(id),
+        onRead: (signal) => { void readSheet(true, signal); },
+        itemTitle: (other) => pills.getSnapshot().find(pill => pill.id === other)?.title });
+      sheetLive.setActive(pageShown());
+      handle = pills.openSheet(id, sheetLive);
+    }
+    setLive(sheetLive);
+    // With live updates, the opening read also makes no read while the page is
+    // hidden: hidden mid-read, it stops, and runs again when the page is shown.
+    let opening: 'waiting' | 'reading' | 'owed' | 'done' = 'waiting';
+    let openingStop: AbortController | undefined;
+    const startOpening = () => {
       if (controller.signal.aborted) return;
-      setNow(Date.now());
-      setState(data ? { status: 'ready', data } : { status: 'gone' });
-      if (data) {
-        const running = data.groups.flatMap(({ steps: [step] }) =>
-          step?.kind === 'running' && step.tied && step.turnSeq !== undefined ? [step.turnSeq] : []);
-        pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation, data.holderActivity, data.assignmentTurns);
-      }
-    }, () => { if (!controller.signal.aborted) setState({ status: 'failed' }); });
-    return () => controller.abort();
+      if (sheetLive && !pageShown()) { opening = 'owed'; return; }
+      opening = 'reading';
+      openingStop = sheetLive ? new AbortController() : undefined;
+      void readSheet(false, openingStop?.signal);
+    };
+    const visibility = () => {
+      const shown = pageShown();
+      if (!shown && opening === 'reading' && openingStop) { openingStop.abort(); opening = 'owed'; }
+      sheetLive?.setActive(shown);
+      if (shown && opening === 'owed') startOpening();
+    };
+    document.addEventListener('visibilitychange', visibility);
+    // Subscribe before the opening read, so nothing falls between them.
+    void (handle?.ready ?? Promise.resolve()).catch(() => {}).then(startOpening);
+    return () => {
+      controller.abort();
+      document.removeEventListener('visibilitychange', visibility);
+      handle?.close();
+      sheetLive?.dispose();
+    };
   }, [attempt, id, names, pills, transport]);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -307,13 +405,27 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       setCopyFeedback({ status: 'unavailable' });
     }
   };
-  const tap = state.status === 'ready' ? state.data : undefined;
+  const tap = state.status === 'ready' ? liveView.data ?? state.data : undefined;
   const summary = pill?.summary;
   const item = tap && (!summary || tap.item.rowVersion > summary.rowVersion) ? tap.item : summary;
-  // A state or holder change can invalidate the tap's wait chain and questions.
-  // Discard those details so a later return to the same state cannot revive them.
-  const data = tap && item && tap.item.state === item.state && tap.item.holders.length === item.holders.length
-    && tap.item.holders.every(holder => item.holders.includes(holder)) ? tap : undefined;
+  const sameHolders = tap && item && tap.item.holders.length === item.holders.length &&
+    tap.item.holders.every(holder => item.holders.includes(holder));
+  // A state change can invalidate the tap's wait chain and questions; without live
+  // updates, so can a holder change. Discard those details so a later return to
+  // the same state cannot revive them.
+  const kept = tap && item && tap.item.state === item.state && (sameHolders || live) ? tap : undefined;
+  // With live updates, a holder who left drops out, and one who joined is counted
+  // until the dialog can read what they do.
+  const data = kept && live && !sameHolders && item ? {
+    ...kept,
+    groups: kept.groups.filter(group => !group.holder || item.holders.includes(group.holder)),
+    ...(() => {
+      // An agent the live card rows already counted is not counted again from the item.
+      const joined = item.holders.filter(holder => !kept.item.holders.includes(holder) &&
+        !kept.groups.some(group => group.holder === holder) && !kept.joined?.includes(holder)).length;
+      return joined ? { moreHolders: kept.moreHolders + joined } : {};
+    })(),
+  } : kept;
   const currentGroups = data?.groups.flatMap(group => {
     const steps = group.steps.filter(step =>
       step.kind !== 'running' || step.turnSeq === undefined ||
@@ -330,7 +442,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     if (tap && !data) setState({ status: 'updated' });
   }, [tap, data]);
   const base = item && item !== summary ? workItemBaseState(item) : pill?.state ?? 'held';
-  const shown: ShownState = (data && foundState({ ...data, groups: currentGroups })) ??
+  const found = data && foundState({ ...data, groups: currentGroups });
+  // A turn the strip confirmed running outranks a wait the dialog read earlier.
+  const shown: ShownState = (live && found !== 'you' && item?.state === 'open' && pill?.state === 'working' ? 'working' : found) ??
     (item?.state === 'open' && pill?.batchActive ? 'working' : base);
   const ended = base === 'done' ? `${stateText(base, false, item)}.` : item && endings[base];
   const canUseId = state.status !== 'gone' && item && isWorkItemId(id);
@@ -394,7 +508,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
 /** Strip and sheet together, for one opened conversation. */
 export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, onOpen, onClose, onInsert }: {
   readonly pills: WorkItemPills;
-  readonly transport: WorkItemSheetTransport;
+  readonly transport: SheetReads;
   readonly folded: boolean;
   readonly onShown: (shown: boolean) => void;
   readonly fetchFailed?: boolean;

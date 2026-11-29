@@ -151,6 +151,31 @@ describe('work item pill routes', () => {
       reason: 'all_open_assignments_not_lively', holders: ['agent:a', 'agent:b'] });
   });
 
+  it('reads one card or one question by its key for the open dialog, showing only the reader’s own question text', async () => {
+    const chat = await service((request) => {
+      if (request.url.startsWith('/api/assignments/')) return { body: { item: { id: 'asg_1', state: 'closed', workItemId: 'wi_1',
+        holderKey: 'agent:a', subject: 'private brief', rowVersion: 7 } } };
+      if (request.url.startsWith('/api/decision-requests/dr_1')) return { body: { item: { id: 'dr_1', kind: 'operator', status: 'open',
+        question: 'Q', options: [{ label: 'Yes' }, 'No'], assignmentId: 'asg_1', raiserId: 'agent:agent:a', raisedAt: 1, deadlineAt: null,
+        context: { secret: 'secret' }, rowVersion: 3 } } };
+      return { body: { item: { id: 'dr_2', kind: 'agent', status: 'open', question: 'secret agent question', assignmentId: 'asg_1',
+        expecterSessionKey: 'agent:b', expecterUserId: 'example-user', rowVersion: 4 } } };
+    }, { CHAT_WORK_ITEM_PILLS: '1' });
+    expect((await chat.get('/__chat/api/pills/assignment/asg_1')).body).toEqual({ assignment: { id: 'asg_1', state: 'closed',
+      workItemId: 'wi_1', holderKey: 'agent:a', rowVersion: 7 } });
+    expect((await chat.get('/__chat/api/pills/question/dr_1')).body).toEqual({ question: { id: 'dr_1', mine: true, status: 'open',
+      assignmentId: 'asg_1', rowVersion: 3, question: 'Q', raiserId: 'agent:agent:a', raisedAt: 1, deadlineAt: null, options: ['Yes', 'No'] } });
+    const other = (await chat.get('/__chat/api/pills/question/dr_2')).body;
+    expect(other).toEqual({ question: { id: 'dr_2', mine: false, status: 'open', assignmentId: 'asg_1', rowVersion: 4 } });
+    expect(chat.seen.map(({ url }) => url)).toEqual(['/api/assignments/asg_1?asUser=example-user',
+      '/api/decision-requests/dr_1?asUser=example-user', '/api/decision-requests/dr_2?asUser=example-user']);
+    expect(JSON.stringify(other)).not.toContain('secret');
+    for (const suffix of ['assignment', 'assignment/a/b', 'question', 'question/a?x=1']) {
+      expect(parseServiceHttpTarget(`/__chat/api/pills/${suffix}`, on), suffix).toBeUndefined();
+    }
+    expect(parseServiceHttpTarget('/__chat/api/pills/question/dr_1', { ...on, workItemPillsEnabled: false })).toBeUndefined();
+  });
+
   it('refuses anything wider than one target and reports unusable answers', async () => {
     for (const suffix of ['work-item', 'work-item/a/b', 'work-item/wi_1?x=1', 'breathing/org/a', 'breathing/session', 'turn/0', 'turn/x',
       'agent-questions', 'agent-questions?raiser=', 'agent-questions?kind=operator', 'open-questions/all', 'wakes', 'other/x']) {
