@@ -475,7 +475,7 @@ describe('the sheet', () => {
     expect(run.counts).toEqual({ page: 2 });
   });
 
-  it('puts a joint history and pill failure in one status and retries the owed pill list once', async () => {
+  it.each(['both', 'history', 'pills'])('keeps one joint outage warning when %s recovers first', async recovered => {
     const options = { failSession: true, failList: true };
     const run = chat([summary(1)], options);
     const detail = await screen.findByText('Couldn’t load work items');
@@ -484,12 +484,25 @@ describe('the sheet', () => {
     expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
     expect(run.counts.page).toBe(1);
 
-    options.failSession = false;
-    options.failList = false;
+    options.failSession = recovered === 'pills';
+    options.failList = recovered === 'history';
     fireEvent.click(screen.getByRole('button', { name: /^Retry$/ }));
-    expect(await pills()).toHaveLength(1);
-    await waitFor(() => expect(screen.queryByText("Some history couldn't load")).toBeNull());
-    expect(screen.queryByText('Couldn’t load work items')).toBeNull();
+
+    if (recovered === 'history') {
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      const stripWarning = screen.getByText('Couldn’t load work items');
+      expect(stripWarning.getAttribute('role')).toBe('status');
+      expect(stripWarning.closest('.tb-chat-work-strip')).not.toBeNull();
+      expect(screen.getAllByText('Couldn’t load work items')).toHaveLength(1);
+    } else {
+      expect(await pills()).toHaveLength(1);
+      expect(screen.queryByText('Couldn’t load work items')).toBeNull();
+      if (recovered === 'pills') {
+        expect(screen.getByRole('alert').textContent).toBe("Some history couldn't load");
+      } else {
+        await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      }
+    }
     expect(run.counts.page).toBe(2);
   });
 
