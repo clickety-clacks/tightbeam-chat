@@ -1138,6 +1138,23 @@ describe('one list retry shared by first load, reconnect resync and bursts', () 
       } finally { run.stop(); }
     });
 
+    it('arms a bounded number of timers while owed rows are out of view and a replay is pending', async () => {
+      const run = wired();
+      try {
+        run.state.omit = ['wi_3'];
+        await failedResync(run);
+        run.pills.setVisible(ids(), true);
+        const timers = vi.spyOn(globalThis, 'setTimeout');
+        await vi.advanceTimersByTimeAsync(120_000);
+        // A zero-delay re-arm loop would create thousands; owed rows out of view arm nothing.
+        expect(timers.mock.calls.length).toBeLessThan(40);
+        timers.mockRestore();
+        run.pills.setVisible(ids(1, 2), true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(run.kinds().at(-1)).toBe('subset:wi_1,wi_2');
+      } finally { run.stop(); }
+    });
+
     it('keeps the newest-list failure on its 30 s cadence', async () => {
       const run = wired();
       try {

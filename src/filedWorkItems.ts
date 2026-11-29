@@ -108,7 +108,9 @@ export class FiledWorkItems {
 
   /** One timer for every owed list read: the newest list, and visible rows a resync could not read. */
   private scheduleRetry(): void {
-    const owed = this.owedNewest || this.owedRows.size > 0;
+    // Owed rows count only while in view on a visible page; others wait for visibleChanged,
+    // so a pending replay never leaves a past-due owed deadline that re-arms at zero delay.
+    const owed = this.owedNewest || this.visibleOwed().length > 0;
     const replay = this.replayDebt();
     // Reset the replay backoff only once no failed or partial range is remembered at all.
     if (!this.failedPageRequests.size) { this.replayDelay = RETRY_AFTER_MS; this.nextReplayAt = -Infinity; }
@@ -153,7 +155,10 @@ export class FiledWorkItems {
 
   /** Pills came into view; owed rows among them get the shared retry again. */
   visibleChanged(): void {
-    if (this.visibleOwed().length || (this.pageVisible() && this.replayDebt())) this.scheduleRetry();
+    // Recompute the one timer: rows coming into view may be due sooner than an armed replay.
+    if (this.retrying) return;
+    this.cancelRetry();
+    this.scheduleRetry();
   }
 
   /** The pills store asks: a pending list retry will read this row, so it should not read it alone. */
