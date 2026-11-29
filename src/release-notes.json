@@ -1,5 +1,17 @@
 [
   {
+    "version": "v0.1.131",
+    "items": [
+      {
+        "title": "Open work item dialogs stay up to date",
+        "description": "While a work item dialog is open and visible, updates appear as notices arrive, with related reads grouped together. Other details refresh every 30 seconds and once after reconnecting. If a refresh fails, the dialog keeps showing the last known details and retries. Refreshing pauses when the dialog is hidden or closed."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "2575b0b7891d36b349a1df64efe876eec7e0cf40", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.130",
     "items": [
       {
