@@ -406,10 +406,12 @@ describe('pinned prompt styles', () => {
       const summary = Math.min(1, Math.max(0, 2 * ease - 1));
       expect(content * summary).toBe(0);
     }
-    // The box takes the bubble's surface only once it is pinned; the prompt is never hidden outright.
+    // The box takes the bubble's surface only once it is pinned, and the prompt's own surface
+    // goes in the same step; the prompt is never taken out of the page.
     const pinned = rule('.tb-chat-pinned-card[data-pinned]');
     expect(pinned).toContain('var(--tb-chat-human-surface)');
     expect(pinned).toContain('var(--tb-chat-pinned-prompt-height, 100%)');
+    expect(rule('.tb-chat-bubble[data-pinned-prompt]')).toContain('background: transparent');
     expect(css).not.toContain('data-pinned-original');
     expect(css).not.toMatch(/\.tb-chat-bubble[^{]*pinned[^{]*\{[^}]*(display: none|visibility: hidden)/);
   });

@@ -216,6 +216,15 @@ body {
   opacity: clamp(0, calc(1 - 2 * var(--tb-chat-pin-ease, 0)), 1);
 }
 .tb-chat-bubble[data-pinned-prompt] > :not(.tb-chat-pinned-rail) { pointer-events: none; }
+/* Once pinned, the box is the prompt. The prompt's own surface, which still runs off the top
+   of the transcript, is not drawn, so the box is a whole bubble with its own round corners
+   for as long as it rests there. Set by the same attribute, in the same frame, as the box
+   taking that surface. The row keeps its box for layout and screen readers. */
+.tb-chat-bubble[data-pinned-prompt] {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
 /* A rail needs its row to hold it, which the first rule here does with :has(). A browser
    without :has() shows no summary boxes at all rather than misplaced ones. */
 .tb-chat-pinned-rail { display: none; }
