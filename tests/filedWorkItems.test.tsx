@@ -206,6 +206,34 @@ describe('filed work item reads', () => {
     reader.stop();
   });
 
+  it('does not re-arm a successful owed newest read when a manual older replay is partial', async () => {
+    const { gateway, reader, failures, items } = setup(2);
+    reader.sync(range(2, 2), 'newest');
+    await flush();
+    gateway.omitted.add(1);
+    reader.sync(range(1, 2), 'older');
+    await flush();
+    // Let the partial-page backoff elapse, then fail a new filing's tail read.
+    await vi.advanceTimersByTimeAsync(30_000);
+    gateway.total = 3;
+    gateway.unreadable = 3;
+    reader.sync(range(1, 3), 'newest');
+    await flush();
+    gateway.unreadable = 0;
+    reader.retryFailed();
+    await flush();
+    expect(gateway.calls).toEqual([
+      { limit: 1 }, { limit: 1, before: '2' }, { limit: 1 },
+      { limit: 1 }, { limit: 1, before: '2' },
+    ]);
+    expect(items().has('wi_3')).toBe(true);
+    expect(items().has('wi_1')).toBe(false);
+    expect(failures).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(gateway.calls).toHaveLength(5);
+    reader.stop();
+  });
+
   it('keeps a repeated older failure warned without arming the newest timer', async () => {
     const { gateway, reader, failures } = setup(2);
     reader.sync(range(2, 2), 'newest');

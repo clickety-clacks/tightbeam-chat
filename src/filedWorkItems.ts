@@ -163,7 +163,10 @@ export class FiledWorkItems {
         if (!attempts) await this.runOwedNow();
         else {
           // The normal owed read gets first chance to cover these requests.
-          await this.runOwedNow().catch(() => this.failed(true));
+          await this.runOwedNow().then(() => {
+            // Settle the owed newest attempt before manual partial pages can update failedAt.
+            if (Date.now() - this.failedAt >= RETRY_AFTER_MS) this.owedNewest = false;
+          }, () => this.failed(true));
           for (const before of pending) {
             const request = this.failedPageRequests.get(before);
             if (!request || attempts.has(before)) continue;
@@ -179,7 +182,7 @@ export class FiledWorkItems {
         this.retrying = false;
         this.scheduleRetry();
       }
-    }, true);
+    }, !manual);
   }
 
   private async runOwedNow(): Promise<void> {
@@ -377,12 +380,13 @@ export class FiledWorkItems {
 
   private async readOlderPage(before: string, limit: number, requested: readonly Position[],
     canCheckAbsence: boolean, rows = requested): Promise<void> {
+    const wasCurrent = this.cursor === before;
     const page = await this.page(limit, requested, before).catch(error => {
       // A concurrent refresh may already have replaced the failed cursor.
       if (this.cursor === before) this.olderFailed = true;
       throw error;
     });
-    if (this.cursor === before) this.olderFailed = false;
+    if (wasCurrent) this.olderFailed = false;
     if (!page || page.partial || !canCheckAbsence) return;
     const floor = this.cursorAnchor ?? this.floor;
     for (const row of this.missing(rows)) if (floor && newer(row, floor)) this.absent.add(row.id);
