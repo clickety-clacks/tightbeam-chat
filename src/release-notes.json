@@ -18,7 +18,8 @@
     "compatibleTightbeam": ["0.1.15", "0.1.16"],
     "breakingChanges": [
       "CHAT_LONG_PROMPT_CLAMP defaults to on when scroll-pinned prompts are off. Set CHAT_LONG_PROMPT_CLAMP=0 to keep it off, including if you previously used an explicit value such as false."
-    ]
+    ],
+    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "883f861d3fa2a3729771bef5a56f6b2ae3e68c2a", "result": "confirmed"}
   },
   {
     "version": "v0.1.132",
