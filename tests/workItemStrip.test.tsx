@@ -177,6 +177,215 @@ describe('the strip', () => {
     expect(empty.counts).toEqual({});
   });
 
+  it.each([
+    ['collapsed', 'web'], ['expanded', 'web'], ['collapsed', 'native'], ['expanded', 'native'],
+  ] as const)(
+    'keeps the %s strip usable when the %s composer shrinks the host', async (initial, mode) => {
+      const events: HostComposerEvent[] = [];
+      if (mode === 'native') vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+        versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+      });
+      let resizeStrip: (() => void) | undefined;
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(private readonly callback: () => void) {}
+        observe(element: Element) {
+          if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+        }
+        unobserve() {}
+        disconnect() {}
+      });
+      const { view } = chat([summary(1)]);
+      await pills();
+      const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+      const resize = (height: number) => act(() => {
+        Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+        resizeStrip!();
+      });
+      resize(initial === 'collapsed' ? 360 : 580);
+      if (mode === 'native') await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+      const composer = root.querySelector('textarea');
+      if (mode === 'web') {
+        expect(composer).not.toBeNull();
+        composer?.focus();
+      } else expect(composer).toBeNull();
+      resize(310);
+      resize(225);
+      if (initial === 'collapsed') {
+        const toggle = screen.getByRole('button', { name: 'Show 1 work item' });
+        expect((toggle as HTMLButtonElement).disabled).toBe(false);
+        fireEvent.click(toggle);
+      }
+      await pills();
+      if (mode === 'web') expect(document.activeElement).toBe(composer);
+      const hide = screen.getByRole('button', { name: 'Hide 1 work item' });
+      expect(hide.getAttribute('aria-expanded')).toBe('true');
+      fireEvent.click(hide);
+      resize(210);
+      expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Show 1 work item' }));
+      fireEvent.click((await pills())[0]);
+      expect(await screen.findByRole('dialog', { name: 'Product: Item 1' })).toBeTruthy();
+    });
+
+  it.each(['web', 'native'] as const)(
+    'still folds an expanded strip on an ordinary 20px host resize with the %s composer idle', async (mode) => {
+      const events: HostComposerEvent[] = [];
+      if (mode === 'native') vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+        versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+      });
+      let resizeStrip: (() => void) | undefined;
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(private readonly callback: () => void) {}
+        observe(element: Element) {
+          if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+        }
+        unobserve() {}
+        disconnect() {}
+      });
+      const { view } = chat([summary(1)]);
+      await pills();
+      const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+      const resize = (height: number) => act(() => {
+        Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+        resizeStrip!();
+      });
+      resize(390);
+      if (mode === 'native') await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+      expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(document.body);
+      resize(370);
+      expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Show 1 work item' }).getAttribute('aria-expanded')).toBe('false');
+      resize(390);
+      expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
+    });
+
+  it.each([
+    ['directly', [225]], ['in steps', [470, 420, 390, 375, 350, 300, 225]],
+  ] as const)('restores an expanded strip from 500px when a native keyboard opens %s', async (_, steps) => {
+    const events: HostComposerEvent[] = [];
+    vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+      versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+    });
+    let resizeStrip: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const { view } = chat([summary(1)]);
+    await pills();
+    const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+    const resize = (height: number) => act(() => {
+      Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+      resizeStrip!();
+    });
+    resize(500);
+    await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+    for (const height of steps) resize(height);
+    expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click((await pills())[0]);
+    expect(await screen.findByRole('dialog', { name: 'Product: Item 1' })).toBeTruthy();
+  });
+
+  it('keeps a strip folded by a host resize folded while a native keyboard opens and closes', async () => {
+    const events: HostComposerEvent[] = [];
+    vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+      versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+    });
+    let resizeStrip: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const { view } = chat([summary(1)]);
+    await pills();
+    const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+    const resize = (height: number) => act(() => {
+      Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+      resizeStrip!();
+    });
+    const folded = () => {
+      expect(screen.getByRole('button', { name: 'Show 1 work item' }).getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+    };
+    resize(390);
+    await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+    expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
+    resize(370);
+    folded();
+    // The host size holds before the keyboard opens.
+    await act(() => new Promise(resolve => setTimeout(resolve, 1100)));
+    for (const height of [215, 370, 215]) {
+      resize(height);
+      folded();
+    }
+  });
+
+  it('keeps an explicitly collapsed strip collapsed while a native keyboard opens in steps', async () => {
+    const events: HostComposerEvent[] = [];
+    vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+      versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+    });
+    let resizeStrip: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const { view } = chat([summary(1)]);
+    await pills();
+    const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+    const resize = (height: number) => act(() => {
+      Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+      resizeStrip!();
+    });
+    resize(500);
+    await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide 1 work item' }));
+    for (const height of [470, 420, 390, 375, 350, 300, 225]) resize(height);
+    expect(screen.getByRole('button', { name: 'Show 1 work item' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+  });
+
+  it('keeps an expanded strip when a native keyboard opens in several resize steps', async () => {
+    const events: HostComposerEvent[] = [];
+    vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+      versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+    });
+    let resizeStrip: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const { view } = chat([summary(1)]);
+    await pills();
+    const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+    const resize = (height: number) => act(() => {
+      Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+      resizeStrip!();
+    });
+    resize(640);
+    await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+    for (const height of [600, 520, 440, 390, 300, 225]) resize(height);
+    expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
+    expect(await pills()).toHaveLength(1);
+  });
+
   it.each([10, 50])('paints %i pills from one page read, watched first', async (n) => {
     const run = chat(Array.from({ length: n }, (_, i) => summary(i + 1)));
     expect(await pills()).toHaveLength(n);

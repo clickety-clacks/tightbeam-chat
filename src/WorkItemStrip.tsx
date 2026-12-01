@@ -98,7 +98,11 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown }: {
 }) {
   const snapshot = useSyncExternalStore(pills.subscribe, pills.getSnapshot, pills.getSnapshot);
   const [hidden, setHidden] = useState(readHidden);
-  const closed = hidden || folded;
+  const [expandedWhileFolded, setExpandedWhileFolded] = useState(false);
+  const closed = hidden || (folded && !expandedWhileFolded);
+  useLayoutEffect(() => {
+    if (!folded) setExpandedWhileFolded(false);
+  }, [folded]);
   const scroller = useRef<HTMLDivElement>(null);
   const elements = useRef(new Map<string, HTMLElement>());
   const inView = useRef(new Set<string>());
@@ -148,7 +152,17 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown }: {
   return <div className={`tb-chat-work-items tb-chat-work-strip${closed ? ' tb-chat-work-strip-closed' : ''}`}>
     {fetchFailed && <span className="tb-chat-work-fetch-failed" role="status">Couldn’t load work items</span>}
     {shown && <button type="button" className="tb-chat-work-toggle" aria-expanded={!closed} aria-label={label} title={label}
-      disabled={folded} onClick={() => { setHidden(!hidden); writeHidden(!hidden); }}>
+      onPointerDown={(event) => {
+        if (event.isPrimary && event.button === 0 &&
+          event.currentTarget.closest('.tb-chat')?.querySelector('.tb-chat-input-shell textarea') === document.activeElement) {
+          event.preventDefault();
+        }
+      }}
+      onClick={() => {
+        if (folded) setExpandedWhileFolded(closed);
+        setHidden(!closed);
+        writeHidden(!closed);
+      }}>
       <Icon name="layers" />
       {closed && <span>{snapshot.length}</span>}
       {closed && running && <span className="tb-chat-work-toggle-running" aria-hidden="true" />}
