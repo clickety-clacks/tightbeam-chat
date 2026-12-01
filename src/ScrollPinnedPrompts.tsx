@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { cardWindow, currentTurn, pinEase, railRest, type Edges } from './pinnedPromptLayout';
+import { cardWindow, currentTurn, easeTimeline, pinEase, railRest, type Edges } from './pinnedPromptLayout';
 
 /**
  * Pinned user prompts (wi_181ae343, behind the CHAT_SCROLL_PINNED_PROMPTS flag), on the
@@ -10,9 +10,8 @@ import { cardWindow, currentTurn, pinEase, railRest, type Edges } from './pinned
  * the line cap in style.css. The box is `position: sticky` inside a rail that starts at the
  * prompt's own top and ends just above the next prompt. The browser places the box: at the
  * pin line while its turn is under it, moving off with the turn's end when the next prompt
- * arrives. Nothing here positions anything per scroll frame, and no scroll-driven animation
- * exists, so there is no script or animation timing for the browser's scrolling to disagree
- * with.
+ * arrives. Nothing here positions anything per scroll frame, so there is no script timing
+ * for the browser's scrolling to disagree with.
  *
  * The rail and box are children of the prompt's own row. Their left edge, width and top
  * are the row's by layout, and a later prompt's row paints over an earlier prompt's box.
@@ -25,9 +24,14 @@ import { cardWindow, currentTurn, pinEase, railRest, type Edges } from './pinned
  * the summary's text fades in, in the same place; and when it has gone as far as the box,
  * the box takes on the bubble's surface: from there on the box is the pinned prompt.
  *
- * Script does two things. On layout changes it sets how far each rail runs past its row and
- * where the pin line is. On scroll it sets one number per prompt, how far its text has
- * eased into its summary (`pinEase`); the stylesheet does the rest.
+ * Script does two things. On layout changes it sets how far each rail runs past its row,
+ * where the pin line is, and where each prompt's ease runs (`easeTimeline`). On scroll it
+ * sets one number per prompt, how far its text has eased into its summary (`pinEase`), and
+ * whether it is pinned. Where the browser has scroll timelines, the stylesheet paints that
+ * same ease from the prompt row's view timeline instead, which the browser evaluates for the
+ * very frame it paints; a browser scrolling on its own thread can otherwise paint a fast
+ * reversal with the look script wrote for the previous position. The values written on
+ * scroll then serve only pointer and screen-reader state, and browsers without timelines.
  */
 
 export interface ScrollPinnedPrompt {
@@ -131,9 +135,16 @@ export function fillPinnedSummary(element: HTMLElement, text: string, images: nu
 /** The row's look, as its summary left it, is put back. */
 function restoreRow(elements: CardElements): void {
   elements.row?.style.removeProperty('--tb-chat-pin-ease');
+  elements.row?.style.removeProperty('--tb-chat-pin-settle');
+  elements.row?.style.removeProperty('--tb-chat-pin-span');
   elements.row?.removeAttribute('data-pinned-prompt');
   elements.row = undefined;
   elements.ease = undefined;
+}
+
+function setLength(element: HTMLElement, property: string, value: number): void {
+  const length = `${Math.round(value * 100) / 100}px`;
+  if (element.style.getPropertyValue(property) !== length) element.style.setProperty(property, length);
 }
 
 /** The box and the rail's layers take the row's own shape: its padding, border widths and corners. */
@@ -243,6 +254,11 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
         fillPinnedSummary(elements.text, text, promptImages(target.row));
         elements.filled = filled;
       }
+      // Where the ease runs, for the stylesheet's scroll timeline. Measured after the text is filled. A layout fact, not a scroll one.
+      const timeline = easeTimeline(pinLine.current, target.row.getBoundingClientRect().height,
+        elements.card.getBoundingClientRect().height);
+      setLength(target.row, '--tb-chat-pin-settle', timeline.settle);
+      setLength(target.row, '--tb-chat-pin-span', timeline.span);
       for (const row of next ? [target.row, next] : [target.row]) {
         for (const animation of row.getAnimations?.() ?? []) {
           // An arrival slide moves the row while it plays; measure again once it settles.

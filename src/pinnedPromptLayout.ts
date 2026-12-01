@@ -62,13 +62,41 @@ const SETTLE_SLACK = 1.5;
  */
 export function pinEase(prompt: Edges, box: Edges): number {
   if (!(box.top - prompt.top > HELD)) return 0;
-  const boxHeight = box.bottom - box.top;
   // What is left of the prompt below the box's top, beyond what the box will cover.
   const excess = prompt.bottom - box.bottom - SETTLE_SLACK;
-  // A prompt with less than the ease distance to shrink eases over what it has, from the
-  // moment the browser takes hold of its box, so the ease never starts part-way.
-  const span = Math.min(EASE_DISTANCE, Math.max(1, prompt.bottom - prompt.top - boxHeight - SETTLE_SLACK - HELD));
+  const span = easeSpan(prompt.bottom - prompt.top, box.bottom - box.top);
   return Math.min(1, Math.max(0, 1 - excess / span));
+}
+
+/**
+ * The scroll distance a prompt eases over. A prompt with less than the ease distance to
+ * shrink eases over what it has, from the moment the browser takes hold of its box, so the
+ * ease never starts part-way.
+ */
+export function easeSpan(promptHeight: number, boxHeight: number): number {
+  return Math.min(EASE_DISTANCE, Math.max(1, promptHeight - boxHeight - SETTLE_SLACK - HELD));
+}
+
+/**
+ * The same ease, as the stylesheet's scroll timeline states it: where, below the scrollport's
+ * top, the prompt's bottom is when the ease completes (the pin line, plus the held box's
+ * height, plus the slack), and how far before that it starts. The browser evaluates the
+ * timeline in step with its own scrolling, so the look cannot lag the scroll position the way
+ * a value written by script after a scroll event can.
+ */
+export function easeTimeline(pinLine: number, promptHeight: number, boxHeight: number): { settle: number; span: number } {
+  // A prompt no taller than its box pins as the browser takes hold of it (its top crossing
+  // the pin line), not before, whatever its bottom has reached.
+  return { settle: Math.min(pinLine + boxHeight + SETTLE_SLACK, pinLine - HELD + promptHeight), span: easeSpan(promptHeight, boxHeight) };
+}
+
+/**
+ * The ease the stylesheet's timeline gives a prompt whose bottom is at `promptBottom` below
+ * the scrollport's top: progress through the last `span` of scrolling before the bottom
+ * reaches `settle`. For tests: the browser evaluates it.
+ */
+export function timelineEase(promptBottom: number, timeline: { settle: number; span: number }): number {
+  return Math.min(1, Math.max(0, 1 - (promptBottom - timeline.settle) / timeline.span));
 }
 
 /** Pinned: the box has stopped as the summary. The same condition as a completed ease. */
