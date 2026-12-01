@@ -2240,6 +2240,62 @@ describe('optional tool history and live category', () => {
     runtime.dispose();
   });
 
+  it('continues tool-row history when the prefix subscription also delivers tool turn events', async () => {
+    const transport = new ToolsTransport();
+    const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
+    try {
+      transport.toolReadGate = deferred<void>();
+      await vi.waitFor(() => expect(transport.ranges).toHaveLength(1));
+      const initialRecords = runtime.getSnapshot().records;
+      const live = call('tc_tail', 8, { rowVersion: 2, status: 'completed' });
+      const callbacks = transport.toolCallbacks!;
+      const turnEvent = {
+        id: 'tool-end', sessionKey, turnSeq: 1, turnEventSeq: 2, kind: 'tool.ended' as const,
+        messageId: null, toolCallId: live.id, content: null, toolCall: live, rowVersion: 1,
+      };
+      callbacks.onNotice({ operation: 'tool', tool: live });
+      callbacks.onNotice({ operation: 'turn-event', event: turnEvent });
+      transport.toolReadGate.resolve();
+      await vi.waitFor(() => expect(runtime.getSnapshot().toolCallsLoading).toBe(false));
+      expect(runtime.getSnapshot().toolCallsError).toBeUndefined();
+      expect(visibleTools(runtime.getSnapshot())).toMatchObject([{ id: live.id, rowVersion: 2 }]);
+
+      callbacks.onNotice({ operation: 'turn-event', event: turnEvent });
+      expect(runtime.getSnapshot().toolCallsError).toBeUndefined();
+      expect(runtime.getSnapshot().records).toBe(initialRecords);
+      expect(transport.toolOpens).toBe(1);
+      expect(transport.toolClosed).toBe(0);
+      expect(transport.ranges).toHaveLength(1);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('retains tool rows and exposes real feed and retry failures until a fresh read succeeds', async () => {
+    const transport = new ToolsTransport();
+    const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
+    try {
+      await vi.waitFor(() => expect(visibleTools(runtime.getSnapshot())).toHaveLength(1));
+      const initialRecords = runtime.getSnapshot().records;
+      transport.toolCallbacks!.onDoubt('Firehose sequence gap or regression.');
+      expect(runtime.getSnapshot().toolCallsError).toBe('Firehose sequence gap or regression.');
+      transport.toolError = new Error('Tool history read failed.');
+      await runtime.retryToolCalls!();
+      expect(runtime.getSnapshot().toolCallsError).toBe('Tool history read failed.');
+      expect(visibleTools(runtime.getSnapshot())).toMatchObject([{ id: 'tc_tail' }]);
+      expect(transport.toolOpens).toBe(2);
+
+      transport.toolError = undefined;
+      await runtime.retryToolCalls!();
+      expect(runtime.getSnapshot().toolCallsError).toBeUndefined();
+      expect(visibleTools(runtime.getSnapshot())).toMatchObject([{ id: 'tc_tail' }]);
+      expect(runtime.getSnapshot().records).toBe(initialRecords);
+      expect(transport.toolOpens).toBe(3);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
   it('keeps shown tool rows while an optional history refresh is pending or unavailable', async () => {
     const transport = new ToolsTransport();
     const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);

@@ -887,6 +887,9 @@ class SessionRuntime implements ChatRuntime {
       this.toolReadiness = this.transport.openToolChanges(this.sessionKey, {
         onNotice: notice => {
           if (!current()) return;
+          // The tool_call. subscription also matches tool turn events, which
+          // the separate turn-event feed handles.
+          if (notice.operation === 'turn-event' && notice.event.kind !== 'assistant.segment') return;
           if (notice.operation !== 'tool') {
             this.toolFailure(new Error('Tool subscription needs a fresh history read.'), liveDuringRead.values());
             return;
