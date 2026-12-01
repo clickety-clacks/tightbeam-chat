@@ -3325,7 +3325,13 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       // keyboard-sized contraction at the same width counts as the keyboard.
       // Ordinary host resizes still fold at the breakpoint.
       const nativeComposer = getHostComposerSnapshot(hostBridge).composerHidden;
-      if (nativeComposer && sameWidth && fullHeight - height >= KEYBOARD_MIN_CONTRACTION) return;
+      if (nativeComposer && sameWidth && fullHeight - height >= KEYBOARD_MIN_CONTRACTION) {
+        // A keyboard opening in steps can cross the breakpoint before the
+        // contraction is keyboard-sized. Restore the fold state from before
+        // it began; an explicit collapse is kept separately by the strip.
+        setWorkItemsFolded(fullHeight < WORK_ITEMS_MIN_HEIGHT);
+        return;
+      }
       restingHeight = height;
       restingWidth = width;
       setWorkItemsFolded(height < WORK_ITEMS_MIN_HEIGHT);
