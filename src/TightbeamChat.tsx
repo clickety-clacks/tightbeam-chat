@@ -2435,6 +2435,9 @@ const ActivityRunRow = memo(function ActivityRunRow({ entry, expanded, toggle, r
 
 /** Below this the conversation needs the row more than the pills do. */
 const WORK_ITEMS_MIN_HEIGHT = 380;
+// Soft keyboards take well over this much height; smaller same-width
+// contractions are ordinary host resizes.
+const KEYBOARD_MIN_CONTRACTION = 150;
 
 function ChatBody({ runtime, renderMessage, className, hostBridge, configuredConversationHref, activitySummaries,
   submitterAttributionEnabled, scrollPinnedPrompts, longPromptClamp,
@@ -3306,15 +3309,25 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     if (!runtime.workItemPills || !element || typeof ResizeObserver === 'undefined') return;
     let restingHeight = element.clientHeight;
     let restingWidth = element.clientWidth;
+    // Tallest height seen at the current width, so a keyboard that opens in
+    // several resize steps is still measured from the full height.
+    let fullHeight = restingHeight;
     const update = () => {
       const height = element.clientHeight;
+      const width = element.clientWidth;
+      if (width !== restingWidth) fullHeight = height;
+      else fullHeight = Math.max(fullHeight, height);
+      const sameWidth = width === restingWidth;
       const composerFocused = element.querySelector('.tb-chat-input-shell textarea') === document.activeElement;
+      // A focused web composer means the keyboard is up.
+      if (composerFocused && sameWidth && height < restingHeight) return;
+      // A ready native composer owns focus outside this document, so only a
+      // keyboard-sized contraction at the same width counts as the keyboard.
+      // Ordinary host resizes still fold at the breakpoint.
       const nativeComposer = getHostComposerSnapshot(hostBridge).composerHidden;
-      // A ready native composer owns focus outside this document. Both composer
-      // paths can contract the host at the same width as the keyboard opens.
-      if ((composerFocused || nativeComposer) && element.clientWidth === restingWidth && height < restingHeight) return;
+      if (nativeComposer && sameWidth && fullHeight - height >= KEYBOARD_MIN_CONTRACTION) return;
       restingHeight = height;
-      restingWidth = element.clientWidth;
+      restingWidth = width;
       setWorkItemsFolded(height < WORK_ITEMS_MIN_HEIGHT);
     };
     const observer = new ResizeObserver(update);
