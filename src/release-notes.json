@@ -8,7 +8,8 @@
       }
     ],
     "compatibleTightbeam": ["0.1.16", "0.1.17"],
-    "breakingChanges": "none"
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "7235b83591cd46f499161c97b99d43cea4026096", "result": "confirmed"}
   },
   {
     "version": "v0.1.134",
