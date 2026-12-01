@@ -285,7 +285,7 @@ describe('pinned prompt cards', () => {
     // Nothing on the row places, clips, marks or moves it: at rest, or held under the cut.
     // The row carries only where its ease runs, for the stylesheet's scroll timeline.
     const marks = () => [...rows.get('A')!.attributes].map(attribute => attribute.name).filter(name => name.startsWith('data-pinned'));
-    const properties = () => [...rows.get('A')!.style].sort();
+    const properties = () => { const style = rows.get('A')!.style; return Array.from({ length: style.length }, (_, index) => style.item(index)).sort(); };
     expect(properties()).toEqual(['--tb-chat-pin-settle', '--tb-chat-pin-span']);
     expect(marks()).toEqual([]);
     scrollTo(200);
@@ -485,7 +485,7 @@ describe('pinned prompt styles', () => {
     // Pinned in one step at the end: the box's face and control come, the prompt's layers go.
     expect(block).toMatch(/\.tb-chat-pinned-card::before,\n\s*[^{]*\.tb-chat-pinned-dismiss \{\s*animation-name: tb-chat-pin-take;\s*animation-timing-function: step-end;/);
     // Only on rows script has given an ease to run.
-    for (const selector of block.split('{').slice(0, -1).flatMap(part => part.split('}').at(-1)!.split(','))) {
+    for (const selector of block.split('{').slice(0, -1).flatMap(part => part.split('}').at(-1)!.split(',\n'))) {
       if (selector.includes('tb-chat-pinned') || selector.includes('tb-chat-bubble')) expect(selector).toContain('[data-pin-timeline]');
     }
     expect(block).toMatch(/animation-name: tb-chat-pin-give;\s*animation-timing-function: step-end;/);
