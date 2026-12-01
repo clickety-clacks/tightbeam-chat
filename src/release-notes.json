@@ -1,5 +1,18 @@
 [
   {
+    "version": "v0.1.134",
+    "items": [
+      {
+        "title": "Tool history stays connected",
+        "description": "Routine tool updates keep flowing without a spurious request to reload tool history. Real tool feed errors still appear, and Retry still reconnects and reloads tool history."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": [
+      "The minimum supported Tightbeam Gateway version rises from 0.1.15 to 0.1.16 because Chat now verifies compatibility against the two most recent published Gateway versions, 0.1.16 and 0.1.17."
+    ]
+  },
+  {
     "version": "v0.1.133",
     "items": [
       {
