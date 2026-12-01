@@ -2438,6 +2438,8 @@ const WORK_ITEMS_MIN_HEIGHT = 380;
 // Soft keyboards take well over this much height; smaller same-width
 // contractions are ordinary host resizes.
 const KEYBOARD_MIN_CONTRACTION = 150;
+// A height that holds this long is a host size, not a keyboard step.
+const KEYBOARD_SETTLE_MS = 1000;
 
 function ChatBody({ runtime, renderMessage, className, hostBridge, configuredConversationHref, activitySummaries,
   submitterAttributionEnabled, scrollPinnedPrompts, longPromptClamp,
@@ -3309,36 +3311,52 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     if (!runtime.workItemPills || !element || typeof ResizeObserver === 'undefined') return;
     let restingHeight = element.clientHeight;
     let restingWidth = element.clientWidth;
-    // Tallest height seen at the current width, so a keyboard that opens in
-    // several resize steps is still measured from the full height.
-    let fullHeight = restingHeight;
+    // A ready native composer owns focus outside this document and the host
+    // reports no keyboard state, so the keyboard is inferred from heights.
+    // The settled height is the last one that held still for
+    // KEYBOARD_SETTLE_MS at this width, with the fold state decided there. A
+    // same-width contraction of KEYBOARD_MIN_CONTRACTION or more below it is
+    // the keyboard and keeps that state; anything else is a host resize and
+    // folds at the breakpoint. A keyboard opening in quick steps stays
+    // measured from the settled height.
+    let settled: { height: number; folded: boolean } | undefined;
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (height: number, folded: boolean) => {
+      clearTimeout(settleTimer);
+      settleTimer = undefined;
+      settled = { height, folded };
+    };
     const update = () => {
       const height = element.clientHeight;
       const width = element.clientWidth;
-      if (width !== restingWidth) fullHeight = height;
-      else fullHeight = Math.max(fullHeight, height);
       const sameWidth = width === restingWidth;
       const composerFocused = element.querySelector('.tb-chat-input-shell textarea') === document.activeElement;
       // A focused web composer means the keyboard is up.
       if (composerFocused && sameWidth && height < restingHeight) return;
-      // A ready native composer owns focus outside this document, so only a
-      // keyboard-sized contraction at the same width counts as the keyboard.
-      // Ordinary host resizes still fold at the breakpoint.
       const nativeComposer = getHostComposerSnapshot(hostBridge).composerHidden;
-      if (nativeComposer && sameWidth && fullHeight - height >= KEYBOARD_MIN_CONTRACTION) {
-        // A keyboard opening in steps can cross the breakpoint before the
-        // contraction is keyboard-sized. Restore the fold state from before
-        // it began; an explicit collapse is kept separately by the strip.
-        setWorkItemsFolded(fullHeight < WORK_ITEMS_MIN_HEIGHT);
+      if (nativeComposer && sameWidth && settled && settled.height - height >= KEYBOARD_MIN_CONTRACTION) {
+        clearTimeout(settleTimer);
+        settleTimer = undefined;
+        // An explicit collapse is kept separately by the strip.
+        setWorkItemsFolded(settled.folded);
         return;
       }
       restingHeight = height;
       restingWidth = width;
-      setWorkItemsFolded(height < WORK_ITEMS_MIN_HEIGHT);
+      const folded = height < WORK_ITEMS_MIN_HEIGHT;
+      setWorkItemsFolded(folded);
+      if (!settled || !sameWidth) settle(height, folded);
+      else {
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => settle(height, folded), KEYBOARD_SETTLE_MS);
+      }
     };
     const observer = new ResizeObserver(update);
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      clearTimeout(settleTimer);
+    };
   }, [hostBridge, runtime]);
 
   useEffect(() => {
