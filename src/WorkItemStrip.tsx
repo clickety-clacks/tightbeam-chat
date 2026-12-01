@@ -189,10 +189,12 @@ const unreadable: Readonly<Record<Exclude<Extract<ChainStep, { kind: 'unreadable
 function Step({ step, now, groupAgent }: {
   readonly step: ChainStep; readonly now: number; readonly groupAgent?: string;
 }) {
+  const actorAlreadyShown = 'agent' in step && groupAgent === plain(step.agent);
+  const purpose = actorAlreadyShown && step.kind === 'wait' && step.reason ? plain(step.reason) : '';
   const line = (icon: keyof typeof paths, kind: string, title: string, body: ReactNode, extra?: ReactNode, ring = false) =>
     <li className={`tb-chat-work-step tb-chat-work-step-${kind}`}>
       <span className={`tb-chat-work-node${ring ? ' tb-chat-work-ring' : ''}`}><Icon name={icon} /></span>
-      <div>{!('agent' in step && groupAgent === plain(step.agent)) && <h3>{plain(title)}</h3>}{body !== null && <p className="tb-chat-work-what">{body}</p>}{extra}</div>
+      <div>{purpose ? <h3>{purpose}</h3> : !actorAlreadyShown && <h3>{plain(title)}</h3>}{body !== null && <p className="tb-chat-work-what">{body}</p>}{extra}</div>
     </li>;
   switch (step.kind) {
     case 'wait': {
@@ -200,13 +202,13 @@ function Step({ step, now, groupAgent }: {
         const reason = step.reason ? plain(step.reason) : '';
         const checkLabel = step.until !== null && step.until > now ? 'Next check' : 'Scheduled check';
         return line('waiting', 'wait', step.agent, step.recurring ? 'Checks on a recurring schedule.' : null, <>
-          {reason && <p className="tb-chat-work-why">{reason}</p>}
+          {reason && !purpose && <p className="tb-chat-work-why">{reason}</p>}
           <When since={step.since} until={step.until} untilLabel={checkLabel} strong now={now} />
         </>);
       }
       return line('waiting', 'wait', step.agent, waitText(step.target), <>
         <When since={step.since} until={step.until} untilLabel="At the latest" now={now} />
-        <p className={`tb-chat-work-why${step.reason ? '' : ' tb-chat-work-why-none'}`}>{step.reason ? plain(step.reason) : 'No reason given'}</p>
+        {!purpose && <p className={`tb-chat-work-why${step.reason ? '' : ' tb-chat-work-why-none'}`}>{step.reason ? plain(step.reason) : 'No reason given'}</p>}
         {!step.tied && <p className="tb-chat-work-note">The agent did not tie this wait to this work item. It may be for other work it has.</p>}
         {step.setByOther && <p className="tb-chat-work-note">Someone else set this reminder.</p>}
       </>);

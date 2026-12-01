@@ -400,11 +400,11 @@ describe('the sheet', () => {
     const [pill] = await pills();
     fireEvent.click(pill);
     const dialog = screen.getByRole('dialog');
-    await within(dialog).findByText('Check packaging.');
+    await within(dialog).findByRole('heading', { name: 'Check packaging.' });
     expect(within(dialog).getAllByText('Coder')).toHaveLength(1);
     expect(within(dialog).getAllByText('Tester')).toHaveLength(1);
     expect(within(dialog).queryByText(/step by step/)).toBeNull();
-    expect(within(dialog).getByText('Check the build.')).toBeTruthy();
+    expect(within(dialog).getByRole('heading', { name: 'Check the build.' })).toBeTruthy();
     const chains = dialog.querySelectorAll('.tb-chat-work-chain');
     expect(chains).toHaveLength(2);
     for (const [index, chain] of Array.from(chains).entries()) {
