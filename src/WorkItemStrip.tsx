@@ -186,11 +186,13 @@ const unreadable: Readonly<Record<Exclude<Extract<ChainStep, { kind: 'unreadable
   wait: ['This wait could not be read', 'It may just have ended.'],
 };
 
-function Step({ step, now }: { readonly step: ChainStep; readonly now: number }) {
+function Step({ step, now, groupAgent }: {
+  readonly step: ChainStep; readonly now: number; readonly groupAgent?: string;
+}) {
   const line = (icon: keyof typeof paths, kind: string, title: string, body: ReactNode, extra?: ReactNode, ring = false) =>
     <li className={`tb-chat-work-step tb-chat-work-step-${kind}`}>
       <span className={`tb-chat-work-node${ring ? ' tb-chat-work-ring' : ''}`}><Icon name={icon} /></span>
-      <div><h3>{plain(title)}</h3>{body !== null && <p className="tb-chat-work-what">{body}</p>}{extra}</div>
+      <div>{!('agent' in step && groupAgent === plain(step.agent)) && <h3>{plain(title)}</h3>}{body !== null && <p className="tb-chat-work-what">{body}</p>}{extra}</div>
     </li>;
   switch (step.kind) {
     case 'wait': {
@@ -450,7 +452,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   const canUseId = state.status !== 'gone' && item && isWorkItemId(id);
   const shortId = formatVisibleIds(id);
   const copied = copyFeedback?.status === 'copied';
-  const lead = shown === 'you' ? 'The next move is yours.' : shown === 'waiting' ? 'This is what it waits on, step by step.' : undefined;
+  const lead = shown === 'you' ? 'The next move is yours.' : undefined;
   return <div className="tb-chat-work-items tb-chat-work-layer">
     <button type="button" className="tb-chat-work-scrim" aria-label="Close work item" tabIndex={-1} onClick={onClose} />
     <section ref={sheet} className="tb-chat-work-sheet" role="dialog" aria-modal="true" aria-labelledby={titleId}>
@@ -494,7 +496,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
             </div>)}
             {groups.map((group, index) => <div key={index}>
               {groups.length > 1 && <p className="tb-chat-work-group">{plain(group.agent)}</p>}
-              <ol className="tb-chat-work-chain">{group.steps.map((step, at) => <Step key={at} step={step} now={now} />)}</ol>
+              <ol className="tb-chat-work-chain">{group.steps.map((step, at) => <Step key={at} step={step} now={now}
+                groupAgent={groups.length > 1 && at === 0 ? plain(group.agent) : undefined} />)}</ol>
             </div>)}
             {data.moreHolders > 0 && <p className="tb-chat-work-note">{data.moreHolders} more {data.moreHolders === 1 ? 'agent has' : 'agents have'} this work.</p>}
             {groups.length === 0 && ended && <p className="tb-chat-work-box">{ended}{item?.failReason && ` ${plain(item.failReason)}`}</p>}
