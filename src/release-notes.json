@@ -1,5 +1,20 @@
 [
   {
+    "version": "v0.1.136",
+    "items": [
+      {
+        "title": "Work item pills stay usable with the keyboard open",
+        "description": "On a folded Duo or in a pane under 380 px tall, you can expand the work item pill row with the on-screen keyboard open. An already expanded row stays visible and tappable when the keyboard opens. Ordinary resizes still compact the row, and a row you collapsed stays collapsed."
+      },
+      {
+        "title": "Verification and native host limits",
+        "description": "Verified only in synthetic Chromium. Physical Duo, native keyboard and Tuner behavior were not tested. The native Tuner host infers keyboard state from height changes, so a large shrink without a keyboard can keep an expanded row open."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.135",
     "items": [
       {
