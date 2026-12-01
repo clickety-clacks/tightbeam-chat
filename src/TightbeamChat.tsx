@@ -3309,9 +3309,10 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     const update = () => {
       const height = element.clientHeight;
       const composerFocused = element.querySelector('.tb-chat-input-shell textarea') === document.activeElement;
-      // Some hosts resize the Chat root instead of only the visual viewport.
-      // A keyboard contraction must leave the pre-keyboard strip layout in place.
-      if (composerFocused && element.clientWidth === restingWidth && height < restingHeight) return;
+      const nativeComposer = getHostComposerSnapshot(hostBridge).composerHidden;
+      // A ready native composer owns focus outside this document. Both composer
+      // paths can contract the host at the same width as the keyboard opens.
+      if ((composerFocused || nativeComposer) && element.clientWidth === restingWidth && height < restingHeight) return;
       restingHeight = height;
       restingWidth = element.clientWidth;
       setWorkItemsFolded(height < WORK_ITEMS_MIN_HEIGHT);
@@ -3319,7 +3320,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     const observer = new ResizeObserver(update);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [runtime]);
+  }, [hostBridge, runtime]);
 
   useEffect(() => {
     if (!agentName) return;

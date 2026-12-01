@@ -175,8 +175,14 @@ describe('the strip', () => {
     expect(empty.counts).toEqual({});
   });
 
-  it.each(['collapsed', 'expanded'] as const)(
-    'keeps the %s strip usable when the focused composer shrinks the host', async (initial) => {
+  it.each([
+    ['collapsed', 'web'], ['expanded', 'web'], ['collapsed', 'native'], ['expanded', 'native'],
+  ] as const)(
+    'keeps the %s strip usable when the %s composer shrinks the host', async (initial, mode) => {
+      const events: HostComposerEvent[] = [];
+      if (mode === 'native') vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+        versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+      });
       let resizeStrip: (() => void) | undefined;
       vi.stubGlobal('ResizeObserver', class {
         constructor(private readonly callback: () => void) {}
@@ -194,8 +200,12 @@ describe('the strip', () => {
         resizeStrip!();
       });
       resize(initial === 'collapsed' ? 360 : 580);
-      const composer = root.querySelector('textarea')!;
-      composer.focus();
+      if (mode === 'native') await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+      const composer = root.querySelector('textarea');
+      if (mode === 'web') {
+        expect(composer).not.toBeNull();
+        composer?.focus();
+      } else expect(composer).toBeNull();
       resize(310);
       resize(225);
       if (initial === 'collapsed') {
@@ -203,10 +213,15 @@ describe('the strip', () => {
         expect((toggle as HTMLButtonElement).disabled).toBe(false);
         fireEvent.click(toggle);
       }
-      const [pill] = await pills();
-      expect(document.activeElement).toBe(composer);
-      expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
-      fireEvent.click(pill);
+      await pills();
+      if (mode === 'web') expect(document.activeElement).toBe(composer);
+      const hide = screen.getByRole('button', { name: 'Hide 1 work item' });
+      expect(hide.getAttribute('aria-expanded')).toBe('true');
+      fireEvent.click(hide);
+      resize(210);
+      expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Show 1 work item' }));
+      fireEvent.click((await pills())[0]);
       expect(await screen.findByRole('dialog', { name: 'Product: Item 1' })).toBeTruthy();
     });
 
