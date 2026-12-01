@@ -426,7 +426,8 @@ body {
    Where scroll timelines exist, the same ease is the prompt row's view timeline, which the
    browser evaluates for every frame it paints. Script only says where it runs (a layout
    fact): it completes when the prompt's bottom reaches --tb-chat-pin-settle below the top of
-   the transcript and starts --tb-chat-pin-span before that (see easeTimeline). The values
+   the transcript and starts --tb-chat-pin-span before that (see easeTimeline), on rows it
+   marks data-pin-timeline (not on one whose rail can never hold its box). The values
    written by script stay underneath as the fallback, and for pointer and screen-reader state.
    Nothing positioned, only how each part looks. */
 @keyframes tb-chat-pin-content-out { from { opacity: 1; } 50%, to { opacity: 0; } }
@@ -434,15 +435,14 @@ body {
 @keyframes tb-chat-pin-take { from { opacity: 0; } to { opacity: 1; } }
 @keyframes tb-chat-pin-give { from { opacity: 1; } to { opacity: 0; } }
 @supports (animation-timeline: view()) and (animation-range: cover 0% cover 100%) and selector(:has(*)) {
-  .tb-chat-bubble:has(> .tb-chat-pinned-rail) {
+  .tb-chat-bubble[data-pin-timeline]:has(> .tb-chat-pinned-rail) {
     view-timeline: --tb-chat-pin block;
     view-timeline-inset: var(--tb-chat-pin-settle, 0px) 0px;
   }
-  .tb-chat-bubble:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail),
-  .tb-chat-pinned-summary-text,
-  .tb-chat-pinned-card::before,
-  .tb-chat-pinned-dismiss,
-  .tb-chat-pinned-rail > :is(.tb-chat-pinned-surface, .tb-chat-pinned-outline, .tb-chat-pinned-outline-end) {
+  .tb-chat-bubble[data-pin-timeline]:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail),
+  .tb-chat-bubble[data-pin-timeline] > .tb-chat-pinned-rail :is(.tb-chat-pinned-summary-text, .tb-chat-pinned-dismiss),
+  .tb-chat-bubble[data-pin-timeline] > .tb-chat-pinned-rail .tb-chat-pinned-card::before,
+  .tb-chat-bubble[data-pin-timeline] > .tb-chat-pinned-rail > :is(.tb-chat-pinned-surface, .tb-chat-pinned-outline, .tb-chat-pinned-outline-end) {
     animation-name: tb-chat-pin-content-out;
     animation-duration: auto;
     animation-timing-function: linear;
@@ -450,15 +450,15 @@ body {
     animation-timeline: --tb-chat-pin;
     animation-range: cover calc(100% - var(--tb-chat-pin-span, 48px)) cover 100%;
   }
-  .tb-chat-pinned-summary-text { animation-name: tb-chat-pin-summary-in; }
+  .tb-chat-bubble[data-pin-timeline] > .tb-chat-pinned-rail .tb-chat-pinned-summary-text { animation-name: tb-chat-pin-summary-in; }
   /* Pinned is the ease complete: the box takes the surface and its control, and the prompt's
      own layers go, at once, at the end of the range and after it (pushed off). */
-  .tb-chat-pinned-card::before,
-  .tb-chat-pinned-dismiss {
+  .tb-chat-bubble[data-pin-timeline] > .tb-chat-pinned-rail .tb-chat-pinned-card::before,
+  .tb-chat-bubble[data-pin-timeline] > .tb-chat-pinned-rail .tb-chat-pinned-dismiss {
     animation-name: tb-chat-pin-take;
     animation-timing-function: step-end;
   }
-  .tb-chat-pinned-rail > :is(.tb-chat-pinned-surface, .tb-chat-pinned-outline, .tb-chat-pinned-outline-end) {
+  .tb-chat-bubble[data-pin-timeline] > .tb-chat-pinned-rail > :is(.tb-chat-pinned-surface, .tb-chat-pinned-outline, .tb-chat-pinned-outline-end) {
     animation-name: tb-chat-pin-give;
     animation-timing-function: step-end;
   }

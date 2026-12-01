@@ -135,11 +135,17 @@ export function fillPinnedSummary(element: HTMLElement, text: string, images: nu
 /** The row's look, as its summary left it, is put back. */
 function restoreRow(elements: CardElements): void {
   elements.row?.style.removeProperty('--tb-chat-pin-ease');
-  elements.row?.style.removeProperty('--tb-chat-pin-settle');
-  elements.row?.style.removeProperty('--tb-chat-pin-span');
+  if (elements.row) clearTimeline(elements.row);
   elements.row?.removeAttribute('data-pinned-prompt');
   elements.row = undefined;
   elements.ease = undefined;
+}
+
+/** The row has no ease to run: the stylesheet falls back to what script writes. */
+function clearTimeline(row: HTMLElement): void {
+  row.style.removeProperty('--tb-chat-pin-settle');
+  row.style.removeProperty('--tb-chat-pin-span');
+  row.removeAttribute('data-pin-timeline');
 }
 
 function setLength(element: HTMLElement, property: string, value: number): void {
@@ -237,7 +243,8 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       const index = entries.findIndex(entry => entry.row === target.row);
       if (!elements?.rail || !elements.card || index < 0) continue;
       const next = entries[index + 1]?.row;
-      const rest = `${railRest(flowEdges(target.row), next && flowEdges(next), end)}px`;
+      const reach = railRest(flowEdges(target.row), next && flowEdges(next), end);
+      const rest = `${reach}px`;
       if (elements.rail.style.getPropertyValue('--tb-chat-pinned-rest') !== rest) {
         elements.rail.style.setProperty('--tb-chat-pinned-rest', rest);
       }
@@ -255,10 +262,16 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
         elements.filled = filled;
       }
       // Where the ease runs, for the stylesheet's scroll timeline. Measured after the text is filled. A layout fact, not a scroll one.
-      const timeline = easeTimeline(pinLine.current, target.row.getBoundingClientRect().height,
-        elements.card.getBoundingClientRect().height);
-      setLength(target.row, '--tb-chat-pin-settle', timeline.settle);
-      setLength(target.row, '--tb-chat-pin-span', timeline.span);
+      const promptHeight = target.row.getBoundingClientRect().height;
+      const timeline = easeTimeline(pinLine.current, promptHeight, elements.card.getBoundingClientRect().height,
+        promptHeight + reach);
+      if (timeline) {
+        setLength(target.row, '--tb-chat-pin-settle', timeline.settle);
+        setLength(target.row, '--tb-chat-pin-span', timeline.span);
+        if (!target.row.hasAttribute('data-pin-timeline')) target.row.setAttribute('data-pin-timeline', '');
+      } else {
+        clearTimeline(target.row);
+      }
       for (const row of next ? [target.row, next] : [target.row]) {
         for (const animation of row.getAnimations?.() ?? []) {
           // An arrival slide moves the row while it plays; measure again once it settles.

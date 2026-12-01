@@ -26,8 +26,8 @@ function frame(scrollTop: number, prompts: readonly Prompt[], conversationEnd: n
     const cardTop = stickyCardTop(scrollTop, prompt.top, railHeight, prompt.card, PIN_LINE);
     const card = { top: cardTop, bottom: cardTop + prompt.card };
     return { prompt: edges, card, railBottom: edges.top + railHeight, pinned: isPinned(edges, card), ease: pinEase(edges, card),
-      height: prompt.height, timeline: timelineEase(edges.bottom, easeTimeline(PIN_LINE, prompt.height, prompt.card)),
-      span: easeTimeline(PIN_LINE, prompt.height, prompt.card).span };
+      height: prompt.height, timeline: timelineEase(edges.bottom, easeTimeline(PIN_LINE, prompt.height, prompt.card, railHeight)),
+      span: easeTimeline(PIN_LINE, prompt.height, prompt.card, railHeight)?.span };
   });
 }
 
@@ -156,8 +156,8 @@ describe('pinned prompt model', () => {
       for (let scrollTop = -40; scrollTop <= end; scrollTop += .5) {
         frame(scrollTop, prompts, end).forEach((entry, index) => {
           const difference = Math.abs(entry.timeline - entry.ease);
-          // A prompt no taller than its box ramps over the one pixel before it is held.
-          const atHold = entry.span === 1 && Math.abs(entry.prompt.top - (PIN_LINE - .5)) <= 1;
+          // A prompt no taller than its box ramps over the one pixel after it is held, where script jumps.
+          const atHold = entry.span === 1 && entry.prompt.top <= PIN_LINE - .5 && entry.prompt.top >= PIN_LINE - 1.5;
           if (difference > 1e-9 && !atHold) {
             throw new Error(`seed ${seed} scroll ${scrollTop} prompt ${index}: timeline ${entry.timeline}, script ${entry.ease}`);
           }

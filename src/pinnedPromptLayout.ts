@@ -84,10 +84,13 @@ export function easeSpan(promptHeight: number, boxHeight: number): number {
  * timeline in step with its own scrolling, so the look cannot lag the scroll position the way
  * a value written by script after a scroll event can.
  */
-export function easeTimeline(pinLine: number, promptHeight: number, boxHeight: number): { settle: number; span: number } {
-  // A prompt no taller than its box pins as the browser takes hold of it (its top crossing
-  // the pin line), not before, whatever its bottom has reached.
-  return { settle: Math.min(pinLine + boxHeight + SETTLE_SLACK, pinLine - HELD + promptHeight), span: easeSpan(promptHeight, boxHeight) };
+export function easeTimeline(pinLine: number, promptHeight: number, boxHeight: number,
+  railHeight: number): { settle: number; span: number } | undefined {
+  // A rail with no room to hold its box past the prompt's top never holds it: no ease at all.
+  if (!(railHeight - boxHeight > HELD)) return undefined;
+  // A prompt no taller than its box eases over the one pixel after the browser takes hold of
+  // it (its top crossing the pin line), never before, whatever its bottom has reached.
+  return { settle: Math.min(pinLine + boxHeight + SETTLE_SLACK, pinLine - HELD - 1 + promptHeight), span: easeSpan(promptHeight, boxHeight) };
 }
 
 /**
@@ -95,7 +98,8 @@ export function easeTimeline(pinLine: number, promptHeight: number, boxHeight: n
  * the scrollport's top: progress through the last `span` of scrolling before the bottom
  * reaches `settle`. For tests: the browser evaluates it.
  */
-export function timelineEase(promptBottom: number, timeline: { settle: number; span: number }): number {
+export function timelineEase(promptBottom: number, timeline: { settle: number; span: number } | undefined): number {
+  if (!timeline) return 0;
   return Math.min(1, Math.max(0, 1 - (promptBottom - timeline.settle) / timeline.span));
 }
 
