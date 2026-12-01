@@ -1,5 +1,21 @@
 [
   {
+    "version": "v0.1.136",
+    "items": [
+      {
+        "title": "Work item pills stay usable with the keyboard open",
+        "description": "On a folded Duo or in a pane under 380 px tall, you can expand the work item pill row with the on-screen keyboard open. An expanded row is visible and tappable once the keyboard is open. If the keyboard opens in steps, the row can briefly fold and then reopen. Ordinary resizes still compact the row, and a row you collapsed stays collapsed."
+      },
+      {
+        "title": "Verification and native host limits",
+        "description": "Verified only in synthetic Chromium. Physical Duo, native keyboard and Tuner behavior were not tested. When the native composer is ready in Tuner, Chat infers keyboard state from pane height changes. A large resize without a keyboard can keep an expanded row open. If the keyboard opens within about a second of a host resize, Chat can treat both changes as one stepped keyboard opening and reopen a row you did not open."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "3e00f95734332eaca00a42b958389dd59443033b", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.135",
     "items": [
       {
