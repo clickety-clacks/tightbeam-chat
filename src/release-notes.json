@@ -1,5 +1,16 @@
 [
   {
+    "version": "v0.1.135",
+    "items": [
+      {
+        "title": "Clearer parallel waits in work item dialogs",
+        "description": "In grouped waits, the recorded purpose can serve as the heading and a matching holder name appears once at the start of the group. Distinct names, reasons and check times remain visible. The dialog still shows recorded prerequisites without suggesting that independent waits must happen in sequence."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.134",
     "items": [
       {
