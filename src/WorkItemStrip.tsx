@@ -186,11 +186,15 @@ const unreadable: Readonly<Record<Exclude<Extract<ChainStep, { kind: 'unreadable
   wait: ['This wait could not be read', 'It may just have ended.'],
 };
 
-function Step({ step, now }: { readonly step: ChainStep; readonly now: number }) {
+function Step({ step, now, groupAgent }: {
+  readonly step: ChainStep; readonly now: number; readonly groupAgent?: string;
+}) {
+  const actorAlreadyShown = 'agent' in step && groupAgent === plain(step.agent);
+  const purpose = actorAlreadyShown && step.kind === 'wait' && step.reason ? plain(step.reason) : '';
   const line = (icon: keyof typeof paths, kind: string, title: string, body: ReactNode, extra?: ReactNode, ring = false) =>
     <li className={`tb-chat-work-step tb-chat-work-step-${kind}`}>
       <span className={`tb-chat-work-node${ring ? ' tb-chat-work-ring' : ''}`}><Icon name={icon} /></span>
-      <div><h3>{plain(title)}</h3>{body !== null && <p className="tb-chat-work-what">{body}</p>}{extra}</div>
+      <div>{purpose ? <h3>{purpose}</h3> : !actorAlreadyShown && <h3>{plain(title)}</h3>}{body !== null && <p className="tb-chat-work-what">{body}</p>}{extra}</div>
     </li>;
   switch (step.kind) {
     case 'wait': {
@@ -198,13 +202,13 @@ function Step({ step, now }: { readonly step: ChainStep; readonly now: number })
         const reason = step.reason ? plain(step.reason) : '';
         const checkLabel = step.until !== null && step.until > now ? 'Next check' : 'Scheduled check';
         return line('waiting', 'wait', step.agent, step.recurring ? 'Checks on a recurring schedule.' : null, <>
-          {reason && <p className="tb-chat-work-why">{reason}</p>}
+          {reason && !purpose && <p className="tb-chat-work-why">{reason}</p>}
           <When since={step.since} until={step.until} untilLabel={checkLabel} strong now={now} />
         </>);
       }
       return line('waiting', 'wait', step.agent, waitText(step.target), <>
         <When since={step.since} until={step.until} untilLabel="At the latest" now={now} />
-        <p className={`tb-chat-work-why${step.reason ? '' : ' tb-chat-work-why-none'}`}>{step.reason ? plain(step.reason) : 'No reason given'}</p>
+        {!purpose && <p className={`tb-chat-work-why${step.reason ? '' : ' tb-chat-work-why-none'}`}>{step.reason ? plain(step.reason) : 'No reason given'}</p>}
         {!step.tied && <p className="tb-chat-work-note">The agent did not tie this wait to this work item. It may be for other work it has.</p>}
         {step.setByOther && <p className="tb-chat-work-note">Someone else set this reminder.</p>}
       </>);
@@ -450,7 +454,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   const canUseId = state.status !== 'gone' && item && isWorkItemId(id);
   const shortId = formatVisibleIds(id);
   const copied = copyFeedback?.status === 'copied';
-  const lead = shown === 'you' ? 'The next move is yours.' : shown === 'waiting' ? 'This is what it waits on, step by step.' : undefined;
+  const lead = shown === 'you' ? 'The next move is yours.' : undefined;
   return <div className="tb-chat-work-items tb-chat-work-layer">
     <button type="button" className="tb-chat-work-scrim" aria-label="Close work item" tabIndex={-1} onClick={onClose} />
     <section ref={sheet} className="tb-chat-work-sheet" role="dialog" aria-modal="true" aria-labelledby={titleId}>
@@ -494,7 +498,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
             </div>)}
             {groups.map((group, index) => <div key={index}>
               {groups.length > 1 && <p className="tb-chat-work-group">{plain(group.agent)}</p>}
-              <ol className="tb-chat-work-chain">{group.steps.map((step, at) => <Step key={at} step={step} now={now} />)}</ol>
+              <ol className="tb-chat-work-chain">{group.steps.map((step, at) => <Step key={at} step={step} now={now}
+                groupAgent={groups.length > 1 && at === 0 ? plain(group.agent) : undefined} />)}</ol>
             </div>)}
             {data.moreHolders > 0 && <p className="tb-chat-work-note">{data.moreHolders} more {data.moreHolders === 1 ? 'agent has' : 'agents have'} this work.</p>}
             {groups.length === 0 && ended && <p className="tb-chat-work-box">{ended}{item?.failReason && ` ${plain(item.failReason)}`}</p>}
