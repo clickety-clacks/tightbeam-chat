@@ -175,6 +175,41 @@ describe('the strip', () => {
     expect(empty.counts).toEqual({});
   });
 
+  it.each(['collapsed', 'expanded'] as const)(
+    'keeps the %s strip usable when the focused composer shrinks the host', async (initial) => {
+      let resizeStrip: (() => void) | undefined;
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(private readonly callback: () => void) {}
+        observe(element: Element) {
+          if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+        }
+        unobserve() {}
+        disconnect() {}
+      });
+      const { view } = chat([summary(1)]);
+      await pills();
+      const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+      const resize = (height: number) => act(() => {
+        Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+        resizeStrip!();
+      });
+      resize(initial === 'collapsed' ? 360 : 580);
+      const composer = root.querySelector('textarea')!;
+      composer.focus();
+      resize(310);
+      resize(225);
+      if (initial === 'collapsed') {
+        const toggle = screen.getByRole('button', { name: 'Show 1 work item' });
+        expect((toggle as HTMLButtonElement).disabled).toBe(false);
+        fireEvent.click(toggle);
+      }
+      const [pill] = await pills();
+      expect(document.activeElement).toBe(composer);
+      expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
+      fireEvent.click(pill);
+      expect(await screen.findByRole('dialog', { name: 'Product: Item 1' })).toBeTruthy();
+    });
+
   it.each([10, 50])('paints %i pills from one page read, watched first', async (n) => {
     const run = chat(Array.from({ length: n }, (_, i) => summary(i + 1)));
     expect(await pills()).toHaveLength(n);

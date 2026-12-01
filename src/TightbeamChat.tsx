@@ -3304,7 +3304,19 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   useLayoutEffect(() => {
     const element = root.current;
     if (!runtime.workItemPills || !element || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => setWorkItemsFolded(element.clientHeight < WORK_ITEMS_MIN_HEIGHT));
+    let restingHeight = element.clientHeight;
+    let restingWidth = element.clientWidth;
+    const update = () => {
+      const height = element.clientHeight;
+      const composerFocused = element.querySelector('.tb-chat-input-shell textarea') === document.activeElement;
+      // Some hosts resize the Chat root instead of only the visual viewport.
+      // A keyboard contraction must leave the pre-keyboard strip layout in place.
+      if (composerFocused && element.clientWidth === restingWidth && height < restingHeight) return;
+      restingHeight = height;
+      restingWidth = element.clientWidth;
+      setWorkItemsFolded(height < WORK_ITEMS_MIN_HEIGHT);
+    };
+    const observer = new ResizeObserver(update);
     observer.observe(element);
     return () => observer.disconnect();
   }, [runtime]);
