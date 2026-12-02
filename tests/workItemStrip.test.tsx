@@ -30,7 +30,7 @@ class Visible {
 function chat(items: readonly WorkItemSummary[], options: {
   pills?: boolean; failSession?: boolean; failList?: boolean | 'network'; partialList?: number; message?: string;
   emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean; idleOnTap?: boolean; questionOnTap?: boolean;
-  waitOnNotice?: boolean; turnJobRef?: null; waitMissing?: boolean; assignmentMissing?: boolean; agentQuestion?: boolean;
+  waitOnNotice?: boolean; turnJobRef?: null; waitMissing?: boolean; assignmentMissing?: boolean; agentQuestion?: boolean; parallelWaits?: boolean;
   turnAnswer?: 'no status' | 'no row' | 'other item';
   holdList?: () => Promise<void>; readTools?: () => Promise<[]>;
 } = {}) {
@@ -61,7 +61,7 @@ function chat(items: readonly WorkItemSummary[], options: {
       count('cards');
       const item = items.find((row) => row.id === id);
       if (!item || options.missingOnTap) return undefined;
-      const cards = options.runningOnTap ? item.holders.map((holderKey, index) => ({ id: `asg_${index + 1}`, open: true, holderKey }))
+      const cards = options.runningOnTap || options.parallelWaits ? item.holders.map((holderKey, index) => ({ id: `asg_${index + 1}`, open: true, holderKey }))
         : item.started ? [{ id: 'asg_1', open: item.holders.length > 0, holderKey: 'agent:a' }] : [];
       return { item, cards }; },
     readBreathing: async (kind, target) => {
@@ -73,25 +73,27 @@ function chat(items: readonly WorkItemSummary[], options: {
       if (options.waitOnItem && kind === 'work-item') return { reason: 'idle', holders: ['agent:b'] };
       if (options.waitOnItem && kind === 'session') return { reason: 'pending_wake', holders: [],
         wake: { wakeId: 'packaging', sessionKey: 'agent:b', dueAt: wakeDueAt, createdAt: 1 } };
+      if (options.parallelWaits && target === 'asg_2') return { reason: 'pending_wake', holders: [],
+        wake: { wakeId: 'w2', sessionKey: 'agent:b', dueAt: wakeDueAt + 60_000, createdAt: 1 } };
       return { reason: 'pending_wake', holders: [],
         wake: { wakeId: 'w1', sessionKey: 'agent:a', dueAt: wakeDueAt, createdAt: 1 } };
     },
     readWait: async (id) => {
       count('wait');
       if (options.waitMissing) return undefined;
-      const agent = id === 'packaging' ? 'agent:b' : 'agent:a';
+      const agent = id === 'packaging' || id === 'w2' ? 'agent:b' : 'agent:a';
       const target = id === 'w1' ? options.waitOnItem : undefined;
       return { id, sessionKey: agent, creatorSessionKey: agent, state: 'pending', recurring: false,
         conditionKind: target ? 'work_item.closed' : options.waitOnNotice && id === 'w1' ? 'review.done' : null,
         conditionScope: target ?? (options.waitOnNotice && id === 'w1' ? 'release-7' : null),
-        dueAt: wakeDueAt, createdAt: Date.now() - 60_000,
-        reason: id === 'packaging' ? 'Packaging reminder for other work.' : options.waitReason ?? null };
+        dueAt: wakeDueAt + (id === 'w2' ? 60_000 : 0), createdAt: Date.now() - 60_000,
+        reason: id === 'packaging' ? 'Packaging reminder for other work.' : id === 'w2' ? 'Check packaging.' : options.waitReason ?? null };
     },
     readMyQuestions: async () => { count('questions'); return (options.questionOnTap || items.some((row) => row.started && !row.holders.length)) ? [{ id: 'dr_1', question: 'Go ahead?', options: ['Yes'],
       assignmentId: 'asg_1', raiserId: null, raisedAt: 1, deadlineAt: null }] : []; },
     readAgentQuestions: async () => { count('agent questions'); return options.agentQuestion ? [{ question: 'Ready?', assignmentId: 'asg_1',
       raiserSessionKey: 'agent:a', expecterSessionKey: 'agent:z', raisedAt: 1 }] : []; },
-    readAgentName: async () => { count('name'); return 'Coder'; },
+    readAgentName: async (key) => { count('name'); return options.parallelWaits && key === 'agent:b' ? 'Tester' : 'Coder'; },
   };
   const { openChanges, readTail, readOlder, readSession: fixtureReadSession } = fixture;
   const forSession = async (sessionKey: string, result: ReturnType<typeof readTail>) => {
@@ -173,6 +175,215 @@ describe('the strip', () => {
     await screen.findByText(/Fixture message 124/);
     expect(empty.view.container.querySelector('.tb-chat-work-items')).toBeNull();
     expect(empty.counts).toEqual({});
+  });
+
+  it.each([
+    ['collapsed', 'web'], ['expanded', 'web'], ['collapsed', 'native'], ['expanded', 'native'],
+  ] as const)(
+    'keeps the %s strip usable when the %s composer shrinks the host', async (initial, mode) => {
+      const events: HostComposerEvent[] = [];
+      if (mode === 'native') vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+        versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+      });
+      let resizeStrip: (() => void) | undefined;
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(private readonly callback: () => void) {}
+        observe(element: Element) {
+          if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+        }
+        unobserve() {}
+        disconnect() {}
+      });
+      const { view } = chat([summary(1)]);
+      await pills();
+      const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+      const resize = (height: number) => act(() => {
+        Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+        resizeStrip!();
+      });
+      resize(initial === 'collapsed' ? 360 : 580);
+      if (mode === 'native') await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+      const composer = root.querySelector('textarea');
+      if (mode === 'web') {
+        expect(composer).not.toBeNull();
+        composer?.focus();
+      } else expect(composer).toBeNull();
+      resize(310);
+      resize(225);
+      if (initial === 'collapsed') {
+        const toggle = screen.getByRole('button', { name: 'Show 1 work item' });
+        expect((toggle as HTMLButtonElement).disabled).toBe(false);
+        fireEvent.click(toggle);
+      }
+      await pills();
+      if (mode === 'web') expect(document.activeElement).toBe(composer);
+      const hide = screen.getByRole('button', { name: 'Hide 1 work item' });
+      expect(hide.getAttribute('aria-expanded')).toBe('true');
+      fireEvent.click(hide);
+      resize(210);
+      expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Show 1 work item' }));
+      fireEvent.click((await pills())[0]);
+      expect(await screen.findByRole('dialog', { name: 'Product: Item 1' })).toBeTruthy();
+    });
+
+  it.each(['web', 'native'] as const)(
+    'still folds an expanded strip on an ordinary 20px host resize with the %s composer idle', async (mode) => {
+      const events: HostComposerEvent[] = [];
+      if (mode === 'native') vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+        versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+      });
+      let resizeStrip: (() => void) | undefined;
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(private readonly callback: () => void) {}
+        observe(element: Element) {
+          if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+        }
+        unobserve() {}
+        disconnect() {}
+      });
+      const { view } = chat([summary(1)]);
+      await pills();
+      const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+      const resize = (height: number) => act(() => {
+        Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+        resizeStrip!();
+      });
+      resize(390);
+      if (mode === 'native') await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+      expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(document.body);
+      resize(370);
+      expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Show 1 work item' }).getAttribute('aria-expanded')).toBe('false');
+      resize(390);
+      expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
+    });
+
+  it.each([
+    ['directly', [225]], ['in steps', [470, 420, 390, 375, 350, 300, 225]],
+  ] as const)('restores an expanded strip from 500px when a native keyboard opens %s', async (_, steps) => {
+    const events: HostComposerEvent[] = [];
+    vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+      versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+    });
+    let resizeStrip: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const { view } = chat([summary(1)]);
+    await pills();
+    const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+    const resize = (height: number) => act(() => {
+      Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+      resizeStrip!();
+    });
+    resize(500);
+    await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+    for (const height of steps) resize(height);
+    expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click((await pills())[0]);
+    expect(await screen.findByRole('dialog', { name: 'Product: Item 1' })).toBeTruthy();
+  });
+
+  it('keeps a strip folded by a host resize folded while a native keyboard opens and closes', async () => {
+    const events: HostComposerEvent[] = [];
+    vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+      versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+    });
+    let resizeStrip: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const { view } = chat([summary(1)]);
+    await pills();
+    const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+    const resize = (height: number) => act(() => {
+      Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+      resizeStrip!();
+    });
+    const folded = () => {
+      expect(screen.getByRole('button', { name: 'Show 1 work item' }).getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+    };
+    resize(390);
+    await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+    expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
+    resize(370);
+    folded();
+    // The host size holds before the keyboard opens.
+    await act(() => new Promise(resolve => setTimeout(resolve, 1100)));
+    for (const height of [215, 370, 215]) {
+      resize(height);
+      folded();
+    }
+  });
+
+  it('keeps an explicitly collapsed strip collapsed while a native keyboard opens in steps', async () => {
+    const events: HostComposerEvent[] = [];
+    vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+      versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+    });
+    let resizeStrip: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const { view } = chat([summary(1)]);
+    await pills();
+    const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+    const resize = (height: number) => act(() => {
+      Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+      resizeStrip!();
+    });
+    resize(500);
+    await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide 1 work item' }));
+    for (const height of [470, 420, 390, 375, 350, 300, 225]) resize(height);
+    expect(screen.getByRole('button', { name: 'Show 1 work item' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+  });
+
+  it('keeps an expanded strip when a native keyboard opens in several resize steps', async () => {
+    const events: HostComposerEvent[] = [];
+    vi.stubGlobal('__TIGHTBEAM_CHAT_HOST__', {
+      versions: [1], onEvent: (event: HostComposerEvent) => events.push(event),
+    });
+    let resizeStrip: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains('tb-chat') && !resizeStrip) resizeStrip = this.callback;
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const { view } = chat([summary(1)]);
+    await pills();
+    const root = view.container.querySelector<HTMLElement>('.tb-chat')!;
+    const resize = (height: number) => act(() => {
+      Object.defineProperty(root, 'clientHeight', { configurable: true, value: height });
+      resizeStrip!();
+    });
+    resize(640);
+    await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
+    for (const height of [600, 520, 440, 390, 300, 225]) resize(height);
+    expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
+    expect(await pills()).toHaveLength(1);
   });
 
   it.each([10, 50])('paints %i pills from one page read, watched first', async (n) => {
@@ -378,7 +589,7 @@ describe('the sheet', () => {
       fireEvent.click(pill);
       const dialog = screen.getByRole('dialog');
       expect(within(dialog).getByText('Assigned', { exact: true })).toBeTruthy();
-      expect(await within(dialog).findByText('This is what it waits on, step by step.')).toBeTruthy();
+      expect(await within(dialog).findByText('Waiting', { exact: true })).toBeTruthy();
       expect(dialog.textContent).toContain('Waiting');
       expect(dialog.textContent).toContain('Coder');
       const label = within(dialog).getByText('Next check');
@@ -390,6 +601,28 @@ describe('the sheet', () => {
       expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 1, wait: 1, name: 1 });
       expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Close work item' }));
     });
+
+  it('shows parallel waits in separate groups with one actor label and each recorded check', async () => {
+    const run = chat([summary(1, { holders: ['agent:a', 'agent:b'] })], {
+      parallelWaits: true, waitReason: 'Check the build.',
+    });
+    const [pill] = await pills();
+    fireEvent.click(pill);
+    const dialog = screen.getByRole('dialog');
+    await within(dialog).findByRole('heading', { name: 'Check packaging.' });
+    expect(within(dialog).getAllByText('Coder')).toHaveLength(1);
+    expect(within(dialog).getAllByText('Tester')).toHaveLength(1);
+    expect(within(dialog).queryByText(/step by step/)).toBeNull();
+    expect(within(dialog).getByRole('heading', { name: 'Check the build.' })).toBeTruthy();
+    const chains = dialog.querySelectorAll('.tb-chat-work-chain');
+    expect(chains).toHaveLength(2);
+    for (const [index, chain] of Array.from(chains).entries()) {
+      expect(chain.children).toHaveLength(1);
+      const check = within(chain as HTMLElement).getByText('Next check');
+      expect(check.nextElementSibling?.querySelector('b')?.textContent)
+        .toBe(clockText(run.wakeDueAt + index * 60_000, Date.now()));
+    }
+  });
 
   it('shows the linked item without presenting its holder’s session reminder as a dependency', async () => {
     const dependency = summary(2, { title: 'Product: Dependency item', holders: ['agent:b'] });

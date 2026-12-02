@@ -2435,6 +2435,11 @@ const ActivityRunRow = memo(function ActivityRunRow({ entry, expanded, toggle, r
 
 /** Below this the conversation needs the row more than the pills do. */
 const WORK_ITEMS_MIN_HEIGHT = 380;
+// Soft keyboards take well over this much height; smaller same-width
+// contractions are ordinary host resizes.
+const KEYBOARD_MIN_CONTRACTION = 150;
+// A height that holds this long is a host size, not a keyboard step.
+const KEYBOARD_SETTLE_MS = 1000;
 
 function ChatBody({ runtime, renderMessage, className, hostBridge, configuredConversationHref, activitySummaries,
   submitterAttributionEnabled, scrollPinnedPrompts, longPromptClamp,
@@ -3304,10 +3309,55 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   useLayoutEffect(() => {
     const element = root.current;
     if (!runtime.workItemPills || !element || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => setWorkItemsFolded(element.clientHeight < WORK_ITEMS_MIN_HEIGHT));
+    let restingHeight = element.clientHeight;
+    let restingWidth = element.clientWidth;
+    // A ready native composer owns focus outside this document and the host
+    // reports no keyboard state, so the keyboard is inferred from heights.
+    // The settled height is the last one that held still for
+    // KEYBOARD_SETTLE_MS at this width, with the fold state decided there. A
+    // same-width contraction of KEYBOARD_MIN_CONTRACTION or more below it is
+    // the keyboard and keeps that state; anything else is a host resize and
+    // folds at the breakpoint. A keyboard opening in quick steps stays
+    // measured from the settled height.
+    let settled: { height: number; folded: boolean } | undefined;
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (height: number, folded: boolean) => {
+      clearTimeout(settleTimer);
+      settleTimer = undefined;
+      settled = { height, folded };
+    };
+    const update = () => {
+      const height = element.clientHeight;
+      const width = element.clientWidth;
+      const sameWidth = width === restingWidth;
+      const composerFocused = element.querySelector('.tb-chat-input-shell textarea') === document.activeElement;
+      // A focused web composer means the keyboard is up.
+      if (composerFocused && sameWidth && height < restingHeight) return;
+      const nativeComposer = getHostComposerSnapshot(hostBridge).composerHidden;
+      if (nativeComposer && sameWidth && settled && settled.height - height >= KEYBOARD_MIN_CONTRACTION) {
+        clearTimeout(settleTimer);
+        settleTimer = undefined;
+        // An explicit collapse is kept separately by the strip.
+        setWorkItemsFolded(settled.folded);
+        return;
+      }
+      restingHeight = height;
+      restingWidth = width;
+      const folded = height < WORK_ITEMS_MIN_HEIGHT;
+      setWorkItemsFolded(folded);
+      if (!settled || !sameWidth) settle(height, folded);
+      else {
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => settle(height, folded), KEYBOARD_SETTLE_MS);
+      }
+    };
+    const observer = new ResizeObserver(update);
     observer.observe(element);
-    return () => observer.disconnect();
-  }, [runtime]);
+    return () => {
+      observer.disconnect();
+      clearTimeout(settleTimer);
+    };
+  }, [hostBridge, runtime]);
 
   useEffect(() => {
     if (!agentName) return;

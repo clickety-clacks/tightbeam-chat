@@ -1,5 +1,63 @@
 [
   {
+    "version": "v0.1.137",
+    "items": [
+      {
+        "title": "Chat works with registered agent engines and providers",
+        "description": "Chat uses the engine and provider IDs supplied by the Gateway. It shows the running model only when the harness ID matches exactly. Existing model labels look the same. A conversation whose engine is disabled or unregistered still opens with its name and history. Chat hides the running-model label when the Gateway provides no valid matching reading."
+      },
+      {
+        "title": "Verification",
+        "description": "Tests use constructed Gateway fixtures. Verification against captured or live traffic from older and newer Gateways is still in progress."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "bd69652bd69e2c5c45f28a69c165362a4f14c52a", "result": "confirmed"}
+  },
+  {
+    "version": "v0.1.136",
+    "items": [
+      {
+        "title": "Work item pills stay usable with the keyboard open",
+        "description": "On a folded Duo or in a pane under 380 px tall, you can expand the work item pill row with the on-screen keyboard open. An expanded row is visible and tappable once the keyboard is open. If the keyboard opens in steps, the row can briefly fold and then reopen. Ordinary resizes still compact the row, and a row you collapsed stays collapsed."
+      },
+      {
+        "title": "Verification and native host limits",
+        "description": "Verified only in synthetic Chromium. Physical Duo, native keyboard and Tuner behavior were not tested. When the native composer is ready in Tuner, Chat infers keyboard state from pane height changes. A large resize without a keyboard can keep an expanded row open. If the keyboard opens within about a second of a host resize, Chat can treat both changes as one stepped keyboard opening and reopen a row you did not open."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "3e00f95734332eaca00a42b958389dd59443033b", "result": "confirmed"}
+  },
+  {
+    "version": "v0.1.135",
+    "items": [
+      {
+        "title": "Clearer parallel waits in work item dialogs",
+        "description": "In grouped waits, the recorded purpose can serve as the heading and a matching holder name appears once at the start of the group. Distinct names, reasons and check times remain visible. The dialog still shows recorded prerequisites without suggesting that independent waits must happen in sequence."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "7235b83591cd46f499161c97b99d43cea4026096", "result": "confirmed"}
+  },
+  {
+    "version": "v0.1.134",
+    "items": [
+      {
+        "title": "Tool history stays connected",
+        "description": "Routine tool updates keep flowing without a spurious request to reload tool history. Real tool feed errors still appear, and Retry still reconnects and reloads tool history."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": [
+      "The minimum supported Tightbeam Gateway version rises from 0.1.15 to 0.1.16 because Chat now verifies compatibility against the two most recent published Gateway versions, 0.1.16 and 0.1.17."
+    ],
+    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "06ea762089c36915bd092dd7f436bf9458875700", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.133",
     "items": [
       {
