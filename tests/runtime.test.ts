@@ -2626,7 +2626,7 @@ describe('attachment submission recovery', () => {
     await vi.waitFor(() => expect(runtime.getSnapshot().status).toBe('ready'));
     return runtime;
   }
-  it('advances the read marker once when Mike sends photos or files, and not for an invalid attachment send', async () => {
+  it('advances the read marker once when the user sends photos or files, and not for an invalid attachment send', async () => {
     const transport = new AttachmentsTransport();
     const runtime = await ready(transport);
     const mark = vi.fn(async () => {});

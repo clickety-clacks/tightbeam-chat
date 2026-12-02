@@ -6,7 +6,7 @@ An original, embeddable TypeScript/React conversation and Markdown composer for 
 
 The browser example connects the component to one selected Tightbeam Gateway and session. Compatibility follows the responses and connections Chat actually uses; it does not depend on a release, build, source, or protocol identifier. It loads retained history, follows source-backed turn provenance, renders the human exchange with safe Markdown, subscribes to live changes, and sends human messages. See the [wire mapping and coverage limits](docs/public-019-profile.md). Automated fixtures and isolated released-Gateway checks remain separate from deployed-host acceptance.
 
-The repository has a standard [MIT LICENSE](LICENSE) with Copyright (c) 2026 Mike Manzano. Dependency and distribution notices are inventoried separately in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The repository is distributed under the [MIT License](LICENSE). Dependency and distribution notices are inventoried separately in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Open Chat with a selected target
 
