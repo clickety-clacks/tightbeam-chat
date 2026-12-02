@@ -3,7 +3,7 @@ import { createRef } from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PUSH_GAP, easeTimeline, stickyCardTop } from '../src/pinnedPromptLayout';
+import { PUSH_GAP, stickyCardTop } from '../src/pinnedPromptLayout';
 import { ScrollPinnedPrompts, type ScrollPinnedPrompt, type ScrollPinnedPromptsHandle } from '../src/ScrollPinnedPrompts';
 
 // A transcript laid out by hand: the viewport is 600px tall at the top of the page and the
@@ -249,29 +249,6 @@ describe('pinned prompt cards', () => {
     expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-ease')).toBe('');
   });
 
-  it('tells the stylesheet\'s scroll timeline where each prompt\'s ease runs, and clears it when the card goes', () => {
-    const handle = createRef<ScrollPinnedPromptsHandle>();
-    const view = mount({}, prompts, handle);
-    scrollTo(layout.A.top + 5);
-    const row = rows.get('A')!;
-    const timeline = () => [row.style.getPropertyValue('--tb-chat-pin-settle'), row.style.getPropertyValue('--tb-chat-pin-span')]
-      .map(value => Number.parseFloat(value));
-    const railHeight = layout.B.top - PUSH_GAP - layout.A.top;
-    const wide = easeTimeline(PIN_LINE, layout.A.height, 71, railHeight)!;
-    expect(row.hasAttribute('data-pin-timeline')).toBe(true);
-    expect(timeline()[0]).toBeCloseTo(wide.settle, 2);
-    expect(timeline()[1]).toBeCloseTo(wide.span, 2);
-    // A narrow pane's box is one line, so the ease completes higher.
-    paneWidth = 400;
-    act(() => handle.current!.remeasure());
-    const narrow = easeTimeline(PIN_LINE, layout.A.height, 51.5, railHeight)!;
-    expect(timeline()[0]).toBeCloseTo(narrow.settle, 2);
-    expect(narrow.settle).toBeLessThan(wide.settle);
-    view.unmount();
-    expect(row.getAttribute('style') ?? '').toBe('');
-    expect(row.hasAttribute('data-pin-timeline')).toBe(false);
-  });
-
   it('marks the transcript for its one fixed cut and gives a prompt its layers, placing nothing itself', () => {
     mount();
     // The stylesheet cuts a marked transcript at the pin line. Script only marks it and names the line.
@@ -283,13 +260,11 @@ describe('pinned prompt cards', () => {
       'tb-chat-pinned-surface', 'tb-chat-pinned-outline', 'tb-chat-pinned-outline-end', 'tb-chat-pinned-card']);
     expect(rail.querySelectorAll('[aria-hidden="true"]').length).toBeGreaterThanOrEqual(3);
     // Nothing on the row places, clips, marks or moves it: at rest, or held under the cut.
-    // The row carries only where its ease runs, for the stylesheet's scroll timeline.
     const marks = () => [...rows.get('A')!.attributes].map(attribute => attribute.name).filter(name => name.startsWith('data-pinned'));
-    const properties = () => { const style = rows.get('A')!.style; return Array.from({ length: style.length }, (_, index) => style.item(index)).sort(); };
-    expect(properties()).toEqual(['--tb-chat-pin-settle', '--tb-chat-pin-span']);
+    expect(rows.get('A')!.style.length).toBe(0);
     expect(marks()).toEqual([]);
     scrollTo(200);
-    expect(properties()).toEqual(['--tb-chat-pin-settle', '--tb-chat-pin-span']);
+    expect(rows.get('A')!.style.length).toBe(0);
     expect(marks()).toEqual([]);
   });
 
@@ -469,30 +444,6 @@ describe('pinned prompt styles', () => {
     expect(css).not.toMatch(/\.tb-chat-bubble[^{]*pinned[^{]*\{[^}]*(clip-path|transform|translate)/);
   });
 
-  it('paints the same look from a scroll timeline where there is one, so a fast scroll cannot paint a stale one', () => {
-    const start = css.indexOf('\n@supports (animation-timeline: view())');
-    expect(start).toBeGreaterThan(0);
-    const block = css.slice(start, css.indexOf('\n}\n', start));
-    // The row's own view timeline, inset so that it completes where script's ease does.
-    expect(block).toContain('view-timeline: --tb-chat-pin block;');
-    expect(block).toContain('view-timeline-inset: var(--tb-chat-pin-settle, 0px) 0px;');
-    expect(block).toContain('animation-range: cover calc(100% - var(--tb-chat-pin-span, 48px)) cover 100%;');
-    expect(block).toContain('animation-timeline: --tb-chat-pin;');
-    expect(block).toContain('animation-fill-mode: both;');
-    // The same curves as the fallback: content out over the first half, summary in over the second.
-    expect(css).toContain('@keyframes tb-chat-pin-content-out { from { opacity: 1; } 50%, to { opacity: 0; } }');
-    expect(css).toContain('@keyframes tb-chat-pin-summary-in { from, 50% { opacity: 0; } to { opacity: 1; } }');
-    // Pinned in one step at the end: the box's face and control come, the prompt's layers go.
-    expect(block).toMatch(/\.tb-chat-pinned-card::before,\n\s*[^{]*\.tb-chat-pinned-dismiss \{\s*animation-name: tb-chat-pin-take;\s*animation-timing-function: step-end;/);
-    // Only on rows script has given an ease to run.
-    for (const selector of block.split('{').slice(0, -1).flatMap(part => part.split('}').at(-1)!.split(',\n'))) {
-      if (selector.includes('tb-chat-pinned') || selector.includes('tb-chat-bubble')) expect(selector).toContain('[data-pin-timeline]');
-    }
-    expect(block).toMatch(/animation-name: tb-chat-pin-give;\s*animation-timing-function: step-end;/);
-    // Only how things look: the timeline moves, sizes and clips nothing.
-    expect(block).not.toMatch(/transform|translate|clip|top:|height:/);
-  });
-
   it('draws the whole look from one number: the prompt\'s content fades out, then its summary fades in', () => {
     // First half of the ease for the one, second half for the other: never both at once.
     expect(rule('.tb-chat-bubble:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail)'))
@@ -505,13 +456,12 @@ describe('pinned prompt styles', () => {
     }
     // The box takes the bubble's surface only once it is pinned, and the prompt's own surface
     // goes in the same step; the prompt is never taken out of the page.
-    const face = rule('.tb-chat-pinned-card::before');
-    expect(face).toContain('var(--tb-chat-human-surface)');
-    expect(face).toContain('var(--tb-chat-pinned-prompt-height, 100%)');
-    expect(face).toContain('opacity: 0');
-    expect(css).toContain('\n.tb-chat-pinned-card[data-pinned]::before { opacity: 1; }');
-    expect(rule('.tb-chat-bubble[data-pinned-prompt] > .tb-chat-pinned-rail > :is(.tb-chat-pinned-surface, .tb-chat-pinned-outline, .tb-chat-pinned-outline-end)'))
-      .toContain('opacity: 0');
+    const pinned = rule('.tb-chat-pinned-card[data-pinned]');
+    expect(pinned).toContain('var(--tb-chat-human-surface)');
+    expect(pinned).toContain('var(--tb-chat-pinned-prompt-height, 100%)');
+    const pinnedRow = rule('.tb-chat-bubble[data-pinned-prompt]:has(> .tb-chat-pinned-rail)');
+    expect(pinnedRow).toContain('background: transparent');
+    expect(pinnedRow).toContain('--tb-chat-pinned-shadow: none');
     expect(css).not.toContain('data-pinned-original');
     expect(css).not.toMatch(/\.tb-chat-bubble[^{]*pinned[^{]*\{[^}]*(display: none|visibility: hidden)/);
   });

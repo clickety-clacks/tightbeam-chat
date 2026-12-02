@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EASE_DISTANCE, PUSH_GAP, cardWindow, currentTurn, easeTimeline, isPinned, pinEase, railRest, stickyCardTop, timelineEase } from '../src/pinnedPromptLayout';
+import { EASE_DISTANCE, PUSH_GAP, cardWindow, currentTurn, isPinned, pinEase, railRest, stickyCardTop } from '../src/pinnedPromptLayout';
 
 // The model's claims, checked against the rule a browser applies to a sticky box inside its
 // containing block (`stickyCardTop`). The real-browser check of the same claims is the
@@ -26,8 +26,7 @@ function frame(scrollTop: number, prompts: readonly Prompt[], conversationEnd: n
     const cardTop = stickyCardTop(scrollTop, prompt.top, railHeight, prompt.card, PIN_LINE);
     const card = { top: cardTop, bottom: cardTop + prompt.card };
     return { prompt: edges, card, railBottom: edges.top + railHeight, pinned: isPinned(edges, card), ease: pinEase(edges, card),
-      height: prompt.height, timeline: timelineEase(edges.bottom, easeTimeline(PIN_LINE, prompt.height, prompt.card, railHeight)),
-      span: easeTimeline(PIN_LINE, prompt.height, prompt.card, railHeight)?.span };
+      height: prompt.height };
   });
 }
 
@@ -147,26 +146,6 @@ describe('pinned prompt model', () => {
       }
     })).toEqual([]);
   });
-
-  it('gives the stylesheet\'s scroll timeline the same ease as script, at every scroll position', () => {
-    // The timeline is what a browser paints with; script's value is the fallback and the
-    // pointer state. They must agree, or a frame could show one look and act on another.
-    for (let seed = 1; seed <= 40; seed++) {
-      const { prompts, end } = conversation(seed);
-      for (let scrollTop = -40; scrollTop <= end; scrollTop += .5) {
-        frame(scrollTop, prompts, end).forEach((entry, index) => {
-          const difference = Math.abs(entry.timeline - entry.ease);
-          // A prompt no taller than its box ramps over the one pixel after it is held, where script jumps.
-          const atHold = entry.span === 1 && entry.prompt.top <= PIN_LINE - .5 && entry.prompt.top >= PIN_LINE - 1.5;
-          if (difference > 1e-9 && !atHold) {
-            throw new Error(`seed ${seed} scroll ${scrollTop} prompt ${index}: timeline ${entry.timeline}, script ${entry.ease}`);
-          }
-          // Wherever the prompt is in its natural place, the timeline shows its own text.
-          if (entry.prompt.top >= PIN_LINE && entry.timeline !== 0) throw new Error(`seed ${seed} scroll ${scrollTop} prompt ${index}: eased in its natural place`);
-        });
-      }
-    }
-  }, 30_000);
 
   it('eases smoothly: half a pixel of scrolling never changes a tall prompt\'s ease by more than its share', () => {
     let previous: Shown | undefined;
