@@ -63,7 +63,9 @@ body {
   overflow-y: auto;
   /* Follow the visible viewport each keyboard frame so the latest message moves with it. */
   max-height: calc(100% - var(--tb-chat-keyboard-inset, 0px));
-  padding: calc(max(clamp(1rem, 3.5vw, 2rem), var(--tb-chat-safe-area-top)) + var(--tb-chat-anchor-space, 0px)) var(--tb-chat-viewport-inline-padding)
+  /* Named so a pinned prompt's sticky inset can be measured from the same edge. */
+  --tb-chat-viewport-padding-top: calc(max(clamp(1rem, 3.5vw, 2rem), var(--tb-chat-safe-area-top)) + var(--tb-chat-anchor-space, 0px));
+  padding: var(--tb-chat-viewport-padding-top) var(--tb-chat-viewport-inline-padding)
     calc(var(--tb-chat-composer-reserved-height) + 4.5rem + var(--tb-chat-bottom-safe-area));
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -199,126 +201,203 @@ body {
 }
 .tb-chat-latest-user-prompt-dismiss:hover { background: color-mix(in srgb, var(--tb-chat-human-surface) 78%, var(--tb-chat-text)); }
 
-/* Scroll-pinned prompts (CHAT_SCROLL_PINNED_PROMPTS). A copy of the bubble at its own
-   position and width; script sets its geometry, scroll-driven animations move it. */
-.tb-chat-pinned-layer {
+/* Scroll-pinned prompts (CHAT_SCROLL_PINNED_PROMPTS). Each prompt's summary box is sticky
+   inside a rail that runs from the prompt's top to just above the next prompt, so the browser
+   places it in step with its own scrolling (see pinnedPromptLayout). Script sets how far the
+   rail runs and one number per prompt, --tb-chat-pin-ease: how far the prompt's text has
+   eased into its summary. Nothing here is positioned or animated by script. */
+/* The rail's row holds it in place, and paints over any earlier prompt's box. No transition
+   on that row: how it looks follows the scroll position, frame by frame. The row keeps its
+   surface and border colour as values and paints neither, nor its shadow: the layers in its
+   rail paint them (below), so that the browser can hold them at the pin line. */
+.tb-chat-bubble:has(> .tb-chat-pinned-rail) {
+  position: relative;
+  z-index: 1;
+  transition: none;
+  background-size: 0 0;
+  background-repeat: no-repeat;
+  border-image: linear-gradient(transparent, transparent) 1;
+  box-shadow: none;
+}
+/* The prompt's own content gives way to its summary over the last stretch of its shrink, one
+   after the other: its content goes out over the first half of the ease and the summary comes
+   in over the second (below), so the two are never drawn over each other. */
+.tb-chat-bubble:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail) {
+  opacity: clamp(0, calc(1 - 2 * var(--tb-chat-pin-ease, 0)), 1);
+}
+.tb-chat-bubble[data-pinned-prompt] > :not(.tb-chat-pinned-rail) { pointer-events: none; }
+/* Once pinned, the box is the prompt. The prompt's own surface, border and shadow, which
+   still run off the top of the transcript, are not drawn, so the box is a whole bubble for
+   as long as it rests there. Set by the same attribute, in the same frame, as the box
+   taking that surface. The row keeps its box for layout and screen readers. */
+.tb-chat-bubble[data-pinned-prompt]:has(> .tb-chat-pinned-rail) {
+  --tb-chat-pinned-shadow: none;
+  border-color: transparent;
+  background: transparent;
+}
+/* A rail needs its row to hold it, which the first rule here does with :has(). A browser
+   without :has() shows no summary boxes at all rather than misplaced ones. */
+.tb-chat-pinned-rail { display: none; }
+@supports selector(:has(*)) {
+  .tb-chat-pinned-rail { display: block; }
+  /* The top edge, locked. The transcript itself is cut at the pin line, so every message, a
+     shrinking prompt included, leaves under exactly that line. The cut is one static shape
+     for the whole transcript: nothing follows the scroll, so the edge cannot move or wobble. */
+  .tb-chat-viewport[data-pinned-prompts] { clip-path: inset(var(--tb-chat-pin-line, 0px) 0 0 0); }
+  /* A prompt hands its shadow to its rail's layers when it gets a rail and takes it back
+     when the rail goes. That handover is not a change to fade. */
+  .tb-chat-viewport[data-pinned-prompts] .tb-chat-bubble-human { transition-property: background, color, border-color; }
+}
+.tb-chat-pinned-rail {
   position: absolute;
-  /* Above the transcript, below the composer, notices, pills and the scroll-to-latest control:
-     a tall prompt still shrinking passes under them like the transcript does. */
-  z-index: 2;
-  overflow: hidden;
+  /* Over the row's own box and under its content, so the prompt's last lines show in
+     the box while they ease into the summary. */
+  z-index: -1;
+  /* The row's border box, extended down by the rest of its turn. */
+  top: calc(0px - var(--tb-chat-pinned-border-block, 1px));
+  right: calc(0px - var(--tb-chat-pinned-border-inline, 1px));
+  left: calc(0px - var(--tb-chat-pinned-border-inline, 1px));
+  height: calc(100% + 2 * var(--tb-chat-pinned-border-block, 1px) + var(--tb-chat-pinned-rest, 0px));
+  /* Hands the row's surface and border colour on to the layers. Paints neither. */
+  border-color: inherit;
+  background: inherit;
   pointer-events: none;
 }
-.tb-chat-pinned-slot {
+/* The prompt's surface. A face the browser holds at the pin line, as it holds the box,
+   inside a clip that is the row's own box. At rest the face fills that box exactly. Held,
+   its round top is the prompt's top edge and the clip ends it at the prompt's bottom.
+   Outside its corners nothing is painted at all: whatever is behind the transcript shows. */
+.tb-chat-pinned-surface {
   position: absolute;
   top: 0;
-  /* Seen exactly while pinned (data-pinned follows the pin state; see ScrollPinnedPrompts). */
-  visibility: hidden;
-  will-change: transform;
-  filter: drop-shadow(0 4px 10px color-mix(in srgb, var(--tb-chat-shadow) 8%, transparent))
-    drop-shadow(0 1px 2px color-mix(in srgb, var(--tb-chat-shadow) 5%, transparent));
-}
-.tb-chat-pinned-slot[data-pinned] { visibility: visible; }
-/* A waiting copy paints nothing at all. Opacity applies to the copy as one group, so no
-   descendant or generated box can show through (a copied message may set its own
-   visibility). It is static and switched with the pin state, never animated. */
-.tb-chat-pinned-slot:not([data-pinned]) { opacity: 0; }
-.tb-chat-pinned-window {
-  position: absolute;
-  inset: 0;
-  overflow: clip;
-  border-radius: var(--tb-chat-pinned-radius-top-left, 28px) var(--tb-chat-pinned-radius-top-right, 28px) 0 0;
-}
-.tb-chat-pinned-body {
-  position: absolute;
-  inset: 0;
-  overflow: clip;
-  border-radius: 0 0 var(--tb-chat-pinned-radius-bottom-right, 4px) var(--tb-chat-pinned-radius-bottom-left, 28px);
-  background: linear-gradient(135deg, var(--tb-chat-human-surface), var(--tb-chat-human-surface-end));
-  will-change: transform;
-}
-.tb-chat-pinned-full { position: absolute; inset: 0 auto auto 0; will-change: opacity; }
-/* The original bubble while its pinned copy stands in for it: without scroll timelines, and
-   for originals without media with them. It stays in the transcript for layout and screen
-   readers. */
-/* A filter, not opacity, so the row's own opacity (its arrival fade, a sending state) is left alone. */
-.tb-chat-bubble[data-pinned-original] { filter: opacity(0); }
-.tb-chat-pinned-copy {
-  margin: 0 !important;
-  max-width: none !important;
-  min-width: 0 !important;
-  box-shadow: none !important;
-}
-.tb-chat-pinned-summary {
-  position: absolute;
-  left: 0;
   right: 0;
+  left: 0;
+  height: calc(100% - var(--tb-chat-pinned-rest, 0px));
+  overflow: clip;
+  border-radius: var(--tb-chat-pinned-radius, 28px 28px 4px 28px);
+  background: inherit;
+}
+/* Room for the face to stay held until the prompt has scrolled all the way under it. */
+.tb-chat-pinned-surface > div {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: calc(200% + 100px);
+  background: inherit;
+}
+.tb-chat-pinned-surface > div > div,
+.tb-chat-pinned-outline > div > div {
+  position: sticky;
+  /* Browsers measure a sticky inset from the scroller's content edge, inside its padding. */
+  top: calc(var(--tb-chat-pin-line, 10px) - var(--tb-chat-viewport-padding-top, 0px));
+  height: calc((100% - 100px) / 2);
+  border-radius: var(--tb-chat-pinned-radius, 28px 28px 4px 28px);
+}
+.tb-chat-pinned-surface > div > div {
+  background: inherit;
+  background-size: auto;
+  box-shadow: var(--tb-chat-pinned-shadow, inset 0 1px 0 var(--tb-chat-bubble-highlight));
+}
+/* The prompt's border and shadow follow the same shape. Above the prompt's bottom corners
+   they are drawn by a box the browser holds at the pin line, so they follow the round top.
+   At the bottom corners they are drawn by a box in the prompt's own place. The two meet on
+   the straight sides, 28px above the prompt's bottom, where they are the same. */
+.tb-chat-pinned-outline,
+.tb-chat-pinned-outline-end {
+  position: absolute;
+  right: -48px;
+  left: -48px;
+  overflow: clip;
+  border-color: inherit;
+}
+.tb-chat-pinned-outline {
+  top: -48px;
+  height: calc(100% - var(--tb-chat-pinned-rest, 0px) + 20px);
+}
+.tb-chat-pinned-outline > div {
+  position: absolute;
+  top: 48px;
+  right: 48px;
+  left: 48px;
+  height: calc(200% + 60px);
+  border-color: inherit;
+}
+.tb-chat-pinned-outline-end {
+  top: calc(100% - var(--tb-chat-pinned-rest, 0px) - 28px);
+  height: 76px;
+}
+.tb-chat-pinned-outline-end > div {
+  position: absolute;
+  right: 48px;
+  bottom: 48px;
+  left: 48px;
+  height: var(--tb-chat-pinned-prompt-height, 100%);
+  border-radius: var(--tb-chat-pinned-radius, 28px 28px 4px 28px);
+}
+.tb-chat-pinned-outline > div > div,
+.tb-chat-pinned-outline-end > div {
+  border-style: solid;
+  border-width: var(--tb-chat-pinned-border-block, 1px) var(--tb-chat-pinned-border-inline, 1px);
+  border-color: inherit;
+  box-shadow: var(--tb-chat-pinned-shadow, 0 4px 20px color-mix(in srgb, var(--tb-chat-shadow) 8%, transparent),
+    0 1px 3px color-mix(in srgb, var(--tb-chat-shadow) 5%, transparent));
+}
+.tb-chat-pinned-card {
+  position: sticky;
+  /* Browsers measure a sticky inset from the scroller's content edge, inside its padding. */
+  top: calc(var(--tb-chat-pin-line, 10px) - var(--tb-chat-viewport-padding-top, 0px));
+  box-sizing: border-box;
+  padding: 1rem 1.25rem;
+  border-radius: 28px 28px 4px 28px;
   color: var(--tb-chat-text);
   font-size: .8125rem;
   font-weight: 400;
   line-height: 1.5;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  opacity: 0;
-  will-change: opacity;
+  user-select: none;
+  -webkit-user-select: none;
 }
-/* Clamp the text inside the padding, independently of any photo strip. */
+/* Pinned: the box has stopped as the summary. It takes the bubble's own surface, lined up
+   with the held face it takes over from so nothing changes shade as it does. Static, never
+   animated. */
+.tb-chat-pinned-card[data-pinned] {
+  pointer-events: auto;
+  background: linear-gradient(135deg, var(--tb-chat-human-surface), var(--tb-chat-human-surface-end))
+    0 0 / 100% max(100%, var(--tb-chat-pinned-prompt-height, 100%)) no-repeat;
+  box-shadow: 0 4px 20px color-mix(in srgb, var(--tb-chat-shadow) 8%, transparent),
+    0 1px 3px color-mix(in srgb, var(--tb-chat-shadow) 5%, transparent);
+}
+/* Its controls belong to the pinned box only. */
+.tb-chat-pinned-card:not([data-pinned]) > button { visibility: hidden; }
+/* The line cap. It belongs to the box itself, so nothing pinned can be taller: two lines,
+   one on a narrow pane (the transcript sets --tb-chat-pin-lines from its usable width). */
 .tb-chat-pinned-summary-text {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: var(--tb-chat-pinned-summary-lines, 2);
+  -webkit-line-clamp: var(--tb-chat-pin-lines, 2);
+  max-height: calc(var(--tb-chat-pin-lines, 2) * 1.5em);
+  max-height: calc(var(--tb-chat-pin-lines, 2) * 1lh);
+  opacity: clamp(0, calc(2 * var(--tb-chat-pin-ease, 0) - 1), 1);
 }
-.tb-chat-pinned-summary-measure {
-  top: 0;
-  left: 0;
-  right: auto;
-  height: auto;
-  visibility: hidden;
-}
-/* A fixed strip reserves the same space before and after a photo finishes loading. */
-.tb-chat-pinned-photos:not([hidden]) {
-  display: flex;
-  gap: .25rem;
-  height: 3rem;
-  margin-top: .375rem;
-}
-.tb-chat-pinned-summary-text:empty + .tb-chat-pinned-photos { margin-top: 0; }
-.tb-chat-pinned-photos > * {
-  flex: 1 1 3rem;
-  min-width: 0;
-  max-width: 3rem;
-  height: 100%;
-  overflow: hidden;
-  border: 1px solid var(--tb-chat-border);
-  border-radius: .5rem;
-  background: var(--tb-chat-code);
-}
-.tb-chat-pinned-photos > span {
-  display: grid;
-  place-items: center;
-  color: var(--tb-chat-muted);
-  font-size: .7rem;
-}
-.tb-chat-pinned-photos > button { padding: 0; }
-.tb-chat-pinned-photos img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
+/* A pinned prompt is text only: each attached photo is an inline placeholder in the text. */
+.tb-chat-pinned-image-placeholder { color: var(--tb-chat-muted); }
 .tb-chat-pinned-jump {
   position: absolute;
   inset: 0;
   width: 100%;
   padding: 0;
   border: 0;
+  border-radius: inherit;
   background: transparent;
 }
+/* Nothing shows above the pin line, so the button hangs off the box's side only. */
 .tb-chat-pinned-dismiss {
   position: absolute;
-  top: -.35rem;
-  left: -.35rem;
+  top: .2rem;
+  left: -.6rem;
   display: grid;
   place-items: center;
   width: 1.55rem;
@@ -331,9 +410,6 @@ body {
   font-size: 1rem !important;
   line-height: 1;
 }
-/* Touches on the pinned copy reach the transcript, so a drag or fling there scrolls it;
-   a tap on the copy is recognised by the transcript (see ScrollPinnedPrompts). */
-.tb-chat-pinned-slot[data-pinned] .tb-chat-pinned-dismiss { pointer-events: auto; }
 .tb-chat-pinned-dismiss:hover { background: color-mix(in srgb, var(--tb-chat-human-surface) 78%, var(--tb-chat-text)); }
 
 .tb-chat-scroll-latest {
@@ -419,6 +495,8 @@ body {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
+  /* And none for a pinned prompt's layers to draw in its place. */
+  --tb-chat-pinned-shadow: none;
 }
 .tb-chat-local { border-color: var(--tb-chat-border); }
 .tb-chat-local[data-send-state="ghosted"] { opacity: .68; }
@@ -1548,9 +1626,15 @@ body {
       inset 0 1px 0 var(--tb-chat-bubble-highlight);
   }
   .tb-chat-latest-user-prompt,
-  .tb-chat-latest-user-prompt-measurement {
+  .tb-chat-latest-user-prompt-measurement,
+  .tb-chat-pinned-card[data-pinned] {
     box-shadow: 0 4px 20px color-mix(in srgb, var(--tb-chat-shadow) 30%, transparent),
       0 1px 3px color-mix(in srgb, var(--tb-chat-shadow) 20%, transparent);
+  }
+  .tb-chat-pinned-outline > div > div,
+  .tb-chat-pinned-outline-end > div {
+    box-shadow: var(--tb-chat-pinned-shadow, 0 4px 20px color-mix(in srgb, var(--tb-chat-shadow) 30%, transparent),
+      0 1px 3px color-mix(in srgb, var(--tb-chat-shadow) 20%, transparent));
   }
   .tb-chat-scroll-latest,
   .tb-chat-input-shell,

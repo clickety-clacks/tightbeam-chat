@@ -1,131 +1,118 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MessageAttachments } from '../src/MessageAttachments';
 import { createRef } from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { pinnedPromptFrameAt } from '../src/pinnedPromptLayout';
+import { PUSH_GAP, stickyCardTop } from '../src/pinnedPromptLayout';
 import { ScrollPinnedPrompts, type ScrollPinnedPrompt, type ScrollPinnedPromptsHandle } from '../src/ScrollPinnedPrompts';
 
-// A transcript laid out by hand: the viewport is 600px tall at the top of the page and
-// the pin line is 10px below it. Prompt A is tall (300px, summary 80px), B is one line.
-const layout = {
+// A transcript laid out by hand: the viewport is 600px tall at the top of the page and the
+// pin line is 10px below it. jsdom lays nothing out, so the test stands in for the browser:
+// rows are where `layout` says, each rail is its row's box extended by the reach the
+// component wrote, and each card is where a browser draws a sticky box inside that rail
+// (`stickyCardTop`). The component only ever reads those boxes, as it does in a browser.
+const initialLayout: Record<string, { top: number; height: number; left: number; width: number }> = {
   A: { top: 100, height: 300, left: 120, width: 240 },
   B: { top: 1000, height: 60, left: 200, width: 160 },
   C: { top: 1300, height: 200, left: 150, width: 210 },
-} as const;
-const summaryHeight = 80;
-const prompts: ScrollPinnedPrompt[] = (['A', 'B', 'C'] as const).map(key => ({
-  identity: `send:${key}`, text: key === 'B' ? 'Short prompt' : `Prompt ${key} `.repeat(40),
+};
+let layout = structuredClone(initialLayout);
+const PIN_LINE = 10;
+// The scroller's content is 2400px longer than its 600px viewport.
+const SCROLL_HEIGHT = 3000;
+/** A card's height at each line cap: one or two lines of summary text plus padding. */
+const cardHeight = () => viewport.style.getPropertyValue('--tb-chat-pin-lines') === '1' ? 51.5 : 71;
+const prompts: ScrollPinnedPrompt[] = ['A', 'B', 'C'].map(key => ({
+  identity: `send:${key}`, text: key === 'B' ? 'Short prompt' : `Prompt ${key} `.repeat(40).trim(),
   scrollKey: key, targetId: `target-${key}`,
-}));
-const options = { pinLine: 10, fadeDistance: 48, pushGap: 8 };
-const geometry = (['A', 'B', 'C'] as const).map(key => ({
-  top: layout[key].top, height: layout[key].height,
-  summaryHeight: key === 'B' ? layout[key].height : summaryHeight,
 }));
 
 let scrollTop = 0;
 let paneWidth = 800;
-let responsiveSummary = false;
-// The scroller's content is 2400px longer than its 600px viewport.
-const SCROLL_HEIGHT = 3000;
-// Where things are drawn on screen. Normally the reported scrollTop; WebKit can report a
-// scrollTop past the end while drawing the clamped position (rubber-band).
-let screenScroll: number | undefined;
-const drawnScroll = () => screenScroll ?? scrollTop;
-// Extra bottom padding, as the scroll-to-latest control adds at the end of the chat.
-let extraHeight = 0;
 let root: HTMLElement;
 let viewport: HTMLElement;
 const rows = new Map<string, HTMLElement>();
+// As in Chat, the component is given one viewport ref and one row lookup for its whole life.
+const viewportRef: { current: HTMLElement | null } = { current: null };
+const getRow = (key: string) => rows.get(key);
 
 function rect(top: number, height: number, left = 0, width = 400): DOMRect {
   return { top, bottom: top + height, left, right: left + width, width, height, x: left, y: top,
     toJSON: () => ({}) } as DOMRect;
 }
 
+function addRow(key: string): HTMLElement {
+  const row = document.createElement('article');
+  row.className = 'tb-chat-bubble tb-chat-bubble-human';
+  row.id = `target-${key}`;
+  row.dataset.scrollKey = key;
+  const body = document.createElement('div');
+  body.className = 'tb-chat-bubble-body';
+  body.textContent = `Bubble ${key}`;
+  row.append(body);
+  rows.set(key, row);
+  return row;
+}
+
 beforeEach(() => {
+  layout = structuredClone(initialLayout);
   scrollTop = 0;
   paneWidth = 800;
-  responsiveSummary = false;
-  screenScroll = undefined;
-  extraHeight = 0;
   root = document.createElement('section');
   root.className = 'tb-chat';
-  root.style.setProperty('--tb-chat-floating-prompt-top', '10px');
+  root.style.setProperty('--tb-chat-floating-prompt-top', `${PIN_LINE}px`);
   viewport = document.createElement('div');
   viewport.className = 'tb-chat-viewport';
   const content = document.createElement('div');
   viewport.append(content);
-  for (const key of ['A', 'B', 'C']) {
-    const row = document.createElement('article');
-    row.className = 'tb-chat-bubble tb-chat-bubble-human';
-    row.id = `target-${key}`;
-    row.dataset.scrollKey = key;
-    row.textContent = `Bubble ${key}`;
-    content.append(row);
-    rows.set(key, row);
-  }
+  for (const key of ['A', 'B', 'C']) content.append(addRow(key));
   root.append(viewport);
   document.body.append(root);
+  viewportRef.current = viewport;
   Object.defineProperty(viewport, 'scrollTop', { configurable: true, get: () => scrollTop, set: value => { scrollTop = value; } });
-  Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 600 });
   Object.defineProperty(viewport, 'clientWidth', { configurable: true, get: () => paneWidth });
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     if (this === viewport || this === root) return rect(0, 600);
-    if (this === viewport.firstElementChild) return rect(-drawnScroll(), SCROLL_HEIGHT);
-    const key = this.dataset.scrollKey as keyof typeof layout | undefined;
-    if (key && rows.get(key) === this) {
-      const box = layout[key];
-      return rect(box.top - drawnScroll(), box.height, box.left, box.width);
-    }
-    if (this.classList.contains('tb-chat-pinned-summary-measure')) {
-      const narrow = this.parentElement?.style.getPropertyValue('--tb-chat-pinned-summary-lines') === '1';
-      return rect(0, responsiveSummary && narrow ? 60 : summaryHeight);
+    if (this === viewport.firstElementChild) return rect(-scrollTop, SCROLL_HEIGHT);
+    const rowOf = this.closest<HTMLElement>('[data-scroll-key]');
+    const box = rowOf && rows.get(rowOf.dataset.scrollKey!) === rowOf ? layout[rowOf.dataset.scrollKey!] : undefined;
+    if (!box || !rowOf) return rect(0, 0);
+    if (this === rowOf) return rect(box.top - scrollTop, box.height, box.left, box.width);
+    const rail = this.closest<HTMLElement>('.tb-chat-pinned-rail');
+    if (!rail) return rect(0, 0);
+    const railHeight = box.height + (Number.parseFloat(rail.style.getPropertyValue('--tb-chat-pinned-rest')) || 0);
+    if (this === rail) return rect(box.top - scrollTop, railHeight, box.left, box.width);
+    if (this.classList.contains('tb-chat-pinned-card')) {
+      return rect(stickyCardTop(scrollTop, box.top, railHeight, cardHeight(), PIN_LINE), cardHeight(), box.left, box.width);
     }
     return rect(0, 0);
   });
-  // The summary probe reports three clamped lines; long text is cut, the short prompt is not.
-  const isProbeText = (element: HTMLElement) => element.classList.contains('tb-chat-pinned-summary-text') &&
-    !!element.parentElement?.classList.contains('tb-chat-pinned-summary-measure');
-  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
-    if (this === viewport) return SCROLL_HEIGHT + extraHeight;
-    if (!isProbeText(this)) return 0;
-    return (this.textContent ?? '').length > 40 ? 400 : summaryHeight;
-  });
-  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
-    if (this === viewport) return 600;
-    return isProbeText(this) ? summaryHeight : 0;
-  });
 });
-
-const originalAnimate = Element.prototype.animate;
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  Element.prototype.animate = originalAnimate;
   root.remove();
   rows.clear();
   vi.restoreAllMocks();
-  delete (globalThis as { ScrollTimeline?: unknown }).ScrollTimeline;
 });
 
 function mount(handlers: { onJump?: (prompt: ScrollPinnedPrompt) => void; onDismiss?: () => void } = {},
-  list: ScrollPinnedPrompt[] = prompts) {
-  const viewportRef = { current: viewport };
-  const result = render(<ScrollPinnedPrompts prompts={list} viewport={viewportRef}
-    getRow={key => rows.get(key)} onJump={handlers.onJump ?? (() => {})} onDismiss={handlers.onDismiss ?? (() => {})} />,
-  { container: root });
-  return result;
+  list: ScrollPinnedPrompt[] = prompts, handle?: { current: ScrollPinnedPromptsHandle | null }) {
+  const host = document.createElement('div');
+  root.append(host);
+  return render(<ScrollPinnedPrompts ref={handle} prompts={list} viewport={viewportRef}
+    getRow={getRow} onJump={handlers.onJump ?? (() => {})} onDismiss={handlers.onDismiss ?? (() => {})} />,
+  { container: host });
 }
 
-function observeResizes() {
+function observeResizes(): { notify: () => void } {
   const callbacks: ResizeObserverCallback[] = [];
-  (globalThis as { __pinTestObservers?: ResizeObserverCallback[] }).__pinTestObservers = callbacks;
-  vi.stubGlobal('ResizeObserver', class { constructor(callback: ResizeObserverCallback) { callbacks.push(callback); }
-    observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { callbacks.push(callback); }
+    observe() {} unobserve() {} disconnect() {}
+  });
+  return { notify: () => act(() => { for (const callback of callbacks) callback([], {} as ResizeObserver); }) };
 }
 
 function scrollTo(position: number) {
@@ -133,595 +120,349 @@ function scrollTo(position: number) {
   act(() => { fireEvent.scroll(viewport); });
 }
 
-const slotFor = (key: string) => root.querySelector<HTMLElement>(`.tb-chat-pinned-slot[data-prompt-identity="send:${key}"]`);
-const translate = (element: HTMLElement | null | undefined) =>
-  Number.parseFloat(element?.style.transform.match(/translateY\((-?[\d.e-]+)px\)/)?.[1] ?? 'NaN');
+const cardFor = (key: string) => rows.get(key)!.querySelector<HTMLElement>(':scope > .tb-chat-pinned-rail > .tb-chat-pinned-card');
+const seen = (key: string) => cardFor(key)?.hasAttribute('data-pinned') ?? false;
+const overlap = (a: DOMRect, b: DOMRect) => Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
 
-describe('scroll-pinned prompts without scroll timelines', () => {
-  it.each(['', 'Text alongside the photo'])('keeps a prompt photo available in the settled summary (%j)', text => {
-    const photo = { filename: 'sample.png', mimeType: 'image/png', data: 'YQ==' };
-    render(<MessageAttachments attachments={[photo]} />, { container: rows.get('A')! });
-    mount({}, prompts.map(prompt => prompt.scrollKey === 'A' ? { ...prompt, text } : prompt));
-    scrollTo(500);
-    const strip = slotFor('A')!.querySelector<HTMLElement>('.tb-chat-pinned-photos')!;
-    const thumbnail = strip.querySelector('button')!;
-    expect(thumbnail.getAttribute('aria-label')).toBe('Enlarge Image: sample.png');
-    expect(thumbnail.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,YQ==');
-    expect(strip.hasAttribute('inert')).toBe(false);
-    fireEvent.click(thumbnail);
-    expect(screen.getByRole('dialog', { name: 'Image: sample.png' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Close image preview' }));
-    expect(document.activeElement).toBe(thumbnail);
-    scrollTo(90);
-    expect(strip.hasAttribute('inert')).toBe(true);
-  });
-
-  it('reuses a delayed authorized photo without changing the measured summary', async () => {
-    let resolve!: (blob: Blob) => void;
-    const read = vi.fn(() => new Promise<Blob>(done => { resolve = done; }));
-    vi.stubGlobal('URL', Object.assign(class extends URL {}, {
-      createObjectURL: () => 'blob:pinned-photo', revokeObjectURL: vi.fn(),
-    }));
-    render(<MessageAttachments attachments={[
-      { filename: 'ready.png', mimeType: 'image/png', data: 'YQ==' },
-      { assetId: 'photo', filename: 'sample.png', mimeType: 'image/png', size: 1 },
-    ]} readAttachment={read} />, { container: rows.get('A')! });
-    const handle = createRef<ScrollPinnedPromptsHandle>();
-    render(<ScrollPinnedPrompts ref={handle} prompts={prompts} viewport={{ current: viewport }}
-      getRow={key => rows.get(key)} onJump={() => {}} onDismiss={() => {}} />, { container: root });
-    scrollTo(500);
-    const strip = slotFor('A')!.querySelector<HTMLElement>('.tb-chat-pinned-photos')!;
-    expect(strip.hidden).toBe(false);
-    expect(strip.querySelectorAll('button')).toHaveLength(1);
-    const readyThumbnail = strip.querySelector('button')!;
-    fireEvent.click(readyThumbnail);
-    expect(screen.getByRole('dialog', { name: 'Image: ready.png' })).toBeTruthy();
-    const settled = handle.current?.settledBottom('A');
-    await act(async () => { await Promise.resolve(); resolve(new Blob(['x'], { type: 'image/png' })); });
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(strip.querySelectorAll('img')[1]?.getAttribute('src')).toBe('blob:pinned-photo');
-    fireEvent.keyDown(document, { key: 'Escape' });
-    expect(strip.querySelector('button')).toBe(readyThumbnail);
-    expect(document.activeElement).toBe(readyThumbnail);
-    expect(handle.current?.settledBottom('A')).toBe(settled);
-  });
-
-  it('remeasures compressed text when the pane crosses the line-cap breakpoint', () => {
-    responsiveSummary = true;
-    observeResizes();
-    const handle = createRef<ScrollPinnedPromptsHandle>();
-    render(<ScrollPinnedPrompts ref={handle} prompts={prompts} viewport={{ current: viewport }}
-      getRow={key => rows.get(key)} onJump={() => {}} onDismiss={() => {}} />, { container: root });
-    const layer = root.querySelector<HTMLElement>('.tb-chat-pinned-layer')!;
-    scrollTo(500);
-    const scrollBody = slotFor('A')!.querySelector<HTMLElement>('.tb-chat-pinned-body');
-    const check = (lines: string, height: number) => {
-      expect(layer.style.getPropertyValue('--tb-chat-pinned-summary-lines')).toBe(lines);
-      expect(handle.current!.settledBottom('A')).toBe(10 + height);
-      expect(translate(scrollBody)).toBe(-(layout.A.height - height));
-      expect(slotFor('A')!.style.width).toBe('240px');
-    };
-    check('2', 80);
-    for (const [width, lines, height] of [[540, '1', 60], [541, '2', 80]] as const) {
-      paneWidth = width;
-      const observers = (globalThis as { __pinTestObservers?: ResizeObserverCallback[] }).__pinTestObservers;
-      act(() => observers?.forEach(observer => observer([], {} as ResizeObserver)));
-      check(lines, height);
+describe('pinned prompt cards', () => {
+  it('puts each card inside its own prompt\'s row, for the prompts near the pin line only', () => {
+    mount();
+    // Above the first prompt: the next two are ready, unseen.
+    expect(['A', 'B', 'C'].map(key => !!cardFor(key))).toEqual([true, true, false]);
+    expect(['A', 'B', 'C'].map(seen)).toEqual([false, false, false]);
+    scrollTo(1500);
+    expect(['A', 'B', 'C'].map(key => !!cardFor(key))).toEqual([false, true, true]);
+    // Nothing is drawn outside the rows, and no original is copied, moved or taken out of the page.
+    expect(root.querySelector('.tb-chat-pinned-layer, .tb-chat-pinned-slot, .tb-chat-pinned-copy')).toBeNull();
+    expect(document.querySelectorAll('.tb-chat-pinned-rail').length).toBe(2);
+    for (const row of rows.values()) {
+      expect(row.style.display + row.style.visibility + row.style.transform + row.style.position + row.style.top).toBe('');
+      expect(row.hasAttribute('data-pinned-original')).toBe(false);
+      expect(row.querySelector('.tb-chat-bubble-body')!.textContent).toBe(`Bubble ${row.dataset.scrollKey}`);
     }
   });
 
-  it('leaves prompts in their natural place until the top reaches the pin line', () => {
+  it('runs each rail to just above the next prompt, and the latest prompt\'s to the end of the conversation', () => {
     mount();
-    scrollTo(90);
-    expect(slotFor('A')?.hasAttribute('data-pinned')).toBe(false);
-    expect(slotFor('A')?.getAttribute('aria-hidden')).toBe('true');
-    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(false);
+    scrollTo(1200);
+    const reach = (key: string) => Number.parseFloat(cardFor(key)!.parentElement!.style.getPropertyValue('--tb-chat-pinned-rest'));
+    expect(reach('A')).toBe(layout.B.top - PUSH_GAP - (layout.A.top + layout.A.height));
+    expect(reach('B')).toBe(layout.C.top - PUSH_GAP - (layout.B.top + layout.B.height));
+    expect(reach('C')).toBe(SCROLL_HEIGHT - (layout.C.top + layout.C.height));
   });
 
-  it('draws a copy at the bubble position and width, shortening with the scroll, and hides the original', () => {
+  it('follows the transcript when it is laid out again', () => {
+    const resizes = observeResizes();
     mount();
-    scrollTo(190);
-    const slot = slotFor('A')!;
-    expect(slot.style.left).toBe('120px');
-    expect(slot.style.width).toBe('240px');
-    expect(translate(slot)).toBe(10);
-    // 100px scrolled past the pin point: the text has moved up 100px inside the bubble.
-    expect(translate(slot.querySelector<HTMLElement>('.tb-chat-pinned-body'))).toBe(-100);
-    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(true);
-    expect(slot.hasAttribute('data-pinned')).toBe(true);
-    expect(slot.hasAttribute('aria-hidden')).toBe(false);
-    expect(slot.querySelector('.tb-chat-pinned-full')!.textContent).toBe('Bubble A');
-    expect(slot.querySelector('.tb-chat-pinned-full [id]')).toBeNull();
+    scrollTo(500);
+    const rail = cardFor('A')!.parentElement!;
+    const before = Number.parseFloat(rail.style.getPropertyValue('--tb-chat-pinned-rest'));
+    // The reply under A grows by 120px, moving B down.
+    layout.B = { ...layout.B, top: layout.B.top + 120 };
+    resizes.notify();
+    expect(Number.parseFloat(rail.style.getPropertyValue('--tb-chat-pinned-rest'))).toBe(before + 120);
   });
 
-  it('shortens by clipping, never by scaling: the text keeps its size and width at every position', () => {
+  it('holds every invariant at every scroll position, down and back up', () => {
     mount();
-    const widths = new Set<string>();
-    for (const position of [95, 150, 250, 309, 330, 600, 950, 985]) {
+    const failures: string[] = [];
+    const positions: number[] = [];
+    for (let position = 0; position <= 2400; position += 5.5) positions.push(position);
+    for (let position = 2400; position >= 0; position -= 9.5) positions.push(position);
+    for (let jump = 0; jump < 80; jump++) positions.push(Math.round(Math.abs(Math.sin((jump + 1) * 12.9898) * 43758.5453) % 1 * 2400));
+    let shown = 0;
+    for (const position of positions) {
       scrollTo(position);
-      const slot = slotFor('A')!;
-      const copy = slot.querySelector<HTMLElement>('.tb-chat-pinned-full > .tb-chat-pinned-copy')!;
-      for (const element of [slot, slot.querySelector<HTMLElement>('.tb-chat-pinned-body')!, copy]) {
-        expect(element.style.transform).not.toMatch(/scale|matrix|rotate|skew/);
-        expect(element.style.zoom || '').toBe('');
+      const keys = ['A', 'B', 'C'];
+      let atLine = 0;
+      for (const key of keys) {
+        const card = cardFor(key);
+        const prompt = rows.get(key)!.getBoundingClientRect();
+        if (!card) {
+          // A prompt past the line whose turn is still under it must have its card.
+          const index = keys.indexOf(key);
+          const turnEnd = index + 1 < keys.length ? layout[keys[index + 1]].top - PUSH_GAP - position : SCROLL_HEIGHT - position;
+          if (prompt.top < PIN_LINE - 1 && turnEnd > PIN_LINE + cardHeight()) failures.push(`${position}: ${key} has no card`);
+          continue;
+        }
+        const box = card.getBoundingClientRect();
+        const held = box.top - prompt.top > .5;
+        const covers = prompt.bottom <= box.bottom + 1.5;
+        if (seen(key) !== (held && covers)) failures.push(`${position}: ${key} seen=${seen(key)} held=${held} covers=${covers}`);
+        if (!seen(key)) continue;
+        shown++;
+        if (box.top > PIN_LINE + 1e-9) failures.push(`${position}: ${key} below the pin line`);
+        if (Math.abs(box.top - PIN_LINE) < 1e-9) atLine++;
+        if (box.left !== prompt.left || box.width !== prompt.width) failures.push(`${position}: ${key} not its prompt's box`);
+        for (const other of keys) {
+          if (other === key) continue;
+          if (overlap(box, rows.get(other)!.getBoundingClientRect()) > 1e-9) failures.push(`${position}: ${key} reaches into prompt ${other}`);
+          const otherCard = cardFor(other);
+          if (otherCard && seen(other) && overlap(box, otherCard.getBoundingClientRect()) > 1e-9) failures.push(`${position}: ${key} reaches into card ${other}`);
+        }
       }
-      expect(slot.style.height).toBe(`${layout.A.height}px`);
-      widths.add(`${slot.style.width}|${copy.style.width}`);
+      if (atLine > 1) failures.push(`${position}: two cards at the pin line`);
     }
-    // One width for the whole journey, equal to the bubble's.
-    expect([...widths]).toEqual([`${layout.A.width}px|${layout.A.width}px`]);
-  });
+    expect(failures.slice(0, 5)).toEqual([]);
+    expect(shown).toBeGreaterThan(400);
+  }, 30000);
 
-  it('fades the full text into the summary once at summary height', () => {
+  it('shows a tall prompt\'s card only once the card covers what is left of the prompt', () => {
     mount();
-    scrollTo(310 + 24);
-    const slot = slotFor('A')!;
-    expect(slot.querySelector<HTMLElement>('.tb-chat-pinned-full')!.style.opacity).toBe('0.5');
-    expect(slot.querySelector<HTMLElement>('.tb-chat-pinned-summary')!.style.opacity).toBe('0.5');
-    // The summary sits at the bubble's visible top once the bubble is at summary height.
-    expect(slot.querySelector<HTMLElement>('.tb-chat-pinned-summary')!.style.top).toBe('220px');
-  });
-
-  it('is pushed off by the next prompt and gives the original back when gone', () => {
-    mount();
-    scrollTo(950);
-    expect(translate(slotFor('A'))).toBe(1000 - 950 - 8 - 80);
-    scrollTo(1000);
-    // Kept ready, unseen, in case the reader scrolls back.
-    expect(slotFor('A')!.hasAttribute('data-pinned')).toBe(false);
-    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(false);
-    expect(slotFor('B')!.hasAttribute('data-pinned')).toBe(true);
-  });
-
-  it('lands in the state of the position after a jump, either way', () => {
-    mount();
-    scrollTo(1400);
-    expect(slotFor('C')!.hasAttribute('data-pinned')).toBe(true);
-    expect(slotFor('A')).toBeNull();
+    // A's top crosses the pin line at 90, but 300px of it still shows: the prompt itself is in view.
     scrollTo(200);
-    expect(slotFor('C')?.hasAttribute('data-pinned') ?? false).toBe(false);
-    expect(rows.get('C')!.hasAttribute('data-pinned-original')).toBe(false);
-    expect(translate(slotFor('A')?.querySelector<HTMLElement>('.tb-chat-pinned-body'))).toBe(-110);
+    expect(seen('A')).toBe(false);
+    scrollTo(316);
+    expect(seen('A')).toBe(false);
+    // 400 - 318 = 82px left, the card's 71px below the 10px pin line, within rounding.
+    scrollTo(318);
+    expect(seen('A')).toBe(true);
+    expect(cardFor('A')!.getBoundingClientRect().top).toBe(PIN_LINE);
+    // Scrolling back gives the prompt back.
+    scrollTo(300);
+    expect(seen('A')).toBe(false);
   });
 
-  it('jumps to the original and dismisses from the pinned copy', () => {
+  it('eases a prompt\'s text into its summary over the last 48px of its shrink, and pins as the ease completes', () => {
+    mount();
+    const ease = () => Number(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-ease') || '0');
+    // Still shrinking, more than 48px from its resting place: its own text, untouched.
+    scrollTo(250);
+    expect(ease()).toBe(0);
+    expect(rows.get('A')!.hasAttribute('data-pinned-prompt')).toBe(false);
+    // 400 - 295 = 105px left; it rests at 81, less a pixel and a half of rounding: about half way.
+    scrollTo(295);
+    expect(ease()).toBeCloseTo(1 - (105 - 81 - 1.5) / 48, 2);
+    expect(seen('A')).toBe(false);
+    scrollTo(310);
+    expect(ease()).toBeCloseTo(1 - (90 - 81 - 1.5) / 48, 2);
+    // At rest it is the summary, and the row knows its box has taken over.
+    scrollTo(319);
+    expect(ease()).toBe(1);
+    expect(seen('A')).toBe(true);
+    expect(rows.get('A')!.hasAttribute('data-pinned-prompt')).toBe(true);
+    // Back up: the same numbers the other way.
+    scrollTo(295);
+    expect(ease()).toBeCloseTo(1 - (105 - 81 - 1.5) / 48, 2);
+    expect(rows.get('A')!.hasAttribute('data-pinned-prompt')).toBe(false);
+    scrollTo(0);
+    expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-ease')).toBe('');
+  });
+
+  it('marks the transcript for its one fixed cut and gives a prompt its layers, placing nothing itself', () => {
+    mount();
+    // The stylesheet cuts a marked transcript at the pin line. Script only marks it and names the line.
+    expect(viewport.hasAttribute('data-pinned-prompts')).toBe(true);
+    expect(viewport.style.getPropertyValue('--tb-chat-pin-line')).toBe('10px');
+    // Under the box in the rail: the layers that paint the row's surface, then its border and shadow.
+    const rail = cardFor('A')!.parentElement!;
+    expect([...rail.children].map(child => child.className)).toEqual([
+      'tb-chat-pinned-surface', 'tb-chat-pinned-outline', 'tb-chat-pinned-outline-end', 'tb-chat-pinned-card']);
+    expect(rail.querySelectorAll('[aria-hidden="true"]').length).toBeGreaterThanOrEqual(3);
+    // Nothing on the row places, clips, marks or moves it: at rest, or held under the cut.
+    const marks = () => [...rows.get('A')!.attributes].map(attribute => attribute.name).filter(name => name.startsWith('data-pinned'));
+    expect(rows.get('A')!.style.length).toBe(0);
+    expect(marks()).toEqual([]);
+    scrollTo(200);
+    expect(rows.get('A')!.style.length).toBe(0);
+    expect(marks()).toEqual([]);
+  });
+
+  it('hands off from one prompt to the next with the push gap, and back', () => {
+    mount();
+    scrollTo(900);
+    expect(cardFor('A')!.getBoundingClientRect().top).toBe(PIN_LINE);
+    // B's top, less the gap, meets A's card at 911; from there they move together.
+    scrollTo(941);
+    const pushed = cardFor('A')!.getBoundingClientRect();
+    expect(pushed.top).toBe(PIN_LINE - 30);
+    expect(rows.get('B')!.getBoundingClientRect().top - pushed.bottom).toBe(PUSH_GAP);
+    expect(seen('A')).toBe(true);
+    expect(seen('B')).toBe(false);
+    // B is shorter than its card: it pins as it crosses the line.
+    scrollTo(992);
+    expect(seen('B')).toBe(true);
+    expect(cardFor('B')!.getBoundingClientRect().top).toBe(PIN_LINE);
+    scrollTo(941);
+    expect(seen('B')).toBe(false);
+    expect(cardFor('A')!.getBoundingClientRect().top).toBe(PIN_LINE - 30);
+  });
+
+  it('tells follow-scroll where a prompt settles: its bottom on its card\'s bottom', () => {
+    const handle = createRef<ScrollPinnedPromptsHandle>();
+    mount({}, prompts, handle);
+    expect(handle.current!.settledBottom('A')).toBe(PIN_LINE + 71);
+    // C has no card yet: it is measured in place, and nothing is left behind.
+    expect(cardFor('C')).toBeNull();
+    expect(handle.current!.settledBottom('C')).toBe(PIN_LINE + 71);
+    expect(rows.get('C')!.querySelector('.tb-chat-pinned-rail')).toBeNull();
+    expect(handle.current!.settledBottom('missing')).toBeUndefined();
+    // Parked there, the card is what the reader sees.
+    scrollTo(layout.A.top + layout.A.height - handle.current!.settledBottom('A')!);
+    expect(seen('A')).toBe(true);
+  });
+
+  it('caps a narrow pane at one line and a wider one at two, and moves with the pin line', () => {
+    const handle = createRef<ScrollPinnedPromptsHandle>();
+    mount({}, prompts, handle);
+    expect(viewport.style.getPropertyValue('--tb-chat-pin-lines')).toBe('2');
+    expect(viewport.style.getPropertyValue('--tb-chat-pin-line')).toBe('10px');
+    paneWidth = 540;
+    root.style.setProperty('--tb-chat-floating-prompt-top', '34px');
+    act(() => handle.current!.remeasure());
+    expect(viewport.style.getPropertyValue('--tb-chat-pin-lines')).toBe('1');
+    expect(viewport.style.getPropertyValue('--tb-chat-pin-line')).toBe('34px');
+    expect(handle.current!.settledBottom('A')).toBe(34 + 51.5);
+    paneWidth = 541;
+    act(() => handle.current!.remeasure());
+    expect(viewport.style.getPropertyValue('--tb-chat-pin-lines')).toBe('2');
+  });
+
+  it('shows text only: each photo is an [image] placeholder, and one arriving later is added', async () => {
+    const photo = () => {
+      const figure = document.createElement('figure');
+      figure.className = 'tb-chat-image-attachment';
+      return figure;
+    };
+    rows.get('A')!.append(photo(), photo());
+    rows.get('B')!.append(photo());
+    mount({}, prompts.map(prompt => prompt.scrollKey === 'A' ? { ...prompt, text: 'Two photos' }
+      : prompt.scrollKey === 'B' ? { ...prompt, text: '' } : prompt));
+    scrollTo(500);
+    const text = (key: string) => cardFor(key)!.querySelector<HTMLElement>('.tb-chat-pinned-summary-text')!;
+    expect(text('A').textContent).toBe('Two photos [image] [image]');
+    expect(text('A').querySelectorAll('.tb-chat-pinned-image-placeholder')).toHaveLength(2);
+    expect(text('B').textContent).toBe('[image]');
+    expect(cardFor('A')!.querySelector('img')).toBeNull();
+    rows.get('A')!.append(photo());
+    await act(async () => { await Promise.resolve(); });
+    expect(text('A').textContent).toBe('Two photos [image] [image] [image]');
+  });
+
+  it('jumps to the original and dismisses from the card\'s own buttons', () => {
     const onJump = vi.fn();
     const onDismiss = vi.fn();
     mount({ onJump, onDismiss });
     scrollTo(500);
-    const jump = screen.getByRole('button', { name: 'Jump to user prompt' });
+    const card = cardFor('A')!;
+    const jump = card.querySelector<HTMLButtonElement>('.tb-chat-pinned-jump')!;
     expect(jump.getAttribute('aria-controls')).toBe('target-A');
     fireEvent.click(jump);
     expect(onJump).toHaveBeenCalledWith(prompts[0]);
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss user prompt preview' }));
+    fireEvent.click(card.querySelector('.tb-chat-pinned-dismiss')!);
     expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole('button', { name: 'Jump to user prompt' }).length).toBeGreaterThan(0);
   });
 
-  it('says where a prompt settles at summary height, for placing a reply below it', () => {
-    const handle = createRef<ScrollPinnedPromptsHandle>();
-    render(<ScrollPinnedPrompts ref={handle} prompts={prompts} viewport={{ current: viewport }}
-      getRow={key => rows.get(key)} onJump={() => {}} onDismiss={() => {}} />, { container: root });
-    expect(handle.current!.settledBottom('A')).toBe(10 + summaryHeight);
-    expect(handle.current!.settledBottom('B')).toBe(10 + layout.B.height);
-    expect(handle.current!.settledBottom('missing')).toBeUndefined();
-  });
-
-  it('routes a tap through the pinned copy and leaves drags and keyboard clicks to the transcript', () => {
-    const onJump = vi.fn();
-    mount({ onJump });
-    root.append(viewport);
+  it('moves a card to its prompt\'s new row when the row is replaced, already seen', () => {
+    const view = mount();
     scrollTo(500);
-    const reply = document.createElement('button');
-    viewport.firstElementChild!.append(reply);
-    const replyClicked = vi.fn();
-    reply.addEventListener('click', replyClicked);
-    const pointer = (type: string, x: number, y: number) => {
-      fireEvent(reply, new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }));
-    };
-    const click = (x: number, y: number, detail = 1) => fireEvent.click(reply, { clientX: x, clientY: y, button: 0, detail });
-
-    // The summary spans x 120–360 and y 10–90. Preserve a drag that enters it,
-    // including one that crosses it and comes back to the press position.
-    pointer('pointerdown', 200, 120);
-    pointer('pointermove', 200, 50);
-    click(200, 50);
-    pointer('pointerdown', 200, 50);
-    pointer('pointermove', 243, 50);
-    pointer('pointermove', 200, 50);
-    click(200, 50);
-    pointer('pointerdown', 200, 50);
-    pointer('pointercancel', 200, 50);
-    click(200, 50);
-    click(200, 50, 0);
-    expect(onJump).not.toHaveBeenCalled();
-    expect(replyClicked).toHaveBeenCalledTimes(4);
-
-    pointer('pointerdown', 200, 50);
-    click(200, 50);
-    expect(onJump).toHaveBeenCalledWith(prompts[0]);
-    expect(replyClicked).toHaveBeenCalledTimes(4);
+    expect(seen('A')).toBe(true);
+    const old = rows.get('A')!;
+    const replacement = addRow('A');
+    old.replaceWith(replacement);
+    view.rerender(<ScrollPinnedPrompts prompts={[...prompts]} viewport={viewportRef}
+      getRow={getRow} onJump={() => {}} onDismiss={() => {}} />);
+    expect(old.querySelector('.tb-chat-pinned-rail')).toBeNull();
+    const card = cardFor('A')!;
+    expect(replacement.contains(card)).toBe(true);
+    expect(card.hasAttribute('data-pinned')).toBe(true);
+    expect(replacement.hasAttribute('data-pinned-prompt')).toBe(true);
+    // The row that went away is left as it was found.
+    expect(old.hasAttribute('data-pinned-prompt')).toBe(false);
+    expect(old.style.getPropertyValue('--tb-chat-pin-ease')).toBe('');
   });
 
-  it('keeps the copied bubble and summary text out of reach of focus and screen readers while pinned', () => {
-    rows.get('A')!.innerHTML = 'See <a href="#x">this link</a> <button type="button">Retry</button>';
-    mount();
-    scrollTo(200);
-    const slot = slotFor('A')!;
-    expect(slot.hasAttribute('data-pinned')).toBe(true);
-    expect(slot.hasAttribute('inert')).toBe(false);
-    for (const layer of ['.tb-chat-pinned-full', '.tb-chat-pinned-summary-text']) {
-      const element = slot.querySelector<HTMLElement>(layer)!;
-      expect(element.hasAttribute('inert')).toBe(true);
-      expect(element.getAttribute('aria-hidden')).toBe('true');
-    }
-    expect(slot.querySelector('.tb-chat-pinned-full a')).not.toBeNull();
-    // Only the jump and dismiss controls remain reachable.
-    expect(screen.getAllByRole('button').map(button => button.getAttribute('aria-label')))
-      .toEqual(expect.arrayContaining(['Jump to user prompt', 'Dismiss user prompt preview']));
-    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'this link' })).toBeNull();
-  });
-
-  it('shrinks a prompt with an image to its text summary even when the text is short', () => {
-    rows.get('C')!.append(document.createElement('img'));
-    const list = prompts.map(prompt => prompt.identity === 'send:C' ? { ...prompt, text: 'Look at this' } : prompt);
-    mount({}, list);
-    scrollTo(1290 + 50);
-    // Taller than its one-line text: the bubble shortens with the scroll, clipping the image.
-    expect(translate(slotFor('C')!.querySelector<HTMLElement>('.tb-chat-pinned-body'))).toBe(-50);
-    scrollTo(1290 + 500);
-    expect(translate(slotFor('C')!.querySelector<HTMLElement>('.tb-chat-pinned-body'))).toBe(-(layout.C.height - summaryHeight));
-  });
-
-  it('re-measures within the resize callback, so a push-off point is never a layout behind', () => {
-    const callbacks: ResizeObserverCallback[] = [];
-    const frames = vi.spyOn(window, 'requestAnimationFrame');
-    vi.stubGlobal('ResizeObserver', class { constructor(callback: ResizeObserverCallback) { callbacks.push(callback); }
-      observe() {} unobserve() {} disconnect() {} });
-    try {
-      mount();
-      scrollTo(950);
-      expect(translate(slotFor('A'))).toBe(1000 - 950 - 8 - 80);
-      // The transcript above B grows shorter: B now sits 40px higher and pushes A sooner.
-      const moved = layout as unknown as Record<string, { top: number; height: number; left: number; width: number }>;
-      const original = moved.B;
-      moved.B = { ...original, top: original.top - 40 };
-      frames.mockClear();
-      act(() => { for (const callback of callbacks) callback([], {} as ResizeObserver); });
-      expect(translate(slotFor('A'))).toBe(960 - 950 - 8 - 80);
-      expect(frames).not.toHaveBeenCalled();
-      moved.B = original;
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('copies the bubble again when an inline style inside it changes, such as the prompt clamp height', async () => {
-    const clip = document.createElement('div');
-    clip.className = 'tb-chat-prompt-clamp-content';
-    clip.style.maxHeight = '200px';
-    clip.textContent = 'Clipped text';
-    rows.get('A')!.replaceChildren(clip);
-    mount();
-    scrollTo(200);
-    const copied = () => slotFor('A')!.querySelector<HTMLElement>('.tb-chat-pinned-full .tb-chat-prompt-clamp-content')!;
-    expect(copied().style.maxHeight).toBe('200px');
-    clip.style.maxHeight = '140px';
-    await act(async () => { await Promise.resolve(); });
-    expect(copied().style.maxHeight).toBe('140px');
-  });
-
-  it('keeps the copy at the bubble\'s current width when the bubble is resized and copied again', async () => {
-    const callbacks: ResizeObserverCallback[] = [];
-    vi.stubGlobal('ResizeObserver', class { constructor(callback: ResizeObserverCallback) { callbacks.push(callback); }
-      observe() {} unobserve() {} disconnect() {} });
-    const clip = document.createElement('div');
-    clip.className = 'tb-chat-prompt-clamp-content';
-    clip.style.maxHeight = '200px';
-    clip.textContent = 'Clipped text';
-    rows.get('A')!.replaceChildren(clip);
-    const moved = layout as unknown as Record<string, { top: number; height: number; left: number; width: number }>;
-    const original = moved.A;
-    try {
-      mount();
-      scrollTo(200);
-      const copy = () => slotFor('A')!.querySelector<HTMLElement>('.tb-chat-pinned-full > .tb-chat-pinned-copy')!;
-      expect(copy().style.width).toBe('240px');
-      // The pane narrows: the bubble is re-measured at 180px...
-      moved.A = { ...original, width: 180 };
-      act(() => { for (const callback of callbacks) callback([], {} as ResizeObserver); });
-      expect(slotFor('A')!.style.width).toBe('180px');
-      expect(copy().style.width).toBe('180px');
-      // ...and its clamp height changes, so the copy is taken again: still at the new width.
-      clip.style.maxHeight = '260px';
-      await act(async () => { await Promise.resolve(); });
-      expect(copy().style.width).toBe('180px');
-      expect(copy().querySelector<HTMLElement>('.tb-chat-prompt-clamp-content')!.style.maxHeight).toBe('260px');
-    } finally {
-      moved.A = original;
-      vi.unstubAllGlobals();
-    }
-  });
-
-  function measureNow() {
-    // A resize anywhere in the transcript makes the layer measure again within the callback.
-    act(() => { for (const callback of resizeObserverCallbacks()) callback([], {} as ResizeObserver); });
-  }
-  function resizeObserverCallbacks(): ResizeObserverCallback[] {
-    return (globalThis as { __pinTestObservers?: ResizeObserverCallback[] }).__pinTestObservers ?? [];
-  }
-
-  it('measures correctly while scrollTop and the drawn position disagree (stretching past the end)', () => {
-    observeResizes();
-    mount();
-    scrollTo(950);
-    expect(translate(slotFor('A'))).toBe(1000 - 950 - 8 - 80);
-    // Mid-stretch WebKit reports a scrollTop 150px beyond where the content is drawn, and a
-    // resize lands at that moment.
-    scrollTop = 1100;
-    screenScroll = 950;
-    measureNow();
-    // The bounce settles where it was drawn; the same slots stay mounted (no re-measure).
-    scrollTop = 950;
-    screenScroll = undefined;
-    act(() => { fireEvent.scroll(viewport); });
-    expect(translate(slotFor('A'))).toBe(1000 - 950 - 8 - 80);
-  });
-
-  it('measures a row in its place in the flow while its arrival slide is running', () => {
-    observeResizes();
-    mount();
-    scrollTo(950);
-    expect(translate(slotFor('A'))).toBe(1000 - 950 - 8 - 80);
-    // B is mid-slide: drawn 18px below its place, with a running animation.
-    const b = rows.get('B')!;
-    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
-    const drawn = spy.getMockImplementation()!;
-    spy.mockImplementation(function (this: HTMLElement) {
-      const r = drawn.call(this);
-      return this === b ? rect(r.top + 18, r.height, r.left, r.width) : r;
-    });
-    b.style.transform = 'translateY(18px)';
-    (b as HTMLElement & { getAnimations: () => Animation[] }).getAnimations = () =>
-      [{ playState: 'running', finished: new Promise(() => {}) } as unknown as Animation];
-    if (typeof (globalThis as { DOMMatrixReadOnly?: unknown }).DOMMatrixReadOnly !== 'function') {
-      vi.stubGlobal('DOMMatrixReadOnly', class { m42: number; constructor(value: string) {
-        this.m42 = Number.parseFloat(value.match(/translateY\((-?[\d.]+)px\)/)?.[1] ?? value.split(',')[5] ?? '0'); } });
-    }
-    measureNow();
-    act(() => { fireEvent.scroll(viewport); });
-    // A is pushed by B's place in the flow, not where the slide currently draws it.
-    expect(translate(slotFor('A'))).toBe(1000 - 950 - 8 - 80);
-  });
-
-  it('treats a position past either end as the end itself', () => {
-    observeResizes();
-    mount();
-    scrollTo(2550);
-    // C, the latest prompt, is pinned at its summary exactly as at the end (2400).
-    const atEnd = translate(slotFor('C'));
-    scrollTo(2400);
-    expect(translate(slotFor('C'))).toBe(atEnd);
-    scrollTo(-80);
-    expect(slotFor('A')?.hasAttribute('data-pinned') ?? false).toBe(false);
-  });
-
-  it('keeps every prompt in place when the end-of-chat padding toggles while scrolled to the end', () => {
-    observeResizes();
-    mount();
-    scrollTo(950);
-    for (const extra of [24, 0, 24, 0]) {
-      // The scroll-to-latest control adds and removes bottom padding: the end moves, the prompts do not.
-      extraHeight = extra;
-      screenScroll = 950 + extra / 2;
-      scrollTop = 950 + extra;
-      measureNow();
-      scrollTo(950);
-      screenScroll = undefined;
-      act(() => { fireEvent.scroll(viewport); });
-      expect(translate(slotFor('A'))).toBe(1000 - 950 - 8 - 80);
-    }
-  });
-
-  it('does not drift over a long streamed reply, however positions read while it streams', () => {
-    observeResizes();
-    mount();
-    for (let update = 0; update < 60; update++) {
-      // Each update resizes the transcript; the reader is mid-scroll, sometimes past the end.
-      scrollTop = 900 + (update % 7) * 13 + (update % 5 === 0 ? 1800 : 0);
-      screenScroll = Math.min(scrollTop, 2400) - (update % 3) * 4;
-      measureNow();
-    }
-    screenScroll = undefined;
-    scrollTo(950);
-    expect(translate(slotFor('A'))).toBe(1000 - 950 - 8 - 80);
-    scrollTo(991);
-    expect(slotFor('B')!.hasAttribute('data-pinned')).toBe(true);
-    expect(translate(slotFor('B'))).toBe(10);
-  });
-
-  it('copies an original that changes while pinned without its hiding attribute', async () => {
-    const caption = document.createElement('span');
-    caption.textContent = 'First caption';
-    rows.get('A')!.append(caption);
-    mount();
+  it('leaves nothing behind when it goes away', () => {
+    const view = mount();
     scrollTo(500);
-    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(true);
-    caption.textContent = 'Updated caption';
-    await act(async () => { await Promise.resolve(); });
-    scrollTo(0);
-    scrollTo(500);
-    const copy = slotFor('A')!.querySelector<HTMLElement>('.tb-chat-pinned-full > .tb-chat-pinned-copy')!;
-    expect(copy.textContent).toContain('Updated caption');
-    expect(copy.hasAttribute('data-pinned-original')).toBe(false);
-  });
-
-  it('gives the original back when it unmounts', () => {
-    const result = mount();
-    scrollTo(500);
-    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(true);
-    result.unmount();
-    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(false);
+    expect(document.querySelectorAll('.tb-chat-pinned-rail').length).toBeGreaterThan(0);
+    view.unmount();
+    expect(document.querySelectorAll('.tb-chat-pinned-rail').length).toBe(0);
+    expect(viewport.getAttribute('style') ?? '').not.toContain('--tb-chat-pin');
+    expect(viewport.hasAttribute('data-pinned-prompts')).toBe(false);
+    for (const row of rows.values()) {
+      expect(row.children.length).toBe(1);
+      expect(row.getAttribute('style') ?? '').toBe('');
+      expect(row.hasAttribute('data-pinned-prompt')).toBe(false);
+    }
   });
 });
 
-describe('scroll-pinned prompts with scroll timelines', () => {
-  it('hands the layout to the browser as scroll-driven keyframes and runs nothing per frame', () => {
-    // A with a photo: its original is hidden by a scroll-driven filter (see the next test for
-    // prompts without media).
-    rows.get('A')!.append(document.createElement('img'));
-    class FakeScrollTimeline { constructor(readonly options: unknown) {} }
-    (globalThis as { ScrollTimeline?: unknown }).ScrollTimeline = FakeScrollTimeline;
-    const calls: Array<{ element: Element; keyframes: Keyframe[]; options: KeyframeAnimationOptions }> = [];
-    const animate = vi.fn(function (this: Element, keyframes: Keyframe[], timing: KeyframeAnimationOptions) {
-      calls.push({ element: this, keyframes, options: timing });
-      return { cancel: vi.fn() } as unknown as Animation;
-    });
-    Element.prototype.animate = animate as unknown as Element['animate'];
-    const lastCall = (match: (call: (typeof calls)[number]) => boolean) => [...calls].reverse().find(match);
-    mount();
-    scrollTo(500);
-    const slot = slotFor('A')!;
-    const slotCall = lastCall(call => call.element === slot)!;
-    const rowCall = lastCall(call => call.element === rows.get('A'))!;
-    expect(slotCall.options.timeline).toBeInstanceOf(FakeScrollTimeline);
-    // One range for every animation, far beyond the conversation, so the timeline never
-    // reaches an animation's end (WebKit shows the last keyframe there).
-    expect(slotCall.options).toMatchObject({ rangeStart: '0px', rangeEnd: '10000000px' });
-    expect(slotCall.options.fill).toBeUndefined();
-    // Evaluate the keyframes as a browser would at a scroll position (linear between stops,
-    // the later stop winning where two share an offset).
-    const sample = (keyframes: Keyframe[], property: 'top' | 'filter', scrollTop: number) => {
-      const at = scrollTop / 1e7;
-      let index = keyframes.length - 1;
-      for (let i = 0; i < keyframes.length; i++) if ((keyframes[i].offset as number) > at) { index = i; break; }
-      const to = keyframes[index];
-      const from = keyframes[Math.max(0, index - 1)];
-      const value = (frame: Keyframe) => property === 'filter' ? Number.parseFloat(String(frame.filter).match(/opacity\(([\d.]+)\)/)![1])
-        : Number.parseFloat(String(frame.top));
-      if ((to.offset as number) <= at || from === to) return value(to);
-      const t = (at - (from.offset as number)) / ((to.offset as number) - (from.offset as number));
-      return value(from) + (value(to) - value(from)) * t;
-    };
-    // 90 is exactly A's pin point, where the model still has it in its natural place.
-    for (const scrollTop of [0, 89, 90, 90.5, 150, 330, 600, 950, 991, 1500, 2400]) {
-      const frame = pinnedPromptFrameAt(scrollTop, geometry, 0, options);
-      expect(sample(rowCall.keyframes, 'filter', scrollTop)).toBeCloseTo(frame ? 0 : 1, 6);
-      if (frame) expect(sample(slotCall.keyframes, 'top', scrollTop)).toBeCloseTo(frame.top, 4);
-    }
-    // Whether the copy is seen is never animated. WebKit can leave a scroll-driven opacity
-    // unpainted during wheel scrolling (the prompt vanished), and a discrete property could
-    // switch a hair before the pin point (the copy and its dismiss button showed while the
-    // original still owned the pin line). It follows the pin state instead (next test).
-    for (const call of calls.filter(call => call.element === slot)) {
-      expect(call.keyframes.every(frame => frame.opacity === undefined && frame.visibility === undefined)).toBe(true);
-    }
-    // Hiding the original never touches its opacity, which Chat animates for its arrival fade.
-    expect(rowCall.keyframes.every((frame: Keyframe) => frame.opacity === undefined)).toBe(true);
-    // Hidden by the animation alone: never by attribute, which would hide it from layout's
-    // point of view before its photo has painted.
-    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(false);
-    // At the very end of the scroll range the earlier prompt's original is back in view.
-    expect(sample(rowCall.keyframes, 'filter', 1e7)).toBe(1);
-    // The absolute position is animated by the browser. A scroll-driven compositor
-    // transform can be painted behind the incoming prompt's actual scroll position.
-    expect(slotCall.keyframes.every(frame => frame.transform === undefined)).toBe(true);
-    expect(slot.style.top).toBe('');
-    expect(slot.style.transform).toBe('');
-    const before = calls.length;
-    scrollTo(520);
-    expect(calls.length).toBe(before);
-    // The latest prompt holds its pinned state from its last keyframe on.
-    scrollTo(1400);
-    // The latest prompt holds its pinned position to the end of the range.
-    const latest = lastCall(call => call.element === slotFor('C'))!;
-    expect(latest.keyframes.at(-1)!.offset).toBe(1);
-  });
-
-  it('shows the copy, and hides an original without media, exactly while the model has it pinned', () => {
-    class FakeScrollTimeline { constructor(readonly options: unknown) {} }
-    (globalThis as { ScrollTimeline?: unknown }).ScrollTimeline = FakeScrollTimeline;
-    const animated: Element[] = [];
-    Element.prototype.animate = vi.fn(function (this: Element) { animated.push(this); return { cancel: vi.fn() } as unknown as Animation; }) as unknown as Element['animate'];
-    mount();
-    // A holds only text: its original is not animated. A scroll-driven filter runs on WebKit's
-    // compositor and hid the original a frame or two before the copy appeared, blanking the
-    // prompt on large wheel steps; the pin state switches both in the same frame.
-    expect(animated).not.toContain(rows.get('A'));
-    // Fractional positions either side of A's pin point (90) and push-off (992), where a
-    // scroll-driven switch would land on either side depending on the browser's rounding.
-    for (const position of [0, 89.99, 90, 90.001, 90.4, 500, 991.99, 992, 992.01, 600, 90.001, 90, 13]) {
-      scrollTo(position);
-      const pinned = !!pinnedPromptFrameAt(position, geometry, 0, options);
-      const slot = slotFor('A');
-      expect(slot?.hasAttribute('data-pinned') ?? false, `copy at ${position}`).toBe(pinned);
-      if (slot) expect(slot.hasAttribute('inert'), `inert at ${position}`).toBe(!pinned);
-      expect(rows.get('A')!.hasAttribute('data-pinned-original'), `original at ${position}`).toBe(pinned);
-    }
-  });
-
-  it('copies an original that changes while pinned without its hiding attribute, then repins it shown', async () => {
-    class FakeScrollTimeline { constructor(readonly options: unknown) {} }
-    (globalThis as { ScrollTimeline?: unknown }).ScrollTimeline = FakeScrollTimeline;
-    Element.prototype.animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation) as unknown as Element['animate'];
-    const caption = document.createElement('span');
-    caption.textContent = 'First caption';
-    rows.get('A')!.append(caption);
-    mount();
-    scrollTo(500);
-    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(true);
-    // A host's renderMessage child updates while A is pinned: the copy is made again from the
-    // original, which still carries the attribute that hides it.
-    caption.textContent = 'Updated caption';
-    await act(async () => { await Promise.resolve(); });
-    scrollTo(0);
-    scrollTo(500);
-    const copy = slotFor('A')!.querySelector<HTMLElement>('.tb-chat-pinned-full > .tb-chat-pinned-copy')!;
-    expect(copy.textContent).toContain('Updated caption');
-    expect(copy.hasAttribute('data-pinned-original')).toBe(false);
-    expect(copy.querySelector('[data-pinned-original]')).toBeNull();
-  });
-
-  it('switches an original to its animation when it gains media, and gives it back', () => {
-    class FakeScrollTimeline { constructor(readonly options: unknown) {} }
-    (globalThis as { ScrollTimeline?: unknown }).ScrollTimeline = FakeScrollTimeline;
-    const animated: Element[] = [];
-    Element.prototype.animate = vi.fn(function (this: Element) { animated.push(this); return { cancel: vi.fn() } as unknown as Animation; }) as unknown as Element['animate'];
-    observeResizes();
-    const result = mount();
-    scrollTo(500);
-    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(true);
-    // A photo arrives in A while it is pinned: from the next layout pass it is hidden by its
-    // animation, and the attribute is removed.
-    rows.get('A')!.append(document.createElement('img'));
-    act(() => {
-      for (const callback of (globalThis as { __pinTestObservers?: ResizeObserverCallback[] }).__pinTestObservers ?? []) callback([], {} as ResizeObserver);
-    });
-    expect(animated).toContain(rows.get('A'));
-    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(false);
-    result.unmount();
-    expect(rows.get('A')!.hasAttribute('data-pinned-original')).toBe(false);
-  });
-});
-
-describe('scroll-pinned prompt styles', () => {
+describe('pinned prompt styles', () => {
   const css = readFileSync(resolve(import.meta.dirname, '../src/style.css'), 'utf8');
   const rule = (selector: string) => {
-    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    const start = css.indexOf(`\n${selector} {`);
+    expect(start).toBeGreaterThanOrEqual(0);
+    return css.slice(start, css.indexOf('}', start));
   };
 
-  it('shows a copy only while pinned, and nothing inside a waiting copy', () => {
-    expect(rule('.tb-chat-pinned-slot')).toMatch(/visibility:\s*hidden/);
-    expect(rule('.tb-chat-pinned-slot')).not.toMatch(/opacity/);
-    expect(rule('.tb-chat-pinned-slot[data-pinned]')).toMatch(/visibility:\s*visible/);
-    // A copied message can set its own visibility, on an element or a generated ::after box
-    // (a host's renderMessage, for one); a waiting copy must paint none of it. Opacity on the
-    // copy as a whole covers both, where a descendant visibility rule cannot reach pseudo-elements.
-    expect(rule('.tb-chat-pinned-slot:not([data-pinned])')).toMatch(/opacity:\s*0\s*;/);
-    expect(css).not.toMatch(/\.tb-chat-pinned-slot:not\(\[data-pinned\]\)\s+\*/);
-    // Never animated: the copy's own keyframes carry position only (see above).
-    expect(rule('.tb-chat-pinned-slot[data-pinned]')).not.toMatch(/opacity/);
-    expect(rule('.tb-chat-bubble[data-pinned-original]')).toMatch(/filter:\s*opacity\(0\)/);
+  it('puts the line cap on the card\'s own text, so nothing pinned can be taller', () => {
+    const text = rule('.tb-chat-pinned-summary-text');
+    expect(text).toContain('-webkit-line-clamp: var(--tb-chat-pin-lines, 2)');
+    expect(text).toContain('max-height: calc(var(--tb-chat-pin-lines, 2) * 1lh)');
+    expect(text).toContain('overflow: hidden');
+  });
+
+  it('leaves placement to the browser: a sticky box under the row\'s content, with nothing animated', () => {
+    const card = rule('.tb-chat-pinned-card');
+    expect(card).toContain('position: sticky');
+    expect(card).toContain('top: calc(var(--tb-chat-pin-line, 10px) - var(--tb-chat-viewport-padding-top, 0px))');
+    expect(card).not.toMatch(/transition|animation|visibility/);
+    expect(css.slice(css.lastIndexOf('\n.tb-chat-pinned-rail {'))).toMatch(/^\n\.tb-chat-pinned-rail \{[^}]*z-index: -1;/);
+    expect(rule('.tb-chat-bubble:has(> .tb-chat-pinned-rail)')).toContain('transition: none');
+    const source = readFileSync(resolve(import.meta.dirname, '../src/ScrollPinnedPrompts.tsx'), 'utf8');
+    // Script writes one number per prompt and nothing that places, clips or animates.
+    expect(source).not.toMatch(/\.animate\(|ScrollTimeline|cloneNode|clip-path|style\.(transform|top|left|height)\s*=/);
+  });
+
+  it('locks the top edge with one fixed cut of the transcript, and rounds it with layers the browser holds', () => {
+    // A static shape on the scroller: it takes the pin line and nothing that changes with the scroll.
+    expect(css).toContain('\n  .tb-chat-viewport[data-pinned-prompts] { clip-path: inset(var(--tb-chat-pin-line, 0px) 0 0 0); }');
+    // The row keeps its surface and border colour as values and paints neither, nor its shadow.
+    const row = rule('.tb-chat-bubble:has(> .tb-chat-pinned-rail)');
+    expect(row).toContain('background-size: 0 0');
+    expect(row).toContain('border-image: linear-gradient(transparent, transparent) 1');
+    expect(row).toContain('box-shadow: none');
+    // Its surface: a face held at the pin line like the box, inside a clip that is the row's own box.
+    const clip = rule('.tb-chat-pinned-surface');
+    expect(clip).toContain('overflow: clip');
+    expect(clip).toContain('background: inherit');
+    const held = rule('.tb-chat-pinned-outline > div > div');
+    expect(held).toContain('position: sticky');
+    expect(held).toContain('top: calc(var(--tb-chat-pin-line, 10px) - var(--tb-chat-viewport-padding-top, 0px))');
+    expect(rule('.tb-chat-pinned-surface > div > div')).toContain('background-size: auto');
+    // Its border and shadow: held the same way above the bottom corners, in the row's own place at them.
+    const outline = rule('.tb-chat-pinned-outline > div > div,\n.tb-chat-pinned-outline-end > div');
+    expect(outline).toContain('border-color: inherit');
+    expect(outline).toContain('box-shadow: var(--tb-chat-pinned-shadow,');
+    // The corners are cut out, not covered: nothing here paints the page's colour.
+    const section = css.slice(css.indexOf('/* Scroll-pinned prompts'), css.indexOf('\n.tb-chat-scroll-latest {'));
+    expect(section.length).toBeGreaterThan(2000);
+    expect(section).not.toContain('var(--tb-chat-background)');
+    // No rule moves a row, and none clips one.
+    expect(css).not.toMatch(/\.tb-chat-bubble[^{]*pinned[^{]*\{[^}]*(clip-path|transform|translate)/);
+  });
+
+  it('draws the whole look from one number: the prompt\'s content fades out, then its summary fades in', () => {
+    // First half of the ease for the one, second half for the other: never both at once.
+    expect(rule('.tb-chat-bubble:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail)'))
+      .toContain('opacity: clamp(0, calc(1 - 2 * var(--tb-chat-pin-ease, 0)), 1)');
+    expect(rule('.tb-chat-pinned-summary-text')).toContain('opacity: clamp(0, calc(2 * var(--tb-chat-pin-ease, 0) - 1), 1)');
+    for (let ease = 0; ease <= 1; ease += .05) {
+      const content = Math.min(1, Math.max(0, 1 - 2 * ease));
+      const summary = Math.min(1, Math.max(0, 2 * ease - 1));
+      expect(content * summary).toBe(0);
+    }
+    // The box takes the bubble's surface only once it is pinned, and the prompt's own surface
+    // goes in the same step; the prompt is never taken out of the page.
+    const pinned = rule('.tb-chat-pinned-card[data-pinned]');
+    expect(pinned).toContain('var(--tb-chat-human-surface)');
+    expect(pinned).toContain('var(--tb-chat-pinned-prompt-height, 100%)');
+    const pinnedRow = rule('.tb-chat-bubble[data-pinned-prompt]:has(> .tb-chat-pinned-rail)');
+    expect(pinnedRow).toContain('background: transparent');
+    expect(pinnedRow).toContain('--tb-chat-pinned-shadow: none');
+    expect(css).not.toContain('data-pinned-original');
+    expect(css).not.toMatch(/\.tb-chat-bubble[^{]*pinned[^{]*\{[^}]*(display: none|visibility: hidden)/);
   });
 });
