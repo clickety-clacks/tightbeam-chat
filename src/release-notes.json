@@ -4,7 +4,7 @@
     "items": [
       {
         "title": "Chat works with registered agent engines and providers",
-        "description": "Chat uses the engine and provider IDs supplied by the Gateway. It shows the running model only when the harness ID matches exactly. Existing model labels look the same. A conversation whose engine is disabled or unregistered still opens with its name and history, with the running-model label hidden."
+        "description": "Chat uses the engine and provider IDs supplied by the Gateway. It shows the running model only when the harness ID matches exactly. Existing model labels look the same. A conversation whose engine is disabled or unregistered still opens with its name and history. Chat hides the running-model label when the Gateway provides no valid matching reading."
       },
       {
         "title": "Verification",
