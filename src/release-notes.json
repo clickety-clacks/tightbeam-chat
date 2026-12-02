@@ -1,5 +1,20 @@
 [
   {
+    "version": "v0.1.138",
+    "items": [
+      {
+        "title": "Pinned prompts stay at the top as you scroll",
+        "description": "With scroll pinning enabled, the pinned prompt holds a steady top edge with true rounded-corner cutouts. As it shrinks, the old text fades out before a two-line summary fades in, or one line on narrow panes. Only the text summary pins, with photos represented as '[image]'. After you send, Chat still follows the reply as before."
+      },
+      {
+        "title": "WebKit verification and known limit",
+        "description": "During very fast scrolling (large mouse-wheel steps or trackpad flings), WebKit may briefly show a pinned prompt summary below the top of the conversation for one or two frames before it corrects itself; pinning was verified only in synthetic WebKit and iOS simulator testing, not on physical devices."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.137",
     "items": [
       {
