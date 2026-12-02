@@ -9,6 +9,7 @@ import {
   decodePublic019Notice, type Public019Channel, type Public019Host,
 } from '../src/public019';
 import { SessionNotFoundError, UnsupportedTargetError } from '../src/types';
+import { runningModelText } from '../src/runningModel';
 import { ToolHistoryUnavailableError } from '../src/toolHistory';
 import { TurnEventHistoryUnavailableError } from '../src/turnEvents';
 
@@ -420,6 +421,37 @@ describe('Gateway wire mapping and behavior checks', () => {
     candidate.host.fetch = async () => new Response(JSON.stringify({ error: { code: 'chat_gateway_unavailable' } }), { status: 404 });
     await expect(candidate.transport.readToolCalls!(sessionKey, { fromInclusive: 0 }, new AbortController().signal))
       .rejects.toThrow('No Gateway access is provisioned');
+  });
+
+  it('reads a session whose resident harness is disabled or unregistered like any other session', async () => {
+    // Harness registry handoff art_08429364: a disabled or unknown retained resident stays readable.
+    for (const [harness, provider, runningModel] of [
+      ['cursor', 'Disabled.Provider/2', undefined],
+      ['Archive.Adapter+7', 'Archive.Provider/1', null],
+      ['unregistered-harness', undefined, { id: 'model-x', label: 'Claude Opus 5.5', harness: 'claude' }],
+    ] as const) {
+      const candidate = setup();
+      const served = candidate.host.fetch;
+      candidate.host.fetch = async (path, init) => {
+        if (!path.endsWith('/version') && !path.includes('?') && !path.includes('/messages/')) {
+          return new Response(JSON.stringify({ schemaVersion: 1, resource: 'sessions', item: {
+            ...session, harness, ...(provider === undefined ? {} : { provider }),
+            ...(runningModel === undefined ? {} : { runningModel }),
+          } }), { status: 200 });
+        }
+        return served(path, init);
+      };
+      const runtime = createTightbeamAdapter(candidate.transport, candidate.profile).open(sessionKey);
+      await vi.waitFor(() => expect(runtime.getSnapshot().status).toBe('ready'));
+      const snapshot = runtime.getSnapshot();
+      expect(snapshot.records.map((record) => record.id)).toEqual(['m_1']);
+      expect(snapshot.agentDisplayName).toBe('Example agent');
+      expect(snapshot.session?.harness).toBe(harness);
+      expect(snapshot.session?.raw.provider).toBe(provider);
+      expect(snapshot.historyError).toBeUndefined();
+      expect(runningModelText(snapshot.session, sessionKey)).toBe('');
+      runtime.dispose();
+    }
   });
 
   it('reads ordered transitions while using a protocol-2 Firehose subscription', async () => {

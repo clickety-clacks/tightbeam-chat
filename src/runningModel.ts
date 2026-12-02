@@ -10,7 +10,9 @@ export function decodeRunningModel(value: unknown): RunningModel | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
   const id = typeof row.id === 'string' ? row.id.trim() : '';
-  const harness = typeof row.harness === 'string' ? row.harness.trim() : '';
+  // Harness IDs are opaque registry strings: keep their exact bytes so the
+  // match below never trims two different IDs into one. Blank means unknown.
+  const harness = typeof row.harness === 'string' && row.harness.trim() ? row.harness : '';
   if (!id || !harness) return null;
   const label = typeof row.label === 'string' && row.label.trim() ? row.label.trim() : null;
   return Object.freeze({ id, label, harness });
@@ -31,6 +33,7 @@ export function runningModelText(session: SessionRecord | undefined, sessionKey:
   const running = session?.runningModel;
   if (!session || session.sessionKey !== sessionKey || !running) return '';
   // A reading from a different harness than the record's is not trustworthy.
+  // Both sides are opaque Gateway strings, compared byte for byte.
   if (!session.harness || running.harness !== session.harness) return '';
   return running.label ? trimVendor(running.label) : running.id;
 }
