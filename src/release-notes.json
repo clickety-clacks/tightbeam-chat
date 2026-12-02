@@ -1,5 +1,21 @@
 [
   {
+    "version": "v0.1.137",
+    "items": [
+      {
+        "title": "Chat works with registered agent engines and providers",
+        "description": "Chat uses the engine and provider IDs supplied by the Gateway. It shows the running model only when the harness ID matches exactly. Existing model labels look the same. A conversation whose engine is disabled or unregistered still opens with its name and history. Chat hides the running-model label when the Gateway provides no valid matching reading."
+      },
+      {
+        "title": "Verification",
+        "description": "Tests use constructed Gateway fixtures. Verification against captured or live traffic from older and newer Gateways is still in progress."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "bd69652bd69e2c5c45f28a69c165362a4f14c52a", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.136",
     "items": [
       {
