@@ -111,7 +111,7 @@ function promptImages(row: HTMLElement): number {
 }
 
 /**
- * A pinned prompt is text only (Mike, i5088): each attached photo is an inline '[image]'
+ * A pinned prompt is text only (i5088): each attached photo is an inline '[image]'
  * placeholder after the text, inside the same line cap. A photo-only prompt is '[image]'.
  */
 export function fillPinnedSummary(element: HTMLElement, text: string, images: number): void {
