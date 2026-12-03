@@ -2998,6 +2998,12 @@ describe('attachment submission recovery', () => {
     }
   });
 
+  // Attachment preparation reads blobs, which settle on real event-loop turns rather than on timers.
+  const fakeRetryTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  async function turns(until: () => boolean = () => false, limit = 50) {
+    for (let index = 0; index < limit && !until(); index++) await new Promise(resolve => setImmediate(resolve));
+  }
+
   it('retries a transient upload failure after 2, 8 and 20 seconds and attaches only the final reference', async () => {
     const cases = [
       new AttachmentUploadError('http-500', 'Attachment upload failed (HTTP 500): http-500', undefined, 500),
@@ -3019,20 +3025,24 @@ describe('attachment submission recovery', () => {
       const runtime = await ready(transport);
       const events: unknown[] = [];
       runtime.observeHostSend(correlation, event => events.push(event));
-      vi.useFakeTimers();
+      fakeRetryTimers();
       try {
         runtime.sendAttachments!('', [input('photo')], sendContext);
-        await vi.advanceTimersByTimeAsync(0);
+        await turns(() => attempts === 1, 1000);
         expect(attempts).toBe(1);
         await vi.advanceTimersByTimeAsync(1999);
+        await turns();
         expect(attempts).toBe(1);
         await vi.advanceTimersByTimeAsync(1);
+        await turns(() => attempts === 2);
         expect(attempts).toBe(2);
         await vi.advanceTimersByTimeAsync(8000);
+        await turns(() => attempts === 3);
         expect(attempts).toBe(3);
         expect(transport.submissions).toEqual([]);
         expect(runtime.getSnapshot().sends[0].status).not.toBe('failed');
         await vi.advanceTimersByTimeAsync(20000);
+        await turns(() => attempts === 4);
         expect(attempts).toBe(4);
       } finally {
         vi.useRealTimers();
@@ -3059,10 +3069,14 @@ describe('attachment submission recovery', () => {
     const runtime = await ready(transport);
     const events: unknown[] = [];
     runtime.observeHostSend(correlation, event => events.push(event));
-    vi.useFakeTimers();
+    fakeRetryTimers();
     try {
       runtime.sendAttachments!('', [input('photo')], context);
-      for (const delay of [0, 2000, 8000, 20000]) await vi.advanceTimersByTimeAsync(delay);
+      await turns(() => attempts === 1, 1000);
+      for (const [delay, attempt] of [[2000, 2], [8000, 3], [20000, 4]]) {
+        await vi.advanceTimersByTimeAsync(delay);
+        await turns(() => attempts === attempt);
+      }
     } finally {
       vi.useRealTimers();
     }
@@ -3106,12 +3120,13 @@ describe('attachment submission recovery', () => {
     const runtime = await ready(transport);
     const events: unknown[] = [];
     runtime.observeHostSend(correlation, event => events.push(event));
-    vi.useFakeTimers();
+    fakeRetryTimers();
     try {
       runtime.sendAttachments!('', [input('photo')], context);
-      await vi.advanceTimersByTimeAsync(0);
+      await turns(() => attempts === 1, 1000);
       runtime.dispose();
       await vi.advanceTimersByTimeAsync(30_000);
+      await turns();
     } finally {
       vi.useRealTimers();
     }
