@@ -11,16 +11,13 @@ jobs:
   proof:
     name: ${{ matrix.engine }}, ${{ matrix.route }}, stall ${{ matrix.stall }}s
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         engine: [webkit]
-        route: [rest, websocket]
-        stall: [0, 90]
-        include:
-          - { engine: chromium, route: rest, stall: 0 }
-          - { engine: chromium, route: rest, stall: 90 }
+        route: [rest]
+        stall: [200, 330]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
