@@ -121,6 +121,22 @@ c.execute('BEGIN EXCLUSIVE'); print('locked', flush=True); time.sleep(${stallSec
   path.join(base, 'state.db')], {}, 'stall.log');
 }
 
+// FORCE_UPLOAD_500 lets the first N uploads reach the scratch Gateway, which stores the file, then replaces
+// each reply with a bare 500, as the stalled live Gateway answered.
+const forcedUpload500s = Number(process.env.FORCE_UPLOAD_500 ?? 0);
+const forcedUploads = [];
+async function storedAssets() {
+  try {
+    const { stdout } = await run('python3', ['-c', `import sqlite3,sys,json
+c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro', uri=True)
+out={}
+for (t,) in c.execute("select name from sqlite_master where type='table' and name like '%asset%'"):
+  out[t]=c.execute('select count(*) from "'+t+'"').fetchone()[0]
+print(json.dumps(out))`, path.join(base, 'state.db')]);
+    return JSON.parse(stdout);
+  } catch (error) { return String(error?.message ?? error).slice(0, 400); }
+}
+
 // Stand-in OpenAI-compatible model with image input. Records every request, with inline data shortened.
 const modelRequests = [];
 // Keeps text whole; shortens only inline data (long runs with no spaces, such as base64 image bytes).
@@ -188,6 +204,14 @@ async function openBrowser() {
     });
   }
   page = await context.newPage();
+  if (forcedUpload500s) {
+    await page.route(url => new URL(url).pathname.startsWith('/__chat/upload'), async route => {
+      if (forcedUploads.length >= forcedUpload500s) return route.continue();
+      const upstream = await route.fetch();
+      forcedUploads.push({ at: new Date().toISOString(), upstreamStatus: upstream.status(), upstreamBody: (await upstream.text()).slice(0, 400) });
+      await route.fulfill({ status: 500, body: '' });
+    });
+  }
   page.on('console', message => consoleLines.push(`${message.type()}: ${message.text()}`.slice(0, 600)));
   page.on('pageerror', error => consoleLines.push(`exception: ${error.message}`.slice(0, 600)));
   page.on('request', request => {
@@ -325,6 +349,8 @@ try {
     }
     outcome.chatTraffic = [...traffic];
     outcome.stallStarted = stallStarted;
+    outcome.forcedUploads = [...forcedUploads];
+    outcome.storedAssets = await storedAssets();
     outcome.hostEventsAll = await page.evaluate(() => window.__hostEvents).catch(() => undefined);
     outcome.modelReceived = modelRequests.slice(requestsBefore);
     // Every file sent must be named in what the model received, not just any attachment.
@@ -337,7 +363,7 @@ try {
     try { await page.screenshot({ path: path.join(outDir, `${item.name}.png`) }); } catch { /* no page */ }
     results.push(outcome);
     process.stdout.write(`${JSON.stringify({ case: item.name, composer, hostEvents: outcome.hostEvents?.map(e => `${e.event}${e.reason ? `/${e.reason}` : ''}${e.detail ? `/${e.detail}` : ''}`), delivered: outcome.delivered, error: outcome.error,
-      missing: outcome.missingFiles, peakMiB: outcome.peakBrowserRssMiB, bytes: outcome.photoBytes, traffic: outcome.chatTraffic.map(t => `${t.method} ${t.url.split('?')[0]} ${t.status ?? t.failed}`),
+      missing: outcome.missingFiles, forced: outcome.forcedUploads.length, stored: outcome.storedAssets, peakMiB: outcome.peakBrowserRssMiB, bytes: outcome.photoBytes, traffic: outcome.chatTraffic.map(t => `${t.method} ${t.url.split('?')[0]} ${t.status ?? t.failed}`),
       after: outcome.afterSend && { sends: outcome.afterSend.attachmentSends, errors: outcome.afterSend.composerErrors } })}\n`);
     await load();
   }
