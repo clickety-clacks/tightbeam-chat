@@ -1973,6 +1973,54 @@ describe('framework-independent runtime', () => {
     }
   });
 
+  it('keeps a send unconfirmed when a re-ask after a database timeout is refused', async () => {
+    const transport = new ControlledTransport();
+    const answers: HumanSendResult[] = [
+      { outcome: 'retryable', reason: 'db_timeout' },
+      { outcome: 'refused', reason: 'client_message_conflict' },
+    ];
+    transport.nextSend = async () => answers.shift()!;
+    const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
+    await runtime.rebuild();
+    vi.useFakeTimers();
+    try {
+      const id = runtime.send('Sample image upload')!;
+      const signals: unknown[] = [];
+      runtime.observeHostSend(id, (signal) => signals.push(signal));
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.submissions).toHaveLength(2);
+      expect(transport.submissions[1]).toEqual(transport.submissions[0]);
+      // The first attempt may have been recorded, so the later refusal must not say it was not sent.
+      expect(runtime.getSnapshot().sends.find((send) => send.clientMessageId === id)).toMatchObject({
+        status: 'uncertain', reason: 'db_timeout', reconciled: false,
+      });
+      expect(signals).toEqual([{ kind: 'uncertain', reason: 'ack-lost' }]);
+    } finally {
+      runtime.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('still reports a refusal with no earlier unconfirmed attempt as not sent', async () => {
+    const transport = new ControlledTransport();
+    transport.nextSend = async () => ({ outcome: 'refused', reason: 'invalid_message' });
+    const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
+    await runtime.rebuild();
+    try {
+      const id = runtime.send('Sample image upload')!;
+      const signals: unknown[] = [];
+      runtime.observeHostSend(id, (signal) => signals.push(signal));
+      await vi.waitFor(() => expect(runtime.getSnapshot().sends.find((send) => send.clientMessageId === id))
+        .toMatchObject({ status: 'failed', reason: 'invalid_message' }));
+      expect(transport.submissions).toHaveLength(1);
+      expect(signals).toEqual([{ kind: 'failed', reason: 'refused', detail: 'invalid_message' }]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
   it('ends repeated connection failures as uncertain after a bounded number of exact retries', async () => {
     const transport = new ControlledTransport();
     transport.nextSend = async () => ({ outcome: 'unreachable', reason: 'Not connected to the server.' });

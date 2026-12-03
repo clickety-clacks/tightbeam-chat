@@ -2382,6 +2382,8 @@ class SessionRuntime implements ChatRuntime {
       let result: HumanSendResult;
       let retryDelayMs = humanSendRetryInitialDelayMs;
       let attempts = 0;
+      // Set once an attempt reached the Gateway without a confirmed answer; that attempt may have been recorded.
+      let unconfirmedReason: string | undefined;
       while (true) {
         attempts++;
         try {
@@ -2418,6 +2420,12 @@ class SessionRuntime implements ChatRuntime {
           result = { outcome: 'accepted' };
           break;
         }
+        // A refusal of a re-ask does not show the earlier, unconfirmed attempt was not recorded. Keep it unknown
+        // until canonical history or a correlated receipt settles it, so the prompt is never falsely shown as not sent.
+        if (result.outcome === 'refused' && unconfirmedReason !== undefined) {
+          result = { outcome: 'uncertain', reason: unconfirmedReason };
+        }
+        if (result.outcome === 'retryable') unconfirmedReason = result.reason ?? 'unconfirmed';
         if (submission.attachments?.length && result.outcome === 'uncertain') {
           // The post may exist. Refresh canonical state, then require an explicit
           // same-manifest retry if the bounded slice cannot establish acceptance.
