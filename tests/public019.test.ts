@@ -1730,6 +1730,25 @@ describe('Gateway wire mapping and behavior checks', () => {
       .resolves.toEqual({ outcome: 'retryable', reason: 'gateway_unavailable' });
   });
 
+  it.each([[400, 'db_timeout'], [400, 'db_overloaded'], [409, 'busy'], [503, 'db_timeout'], [503, 'db_overloaded']])(
+    'retries a photo post the Gateway answers with HTTP %i %s instead of reporting it not sent', async (status, code) => {
+      const candidate = setup();
+      candidate.dispatchResponses.push(new Response(JSON.stringify({ error: { code, message: 'database operation timed out' } }),
+        { status }));
+      await expect(candidate.transport.sendHuman({ sessionKey, deviceId: 'device-1', clientMessageId: `c_transient_${status}_${code}`,
+        content: 'Sample image upload',
+        attachments: [{ assetId: 'asset-photo', mimeType: 'image/jpeg', filename: 'photo.jpg', size: 944_508 }] },
+      new AbortController().signal)).resolves.toEqual({ outcome: 'retryable', reason: code });
+    });
+
+  it('still reports an ordinary 400 refusal as not sent', async () => {
+    const candidate = setup();
+    candidate.dispatchResponses.push(new Response(JSON.stringify({ error: { code: 'invalid_message' } }), { status: 400 }));
+    await expect(candidate.transport.sendHuman({ sessionKey, deviceId: 'device-1', clientMessageId: 'c_plain_refusal',
+      content: 'Sample image upload' }, new AbortController().signal))
+      .resolves.toMatchObject({ outcome: 'refused', reason: 'invalid_message' });
+  });
+
   it('decodes a correlated post-time over-limit refusal without weakening its stable code', async () => {
     const candidate = setup();
     const submission = { sessionKey, deviceId: 'device-1', clientMessageId: 'c_post_over_limit', content: 'inspect',

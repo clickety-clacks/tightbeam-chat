@@ -620,6 +620,9 @@ function checkedBaseUrl(raw: string): string {
   return url.href.replace(/\/$/, '');
 }
 
+/** Gateway codes for a database that is overloaded or timed out; they say retry, not refused. */
+const transientGatewayCodes = new Set(['db_overloaded', 'db_timeout', 'busy']);
+
 async function gatewayError(response: Response): Promise<{ code?: string; message?: string; sessionKey?: string;
   clientMessageId?: string; maxDeliverableAttachmentBytes?: number; offendingAssetIds?: unknown }> {
   try {
@@ -1607,6 +1610,9 @@ export function createPublic019Transport(config: Public019Config): { transport: 
         if (response.status === 413 && !overLimit && error.code !== 'attachment_over_limit') {
           return { outcome: 'refused', reason: 'payload_too_large' };
         }
+        // A Gateway whose database is overloaded or timed out has not refused the prompt, whatever status it
+        // sent with it: the same prompt can be sent again, so it is retried and never shown as not sent.
+        if (error.code && transientGatewayCodes.has(error.code)) return { outcome: 'retryable', reason: error.code };
         if (error.code && (response.status < 500 || definitiveRefusal.has(error.code))) {
           return withOverLimit(error.code);
         }
