@@ -8,7 +8,7 @@ import {
   createPublic019Transport, decodePublic019Message, decodePublic019Session, decodePublic019Turn, decodeRecordEvent, decodeToolCall, decodeTurnEvent,
   decodePublic019Notice, type Public019Channel, type Public019Host,
 } from '../src/public019';
-import { SessionNotFoundError, UnsupportedTargetError } from '../src/types';
+import { AttachmentUploadError, SessionNotFoundError, UnsupportedTargetError } from '../src/types';
 import { runningModelText } from '../src/runningModel';
 import { ToolHistoryUnavailableError } from '../src/toolHistory';
 import { TurnEventHistoryUnavailableError } from '../src/turnEvents';
@@ -1662,6 +1662,32 @@ describe('Gateway wire mapping and behavior checks', () => {
     const networkResult = (await candidate.transport.assessAttachments!(request, new AbortController().signal))!;
     expect(networkResult.attachments.map(row => row.assessment)).toEqual(['unknown', 'unknown']);
     candidate.host.fetch = unavailable;
+  });
+
+  it('reports an upload reply status, and a lost upload reply as upload-unreachable', async () => {
+    const candidate = setup();
+    const photo = { id: 'photo', filename: 'photo.jpg', bytes: new Blob(['jpeg'], { type: 'image/jpeg' }) };
+    const replies: Array<() => Promise<Response>> = [
+      async () => new Response('', { status: 500 }),
+      async () => new Response(JSON.stringify({ code: 'db_overloaded' }), { status: 503, headers: { 'Retry-After': '1' } }),
+      async () => new Response(JSON.stringify({ error: 'payload_too_large' }), { status: 413 }),
+      async () => { throw new TypeError('Failed to fetch'); },
+    ];
+    const fetch = candidate.host.fetch;
+    candidate.host.fetch = async (path, init) => new URL(path).pathname === '/upload' ? replies.shift()!() : fetch(path, init);
+    const failure = () => candidate.transport.uploadAttachment!(photo, new AbortController().signal).then(
+      () => undefined, (error: unknown) => error);
+    expect(await failure()).toMatchObject({ code: 'http-500', status: 500 });
+    expect(await failure()).toMatchObject({ code: 'db_overloaded', status: 503 });
+    expect(await failure()).toMatchObject({ code: 'payload_too_large', status: 413 });
+    const lost = await failure();
+    expect(lost).toBeInstanceOf(AttachmentUploadError);
+    expect(lost).toMatchObject({ code: 'upload-unreachable', status: undefined });
+
+    const cancelled = new AbortController();
+    const abort = new DOMException('The operation was aborted.', 'AbortError');
+    candidate.host.fetch = async () => { cancelled.abort(); throw abort; };
+    await expect(candidate.transport.uploadAttachment!(photo, cancelled.signal)).rejects.toBe(abort);
   });
 
   it('keeps dispatch error codes and treats malformed success bodies as uncertain', async () => {

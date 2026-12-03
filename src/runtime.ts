@@ -253,6 +253,14 @@ const hostCorrelationPattern = /^c_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0
 const humanSendRetryInitialDelayMs = 250;
 const humanSendRetryMaxDelayMs = 30_000;
 const humanSendMaxAutomaticAttempts = 3;
+/** Waits before each automatic attachment-upload retry; the last failure is reported. */
+const attachmentUploadRetryDelaysMs: readonly number[] = Object.freeze([2_000, 8_000, 20_000]);
+const transientUploadCodes = new Set(['db_overloaded', 'db_timeout', 'upload-unreachable']);
+/** A Gateway 5xx, a transient database refusal or a lost reply may succeed later; a 4xx refusal will not. */
+function isTransientUploadFailure(error: unknown): boolean {
+  if (!(error instanceof AttachmentUploadError)) return false;
+  return transientUploadCodes.has(error.code) || (error.status !== undefined && error.status >= 500);
+}
 /** Pace retries after an ambiguous REST send; a live request has no separate retry timer. */
 function waitForHumanSendRetry(signal: AbortSignal, delayMs: number): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
@@ -2301,9 +2309,8 @@ class SessionRuntime implements ChatRuntime {
         if (item.reference) continue;
         preparing = index;
         replaceItem(index, { status: 'uploading', error: undefined, errorCode: undefined });
-        if (!this.transport.uploadAttachment) throw new AttachmentUploadError('unavailable', 'Attachment upload is unavailable on this connection.');
-        const reference = await this.transport.uploadAttachment(item, controller.signal);
-        if (controller.signal.aborted || !this.checkIdentity()) return;
+        const reference = await this.uploadWithRetry(item, controller.signal);
+        if (reference === undefined || controller.signal.aborted || !this.checkIdentity()) return;
         if (reference.mimeType !== item.bytes.type || reference.filename !== item.filename ||
             reference.size !== item.bytes.size || !reference.assetId) {
           throw new AttachmentUploadError('reference-mismatch', 'Attachment upload returned a different type, filename or byte count.');
@@ -2372,6 +2379,24 @@ class SessionRuntime implements ChatRuntime {
         error instanceof AttachmentPreparationError ? 'image-unreadable' : 'upload-failed');
     } finally {
       if (this.sendControllers.get(id) === controller) this.sendControllers.delete(id);
+    }
+  }
+
+  /**
+   * Uploads one attachment, retrying a transient failure after each delay in
+   * attachmentUploadRetryDelaysMs. Only the reference from the attempt that
+   * succeeded is used, so a copy stored before a lost reply is never attached.
+   * Returns undefined when the send is cancelled while waiting.
+   */
+  private async uploadWithRetry(item: AttachmentInput, signal: AbortSignal): Promise<AttachmentReference | undefined> {
+    if (!this.transport.uploadAttachment) throw new AttachmentUploadError('unavailable', 'Attachment upload is unavailable on this connection.');
+    for (let retry = 0; ; retry++) {
+      try {
+        return await this.transport.uploadAttachment(item, signal);
+      } catch (error) {
+        if (signal.aborted || retry >= attachmentUploadRetryDelaysMs.length || !isTransientUploadFailure(error)) throw error;
+      }
+      if (!await waitForHumanSendRetry(signal, attachmentUploadRetryDelaysMs[retry])) return undefined;
     }
   }
 

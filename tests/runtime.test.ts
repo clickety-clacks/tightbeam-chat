@@ -2998,6 +2998,127 @@ describe('attachment submission recovery', () => {
     }
   });
 
+  it('retries a transient upload failure after 2, 8 and 20 seconds and attaches only the final reference', async () => {
+    const cases = [
+      new AttachmentUploadError('http-500', 'Attachment upload failed (HTTP 500): http-500', undefined, 500),
+      new AttachmentUploadError('db_overloaded', 'Attachment upload failed (HTTP 503): db_overloaded', undefined, 503),
+      new AttachmentUploadError('db_timeout', 'Attachment upload failed (HTTP 503): db_timeout', undefined, 503),
+      new AttachmentUploadError('upload-unreachable', 'Attachment upload got no reply: Failed to fetch'),
+    ];
+    // The web composer sends without a host context; Tuner's composer sends with one.
+    for (const [failure, sendContext] of cases.flatMap(failure => [[failure, undefined], [failure, context]] as const)) {
+      const transport = new AttachmentsTransport();
+      const upload = transport.uploadAttachment;
+      let attempts = 0;
+      transport.uploadAttachment = async (item, signal) => {
+        const stored = await upload(item, signal);
+        // Each attempt stores a distinct asset, as a lost reply would leave behind.
+        if (++attempts < 4) throw failure;
+        return { ...stored, assetId: 'asset_final' };
+      };
+      const runtime = await ready(transport);
+      const events: unknown[] = [];
+      runtime.observeHostSend(correlation, event => events.push(event));
+      vi.useFakeTimers();
+      try {
+        runtime.sendAttachments!('', [input('photo')], sendContext);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(attempts).toBe(1);
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(attempts).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(attempts).toBe(2);
+        await vi.advanceTimersByTimeAsync(8000);
+        expect(attempts).toBe(3);
+        expect(transport.submissions).toEqual([]);
+        expect(runtime.getSnapshot().sends[0].status).not.toBe('failed');
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(attempts).toBe(4);
+      } finally {
+        vi.useRealTimers();
+      }
+      await vi.waitFor(() => expect(runtime.getSnapshot().sends[0].status).toBe('accepted'));
+      if (sendContext) expect(events.at(-1)).toEqual({ kind: 'accepted' });
+      expect(events.some(event => (event as { kind: string }).kind === 'failed')).toBe(false);
+      expect(transport.submissions).toHaveLength(1);
+      expect(transport.submissions[0].attachments?.map(item => item.assetId)).toEqual(['asset_final']);
+      runtime.dispose();
+    }
+  });
+
+  it('fails truthfully after the last upload retry, and a later Retry uploads again', async () => {
+    const transport = new AttachmentsTransport();
+    const upload = transport.uploadAttachment;
+    let failing = true;
+    let attempts = 0;
+    transport.uploadAttachment = async (item, signal) => {
+      attempts++;
+      if (failing) throw new AttachmentUploadError('http-500', 'Attachment upload failed (HTTP 500): http-500', undefined, 500);
+      return upload(item, signal);
+    };
+    const runtime = await ready(transport);
+    const events: unknown[] = [];
+    runtime.observeHostSend(correlation, event => events.push(event));
+    vi.useFakeTimers();
+    try {
+      runtime.sendAttachments!('', [input('photo')], context);
+      for (const delay of [0, 2000, 8000, 20000]) await vi.advanceTimersByTimeAsync(delay);
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(events).toEqual([{ kind: 'failed', reason: 'upload-failed', detail: 'http-500', attachmentIndex: 0 }]));
+    expect(attempts).toBe(4);
+    expect(transport.submissions).toEqual([]);
+    expect(runtime.getSnapshot().sends[0]).toMatchObject({ status: 'failed', postSubmitted: false,
+      attachmentFailure: { reason: 'upload-failed', detail: 'http-500' } });
+    failing = false;
+    await runtime.retryAttachmentSend!(correlation, { ...context, hostSend: { ...context.hostSend, attempt: 2 } });
+    expect(attempts).toBe(5);
+    expect(transport.submissions).toHaveLength(1);
+    expect(events.at(-1)).toEqual({ kind: 'accepted' });
+    runtime.dispose();
+  });
+
+  it('never retries a 4xx upload refusal such as too large', async () => {
+    const transport = new AttachmentsTransport();
+    let attempts = 0;
+    transport.uploadAttachment = async () => {
+      attempts++;
+      throw new AttachmentUploadError('payload_too_large', 'Attachment upload failed (HTTP 413): payload_too_large', undefined, 413);
+    };
+    const runtime = await ready(transport);
+    const events: unknown[] = [];
+    runtime.observeHostSend(correlation, event => events.push(event));
+    runtime.sendAttachments!('', [input('photo')], context);
+    await vi.waitFor(() => expect(events).toEqual([{ kind: 'failed', reason: 'upload-failed', detail: 'payload_too_large', attachmentIndex: 0 }]));
+    expect(attempts).toBe(1);
+    expect(transport.submissions).toEqual([]);
+    runtime.dispose();
+  });
+
+  it('stops waiting to retry an upload when the send is cancelled', async () => {
+    const transport = new AttachmentsTransport();
+    let attempts = 0;
+    transport.uploadAttachment = async () => {
+      attempts++;
+      throw new AttachmentUploadError('db_overloaded', 'Attachment upload failed (HTTP 503): db_overloaded', undefined, 503);
+    };
+    const runtime = await ready(transport);
+    const events: unknown[] = [];
+    runtime.observeHostSend(correlation, event => events.push(event));
+    vi.useFakeTimers();
+    try {
+      runtime.sendAttachments!('', [input('photo')], context);
+      await vi.advanceTimersByTimeAsync(0);
+      runtime.dispose();
+      await vi.advanceTimersByTimeAsync(30_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(attempts).toBe(1);
+    expect(transport.submissions).toEqual([]);
+  });
+
   it('reconciles REST attachment sends only by response message ID, send identity, and ordered references', async () => {
     const transport = new AttachmentsTransport();
     transport.nextSend = async () => ({ outcome: 'accepted', messageId: 'm_named' });
