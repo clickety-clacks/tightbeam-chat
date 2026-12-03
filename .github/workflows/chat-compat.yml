@@ -94,6 +94,20 @@ jobs:
           jq -e '.passed == true' compat-result/result.json
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
+      - name: Send photos and files over each send route and from each composer
+        run: |
+          npm install --prefix tools --no-audit --no-fund playwright@1.65.2
+          status=0
+          for route in rest websocket; do
+            for composer in web host; do
+              node scripts/compat/attachments.mjs tightbeam chat-app "compat-result/attachments-$route-$composer" \
+                "$route" chrome "$composer" || status=1
+            done
+          done
+          exit $status
+        env:
+          COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
+          COMPAT_TOOLS_DIR: ${{ github.workspace }}/tools
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

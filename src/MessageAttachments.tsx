@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { formatVisibleIds } from './activityPresentation';
+import { isPaddedBase64 } from './base64';
 import './messageAttachments.css';
 
 export interface ImageAttachmentReference {
@@ -56,8 +57,7 @@ function imageAttachment(value: unknown): ImageAttachment | undefined {
       dataUrlMatch[2].length > 0 && dataUrlMatch[2].length % 4 === 0) {
     src = directDataUrl;
   } else if (typeof item.data === 'string' && mediaType && item.data.length > 0 &&
-      item.data.length % 4 === 0 &&
-      /^(?:[a-z0-9+/]{4})*(?:[a-z0-9+/]{2}==|[a-z0-9+/]{3}=)?$/i.test(item.data)) {
+      isPaddedBase64(item.data)) {
     src = 'data:' + mediaType + ';base64,' + item.data;
   }
 

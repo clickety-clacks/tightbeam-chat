@@ -1471,6 +1471,27 @@ describe('native photo host commands', () => {
     expect(events.some(e => e.event === 'rejected')).toBe(false);
   });
 
+  it('uploads a camera-sized native photo instead of rejecting it', async () => {
+    // Several megabytes of base64, as a phone photo handed over by the host is.
+    stubImagePreparation();
+    const transport = new PhotoTransport();
+    transport.nextSend = async submission => {
+      const row = transport.addCanonical(submission);
+      return { outcome: 'accepted', messageId: row.id };
+    };
+    const events: HostComposerEvent[] = [];
+    installDeclaration(events);
+    openChat(transport, 'photo-session');
+    const ready = await waitForReady(events, 'photo-session');
+    const data = `iVBORw0KGgo${'A'.repeat(12_000_001)}`;
+    act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'camera photo',
+      attachments: [{ filename: 'camera.png', mimeType: 'image/png', data }] }));
+    expect(events.some(e => e.event === 'rejected')).toBe(false);
+    await waitFor(() => expect(events.some(e => e.event === 'delivered')).toBe(true), { timeout: 20_000 });
+    expect(transport.uploads).toHaveLength(1);
+    expect(transport.submissions[0]).toMatchObject({ content: 'camera photo', clientMessageId: correlation });
+  }, 60_000);
+
   it('negotiates files, sends a mixed attachment manifest and restores it in order', async () => {
     stubImagePreparation();
     const file = { filename: 'document.txt', mimeType: 'text/plain', data: 'aGVsbG8=' };

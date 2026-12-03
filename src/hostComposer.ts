@@ -1,6 +1,7 @@
 import type { AttachmentCapabilities, AttachmentInput, ChatRuntime, HostSendSignal, RuntimeState } from './types';
 import { isSettingsCommand } from './settingsCommand';
 import { newUuid } from './uuid';
+import { isPaddedBase64 } from './base64';
 import { composerModelText } from './runningModel';
 
 /** Public, fixed in-page names for host-composer protocol version 1. */
@@ -475,7 +476,7 @@ export class HostComposerBridge {
             ? !/^[a-z0-9!#$&^_.+%-]+\/[a-z0-9!#$&^_.+%-]+$/i.test(item.mimeType)
             : !photos?.mediaTypes?.includes(item.mimeType)) ||
           typeof item.data !== 'string' || !item.data.length ||
-          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.data)) throw new Error('Invalid attachment.');
+          !isPaddedBase64(item.data)) throw new Error('Invalid attachment.');
       const binary = atob(item.data);
       if (!binary.length || btoa(binary) !== item.data) throw new Error('Invalid attachment bytes.');
       const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
