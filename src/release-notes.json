@@ -1,5 +1,20 @@
 [
   {
+    "version": "v0.1.141",
+    "items": [
+      {
+        "title": "Chat retries temporary attachment upload failures",
+        "description": "In Chat’s composer and in Tuner, photo and file uploads retry automatically after 2, 8 and 20 seconds when the server has a temporary error, the database is overloaded or times out, or no reply arrives. If all attempts fail, Chat reports the message as unsent. Each file is attached only once. Chat reports refusals such as a file being too large without retrying."
+      },
+      {
+        "title": "Leaving the page stops pending retries",
+        "description": "In the browser, leaving the page cancels pending upload retries and keeps the draft for a manual Retry. Chat does not send it automatically later. Covered by unit, runtime and isolated WebKit tests. Physical iPhone behavior was not tested."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.140",
     "items": [
       {
