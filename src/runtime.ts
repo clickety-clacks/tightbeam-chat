@@ -346,6 +346,10 @@ class SessionRuntime implements ChatRuntime {
   private generation = 0;
   private disposed = false;
   private wasBackgrounded = typeof document !== 'undefined' && document.visibilityState !== 'visible';
+  /** Set between pagehide and pageshow. */
+  private pageHidden = false;
+  /** Sends waiting to retry an upload, with the failure to report if the wait is cancelled. */
+  private readonly uploadRetryWaits = new Map<string, { readonly error: AttachmentUploadError; readonly index: number }>();
   private lastBrowserRecoveryAt: number | undefined;
   private initializing = false;
   private restoreDepth = 0;
@@ -435,9 +439,22 @@ class SessionRuntime implements ChatRuntime {
     this.restartIfFeedIsUnconfirmed();
   };
 
-  private readonly onPageHide = (): void => { this.wasBackgrounded = true; };
+  private readonly onPageHide = (): void => {
+    this.wasBackgrounded = true;
+    this.pageHidden = true;
+    // A web send has no host to resume it, so a hidden page must not upload or
+    // post later on its own. Its failed entry keeps the files for Retry.
+    for (const [id, wait] of [...this.uploadRetryWaits]) {
+      if (this.state.sends.find(send => send.clientMessageId === id)?.hostSend) continue;
+      this.uploadRetryWaits.delete(id);
+      this.sendControllers.get(id)?.abort();
+      this.sendControllers.delete(id);
+      this.failAttachment(id, wait.error.code, errorText(wait.error), wait.index);
+    }
+  };
 
   private readonly onPageShow = (): void => {
+    this.pageHidden = false;
     if (typeof document === 'undefined' || document.visibilityState !== 'visible' || !this.wasBackgrounded) return;
     this.wasBackgrounded = false;
     this.restartIfFeedIsUnconfirmed();
@@ -2309,7 +2326,7 @@ class SessionRuntime implements ChatRuntime {
         if (item.reference) continue;
         preparing = index;
         replaceItem(index, { status: 'uploading', error: undefined, errorCode: undefined });
-        const reference = await this.uploadWithRetry(item, controller.signal);
+        const reference = await this.uploadWithRetry(id, index, item, controller.signal);
         if (reference === undefined || controller.signal.aborted || !this.checkIdentity()) return;
         if (reference.mimeType !== item.bytes.type || reference.filename !== item.filename ||
             reference.size !== item.bytes.size || !reference.assetId) {
@@ -2388,15 +2405,25 @@ class SessionRuntime implements ChatRuntime {
    * succeeded is used, so a copy stored before a lost reply is never attached.
    * Returns undefined when the send is cancelled while waiting.
    */
-  private async uploadWithRetry(item: AttachmentInput, signal: AbortSignal): Promise<AttachmentReference | undefined> {
+  private async uploadWithRetry(id: string, index: number, item: AttachmentInput,
+    signal: AbortSignal): Promise<AttachmentReference | undefined> {
     if (!this.transport.uploadAttachment) throw new AttachmentUploadError('unavailable', 'Attachment upload is unavailable on this connection.');
+    const web = () => !this.state.sends.find(send => send.clientMessageId === id)?.hostSend;
     for (let retry = 0; ; retry++) {
+      let failure: AttachmentUploadError;
       try {
         return await this.transport.uploadAttachment(item, signal);
       } catch (error) {
-        if (signal.aborted || retry >= attachmentUploadRetryDelaysMs.length || !isTransientUploadFailure(error)) throw error;
+        if (signal.aborted || retry >= attachmentUploadRetryDelaysMs.length || !isTransientUploadFailure(error) ||
+            (this.pageHidden && web())) throw error;
+        failure = error as AttachmentUploadError;
       }
-      if (!await waitForHumanSendRetry(signal, attachmentUploadRetryDelaysMs[retry])) return undefined;
+      this.uploadRetryWaits.set(id, { error: failure, index });
+      try {
+        if (!await waitForHumanSendRetry(signal, attachmentUploadRetryDelaysMs[retry])) return undefined;
+      } finally {
+        this.uploadRetryWaits.delete(id);
+      }
     }
   }
 
