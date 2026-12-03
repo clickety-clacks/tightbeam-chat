@@ -3175,6 +3175,53 @@ describe('attachment submission recovery', () => {
     runtime.dispose();
   });
 
+  it('cancels a web automatic upload retry that is in flight at page hide, even when it then succeeds', async () => {
+    const transport = new AttachmentsTransport();
+    const upload = transport.uploadAttachment;
+    let attempts = 0;
+    let finishRetry!: () => void;
+    const retryRequest = new Promise<void>(resolve => { finishRetry = resolve; });
+    let retrySignal: AbortSignal | undefined;
+    transport.uploadAttachment = async (item, signal) => {
+      attempts++;
+      if (attempts === 1) throw new AttachmentUploadError('http-500', 'Attachment upload failed (HTTP 500): http-500', undefined, 500);
+      if (attempts === 2) {
+        retrySignal = signal;
+        // The retried request completes after the page is hidden, ignoring the abort.
+        await retryRequest;
+      }
+      return upload(item, signal);
+    };
+    const runtime = await ready(transport);
+    fakeRetryTimers();
+    let id: string | null = null;
+    try {
+      id = runtime.sendAttachments!('a caption', [input('photo')]);
+      await turns(() => attempts === 1, 1000);
+      await vi.advanceTimersByTimeAsync(2000);
+      await turns(() => attempts === 2);
+      expect(attempts).toBe(2);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(retrySignal?.aborted).toBe(true);
+      finishRetry();
+      await turns();
+      window.dispatchEvent(new Event('pageshow'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await turns();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(attempts).toBe(2);
+    expect(transport.submissions).toEqual([]);
+    expect(runtime.getSnapshot().sends[0]).toMatchObject({ status: 'failed', postSubmitted: false, content: 'a caption',
+      attachmentFailure: { reason: 'upload-failed', detail: 'http-500' },
+      attachmentItems: [{ filename: 'photo.bin', status: 'failed', errorCode: 'http-500' }] });
+    await runtime.retrySend(id!);
+    await vi.waitFor(() => expect(transport.submissions).toHaveLength(1));
+    expect(attempts).toBe(3);
+    runtime.dispose();
+  });
+
   it('does not start an upload retry wait for a web send whose page is already hidden', async () => {
     const transport = new AttachmentsTransport();
     let attempts = 0;

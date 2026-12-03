@@ -348,7 +348,7 @@ class SessionRuntime implements ChatRuntime {
   private wasBackgrounded = typeof document !== 'undefined' && document.visibilityState !== 'visible';
   /** Set between pagehide and pageshow. */
   private pageHidden = false;
-  /** Sends waiting to retry an upload, with the failure to report if the wait is cancelled. */
+  /** Sends retrying an upload (waiting or in a retried request), with the failure to report if cancelled. */
   private readonly uploadRetryWaits = new Map<string, { readonly error: AttachmentUploadError; readonly index: number }>();
   private lastBrowserRecoveryAt: number | undefined;
   private initializing = false;
@@ -443,7 +443,8 @@ class SessionRuntime implements ChatRuntime {
     this.wasBackgrounded = true;
     this.pageHidden = true;
     // A web send has no host to resume it, so a hidden page must not upload or
-    // post later on its own. Its failed entry keeps the files for Retry.
+    // post later on its own, whether it is waiting or in a retried request.
+    // Its failed entry keeps the files for Retry.
     for (const [id, wait] of [...this.uploadRetryWaits]) {
       if (this.state.sends.find(send => send.clientMessageId === id)?.hostSend) continue;
       this.uploadRetryWaits.delete(id);
@@ -2409,21 +2410,21 @@ class SessionRuntime implements ChatRuntime {
     signal: AbortSignal): Promise<AttachmentReference | undefined> {
     if (!this.transport.uploadAttachment) throw new AttachmentUploadError('unavailable', 'Attachment upload is unavailable on this connection.');
     const web = () => !this.state.sends.find(send => send.clientMessageId === id)?.hostSend;
-    for (let retry = 0; ; retry++) {
-      let failure: AttachmentUploadError;
-      try {
-        return await this.transport.uploadAttachment(item, signal);
-      } catch (error) {
-        if (signal.aborted || retry >= attachmentUploadRetryDelaysMs.length || !isTransientUploadFailure(error) ||
-            (this.pageHidden && web())) throw error;
-        failure = error as AttachmentUploadError;
-      }
-      this.uploadRetryWaits.set(id, { error: failure, index });
-      try {
+    // From the first transient failure until the retries end, page hide may
+    // cancel this send: during a wait and during a retried request.
+    try {
+      for (let retry = 0; ; retry++) {
+        try {
+          return await this.transport.uploadAttachment(item, signal);
+        } catch (error) {
+          if (signal.aborted || retry >= attachmentUploadRetryDelaysMs.length || !isTransientUploadFailure(error) ||
+              (this.pageHidden && web())) throw error;
+          this.uploadRetryWaits.set(id, { error: error as AttachmentUploadError, index });
+        }
         if (!await waitForHumanSendRetry(signal, attachmentUploadRetryDelaysMs[retry])) return undefined;
-      } finally {
-        this.uploadRetryWaits.delete(id);
       }
+    } finally {
+      this.uploadRetryWaits.delete(id);
     }
   }
 
