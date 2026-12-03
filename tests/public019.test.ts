@@ -1730,7 +1730,8 @@ describe('Gateway wire mapping and behavior checks', () => {
       .resolves.toEqual({ outcome: 'retryable', reason: 'gateway_unavailable' });
   });
 
-  it.each([[400, 'db_timeout'], [400, 'db_overloaded'], [409, 'busy'], [503, 'db_timeout'], [503, 'db_overloaded']])(
+  it.each([[400, 'db_timeout'], [400, 'db_overloaded'], [409, 'busy'], [413, 'db_timeout'], [503, 'db_timeout'],
+    [503, 'db_overloaded']])(
     'retries a photo post the Gateway answers with HTTP %i %s instead of reporting it not sent', async (status, code) => {
       const candidate = setup();
       candidate.dispatchResponses.push(new Response(JSON.stringify({ error: { code, message: 'database operation timed out' } }),
@@ -1740,6 +1741,18 @@ describe('Gateway wire mapping and behavior checks', () => {
         attachments: [{ assetId: 'asset-photo', mimeType: 'image/jpeg', filename: 'photo.jpg', size: 944_508 }] },
       new AbortController().signal)).resolves.toEqual({ outcome: 'retryable', reason: code });
     });
+
+  it('keeps a bare 413 and a coded over-limit refusal as refusals', async () => {
+    const candidate = setup();
+    candidate.dispatchResponses.push(new Response('', { status: 413 }));
+    await expect(candidate.transport.sendHuman({ sessionKey, deviceId: 'device-1', clientMessageId: 'c_bare_413',
+      content: 'Sample image upload' }, new AbortController().signal))
+      .resolves.toEqual({ outcome: 'refused', reason: 'payload_too_large' });
+    candidate.dispatchResponses.push(new Response(JSON.stringify({ error: { code: 'attachment_over_limit' } }), { status: 413 }));
+    await expect(candidate.transport.sendHuman({ sessionKey, deviceId: 'device-1', clientMessageId: 'c_coded_413',
+      content: 'Sample image upload' }, new AbortController().signal))
+      .resolves.toMatchObject({ outcome: 'refused', reason: 'attachment_over_limit' });
+  });
 
   it('still reports an ordinary 400 refusal as not sent', async () => {
     const candidate = setup();
