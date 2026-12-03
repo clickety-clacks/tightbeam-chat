@@ -294,7 +294,8 @@ export class AttachmentPreparationError extends Error {
 }
 
 export class AttachmentUploadError extends Error {
-  constructor(readonly code: string, message: string, readonly attachmentIndex?: number) { super(message); }
+  /** `status` is the HTTP status of a Gateway reply, when there was one. */
+  constructor(readonly code: string, message: string, readonly attachmentIndex?: number, readonly status?: number) { super(message); }
 }
 
 export interface AttachmentItem extends AttachmentInput {

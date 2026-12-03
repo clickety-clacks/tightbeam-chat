@@ -253,6 +253,14 @@ const hostCorrelationPattern = /^c_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0
 const humanSendRetryInitialDelayMs = 250;
 const humanSendRetryMaxDelayMs = 30_000;
 const humanSendMaxAutomaticAttempts = 3;
+/** Waits before each automatic attachment-upload retry; the last failure is reported. */
+const attachmentUploadRetryDelaysMs: readonly number[] = Object.freeze([2_000, 8_000, 20_000]);
+const transientUploadCodes = new Set(['db_overloaded', 'db_timeout', 'upload-unreachable']);
+/** A Gateway 5xx, a transient database refusal or a lost reply may succeed later; a 4xx refusal will not. */
+function isTransientUploadFailure(error: unknown): boolean {
+  if (!(error instanceof AttachmentUploadError)) return false;
+  return transientUploadCodes.has(error.code) || (error.status !== undefined && error.status >= 500);
+}
 /** Pace retries after an ambiguous REST send; a live request has no separate retry timer. */
 function waitForHumanSendRetry(signal: AbortSignal, delayMs: number): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
@@ -338,6 +346,10 @@ class SessionRuntime implements ChatRuntime {
   private generation = 0;
   private disposed = false;
   private wasBackgrounded = typeof document !== 'undefined' && document.visibilityState !== 'visible';
+  /** Set between pagehide and pageshow. */
+  private pageHidden = false;
+  /** Sends retrying an upload (waiting or in a retried request), with the failure to report if cancelled. */
+  private readonly uploadRetryWaits = new Map<string, { readonly error: AttachmentUploadError; readonly index: number }>();
   private lastBrowserRecoveryAt: number | undefined;
   private initializing = false;
   private restoreDepth = 0;
@@ -427,9 +439,23 @@ class SessionRuntime implements ChatRuntime {
     this.restartIfFeedIsUnconfirmed();
   };
 
-  private readonly onPageHide = (): void => { this.wasBackgrounded = true; };
+  private readonly onPageHide = (): void => {
+    this.wasBackgrounded = true;
+    this.pageHidden = true;
+    // A web send has no host to resume it, so a hidden page must not upload or
+    // post later on its own, whether it is waiting or in a retried request.
+    // Its failed entry keeps the files for Retry.
+    for (const [id, wait] of [...this.uploadRetryWaits]) {
+      if (this.state.sends.find(send => send.clientMessageId === id)?.hostSend) continue;
+      this.uploadRetryWaits.delete(id);
+      this.sendControllers.get(id)?.abort();
+      this.sendControllers.delete(id);
+      this.failAttachment(id, wait.error.code, errorText(wait.error), wait.index);
+    }
+  };
 
   private readonly onPageShow = (): void => {
+    this.pageHidden = false;
     if (typeof document === 'undefined' || document.visibilityState !== 'visible' || !this.wasBackgrounded) return;
     this.wasBackgrounded = false;
     this.restartIfFeedIsUnconfirmed();
@@ -2301,9 +2327,8 @@ class SessionRuntime implements ChatRuntime {
         if (item.reference) continue;
         preparing = index;
         replaceItem(index, { status: 'uploading', error: undefined, errorCode: undefined });
-        if (!this.transport.uploadAttachment) throw new AttachmentUploadError('unavailable', 'Attachment upload is unavailable on this connection.');
-        const reference = await this.transport.uploadAttachment(item, controller.signal);
-        if (controller.signal.aborted || !this.checkIdentity()) return;
+        const reference = await this.uploadWithRetry(id, index, item, controller.signal);
+        if (reference === undefined || controller.signal.aborted || !this.checkIdentity()) return;
         if (reference.mimeType !== item.bytes.type || reference.filename !== item.filename ||
             reference.size !== item.bytes.size || !reference.assetId) {
           throw new AttachmentUploadError('reference-mismatch', 'Attachment upload returned a different type, filename or byte count.');
@@ -2372,6 +2397,34 @@ class SessionRuntime implements ChatRuntime {
         error instanceof AttachmentPreparationError ? 'image-unreadable' : 'upload-failed');
     } finally {
       if (this.sendControllers.get(id) === controller) this.sendControllers.delete(id);
+    }
+  }
+
+  /**
+   * Uploads one attachment, retrying a transient failure after each delay in
+   * attachmentUploadRetryDelaysMs. Only the reference from the attempt that
+   * succeeded is used, so a copy stored before a lost reply is never attached.
+   * Returns undefined when the send is cancelled while waiting.
+   */
+  private async uploadWithRetry(id: string, index: number, item: AttachmentInput,
+    signal: AbortSignal): Promise<AttachmentReference | undefined> {
+    if (!this.transport.uploadAttachment) throw new AttachmentUploadError('unavailable', 'Attachment upload is unavailable on this connection.');
+    const web = () => !this.state.sends.find(send => send.clientMessageId === id)?.hostSend;
+    // From the first transient failure until the retries end, page hide may
+    // cancel this send: during a wait and during a retried request.
+    try {
+      for (let retry = 0; ; retry++) {
+        try {
+          return await this.transport.uploadAttachment(item, signal);
+        } catch (error) {
+          if (signal.aborted || retry >= attachmentUploadRetryDelaysMs.length || !isTransientUploadFailure(error) ||
+              (this.pageHidden && web())) throw error;
+          this.uploadRetryWaits.set(id, { error: error as AttachmentUploadError, index });
+        }
+        if (!await waitForHumanSendRetry(signal, attachmentUploadRetryDelaysMs[retry])) return undefined;
+      }
+    } finally {
+      this.uploadRetryWaits.delete(id);
     }
   }
 

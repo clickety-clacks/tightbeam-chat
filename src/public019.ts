@@ -1452,7 +1452,14 @@ export function createPublic019Transport(config: Public019Config): { transport: 
     async uploadAttachment(input, signal) {
       const body = new FormData();
       body.append('file', input.bytes, input.filename);
-      const response = await config.host.fetch(`${baseUrl}/upload`, { method: 'POST', body, signal });
+      let response: Response;
+      try {
+        response = await config.host.fetch(`${baseUrl}/upload`, { method: 'POST', body, signal });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        // No reply arrived, so the Gateway may or may not have stored the bytes.
+        throw new AttachmentUploadError('upload-unreachable', `Attachment upload got no reply: ${error instanceof Error ? error.message : String(error)}`);
+      }
       if (!response.ok) {
         let code = `http-${response.status}`;
         try {
@@ -1460,7 +1467,7 @@ export function createPublic019Transport(config: Public019Config): { transport: 
           if (typeof error?.code === 'string') code = error.code;
           else if (typeof error?.error === 'string') code = error.error;
         } catch { /* Some upstream failures have no JSON body. */ }
-        throw new AttachmentUploadError(code, `Attachment upload failed (HTTP ${response.status}): ${code}`);
+        throw new AttachmentUploadError(code, `Attachment upload failed (HTTP ${response.status}): ${code}`, undefined, response.status);
       }
       let wire: unknown;
       try { wire = await response.json(); }

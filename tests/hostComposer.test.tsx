@@ -10,7 +10,7 @@ import type {
   ConversationPage, ConversationRecord, HostIdentity, HumanSendResult, HumanSubmission,
   SessionRecord, TargetCapabilities, TargetObservation, TargetProfile, TightbeamAdapter,
 } from '../src/types';
-import { AuthorizationError, SessionNotFoundError } from '../src/types';
+import { AttachmentUploadError, AuthorizationError, SessionNotFoundError } from '../src/types';
 
 vi.mock('../src/releaseNotes', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/releaseNotes')>();
@@ -1470,6 +1470,34 @@ describe('native photo host commands', () => {
     await screen.findByRole('button', { name: /Enlarge Image: photo.png/ });
     expect(events.some(e => e.event === 'rejected')).toBe(false);
   });
+
+  it('retries a native photo upload that hit a busy Gateway and delivers it with only the final reference', async () => {
+    stubImagePreparation();
+    const transport = new PhotoTransport();
+    const upload = transport.uploadAttachment;
+    transport.uploadAttachment = async (input, signal) => {
+      const stored = await upload(input, signal);
+      if (transport.uploads.length === 1) {
+        throw new AttachmentUploadError('db_overloaded', 'Attachment upload failed (HTTP 503): db_overloaded', undefined, 503);
+      }
+      return { ...stored, assetId: 'asset-photo-retried' };
+    };
+    transport.nextSend = async submission => {
+      const row = transport.addCanonical(submission);
+      return { outcome: 'accepted', messageId: row.id };
+    };
+    const events: HostComposerEvent[] = [];
+    installDeclaration(events);
+    openChat(transport, 'photo-session');
+    const ready = await waitForReady(events, 'photo-session');
+    act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'camera photo', attachments: [photo] }));
+    // The first retry waits two seconds.
+    await waitFor(() => expect(events.some(e => e.event === 'delivered')).toBe(true), { timeout: 8_000 });
+    expect(transport.uploads).toHaveLength(2);
+    expect(transport.submissions).toHaveLength(1);
+    expect(transport.submissions[0].attachments?.map(item => item.assetId)).toEqual(['asset-photo-retried']);
+    expect(events.some(e => e.event === 'failed' || e.event === 'rejected')).toBe(false);
+  }, 20_000);
 
   it('uploads a camera-sized native photo instead of rejecting it', async () => {
     // Several megabytes of base64, as a phone photo handed over by the host is.
