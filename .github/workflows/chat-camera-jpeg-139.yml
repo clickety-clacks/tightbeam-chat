@@ -1,0 +1,76 @@
+name: Camera JPEG on Chat v0.1.139
+
+on:
+  push:
+    branches: ['repro/camera-jpeg-139']
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: ${{ matrix.engine }}, ${{ matrix.route }}, stall ${{ matrix.stall }}s
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [webkit]
+        route: [rest, websocket]
+        stall: [0, 90]
+        include:
+          - { engine: chromium, route: rest, stall: 0 }
+          - { engine: chromium, route: rest, stall: 90 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: chat-src
+          ref: 1d906067
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build Chat from the chosen commit
+        working-directory: chat-src
+        run: |
+          git rev-parse HEAD | tee ../chat-commit.txt
+          npm ci
+          npm run build:chat-server
+          mkdir -p ../chat-app/server ../chat-app/bin ../chat-app/public
+          cp server/chat-server.mjs ../chat-app/server/
+          cp bin/activity-summaries.mjs ../chat-app/bin/
+          cp -R dist/chat-server/public/. ../chat-app/public/
+          printf '{"product":"tightbeam-chat","tag":"v0.0.0","sourceCommit":"%s","gatewayCompatibility":{"supportedVersions":[]}}\n' "$(git rev-parse HEAD)" > ../chat-app/release.json
+      - name: Fetch the Tightbeam v0.1.17+5993 candidate and the tools
+        run: |
+          mkdir -p tightbeam tools
+          gh api repos/clickety-clacks/tightbeam/actions/artifacts/15589369166/zip > stage.zip
+          unzip -q stage.zip -d stage
+          echo '54566088d2a6ab20f1cb1ba645de28303f7ab69091aa2206b9ed4be388f04766  stage/tightbeam-0.1.17-linux-x86_64-bae6489.tgz' | sha256sum --check --strict
+          jq -e '.commit == "bae6489d91cbdbbf80d2ae7bf77dc794c7ff836b" and .tag == "v0.1.17+5993"' stage/release-provenance.json
+          tar -xzf stage/tightbeam-0.1.17-linux-x86_64-bae6489.tgz -C tightbeam
+          npm install --prefix tools --no-audit --no-fund @earendil-works/pi-coding-agent@1.6.0 playwright@1.65.2
+          tools/node_modules/.bin/playwright install --with-deps ${{ matrix.engine }}
+          python3 -m pip install --quiet pillow
+          python3 scripts/compat/camera-jpeg.py camera.jpg
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Send attachments
+        run: |
+          node scripts/compat/attachments.mjs tightbeam chat-app result ${{ matrix.route }} ${{ matrix.engine }} host
+        env:
+          COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
+          COMPAT_TOOLS_DIR: ${{ github.workspace }}/tools
+          CAMERA_JPEG: ${{ github.workspace }}/camera.jpg
+          STALL_SECONDS: ${{ matrix.stall }}
+      - if: always()
+        run: cp chat-commit.txt result/ || true; cp camera.jpg result/ 2>/dev/null || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: camera-${{ matrix.engine }}-${{ matrix.route }}-stall${{ matrix.stall }}
+          path: result
