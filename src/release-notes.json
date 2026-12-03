@@ -4,7 +4,7 @@
     "items": [
       {
         "title": "Large camera photos upload from Tuner",
-        "description": "Chat could reject Tuner photos larger than about 3–4 MB before upload when its image-data check overflowed, even though the accompanying text could go through. These photos now upload. Screenshots, browser photos, PDFs and multi-file sends behave as before."
+        "description": "Chat could reject Tuner photos larger than about 3–4 MB before upload when its image-data check overflowed. These photos now upload. Screenshots, browser photos, PDFs and multi-file sends behave as before."
       },
       {
         "title": "Verification",
