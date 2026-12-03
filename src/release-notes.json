@@ -1,5 +1,20 @@
 [
   {
+    "version": "v0.1.140",
+    "items": [
+      {
+        "title": "Chat retries sends during temporary Gateway slowdowns",
+        "description": "When the Gateway reports a temporary database timeout or overload (db_timeout, db_overloaded, or busy), Chat makes up to three attempts with the same message ID. If delivery still cannot be confirmed, Chat shows ‘Couldn't confirm this was sent.’ Genuine refusals, including oversized prompts and over-limit attachments, still appear as refusals. This mainly affects REST sending, which remains off on the live Chat service."
+      },
+      {
+        "title": "Verification",
+        "description": "Covered by unit and runtime tests. The exact live 4xx response from the 20:44 stall was not reproduced."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.139",
     "items": [
       {
