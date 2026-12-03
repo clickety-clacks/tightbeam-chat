@@ -1,5 +1,21 @@
 [
   {
+    "version": "v0.1.139",
+    "items": [
+      {
+        "title": "Large camera photos upload from Tuner",
+        "description": "Chat could reject Tuner photos larger than about 3–4 MB before upload when its image-data check overflowed. These photos now upload. Screenshots, browser photos, PDFs and multi-file sends behave as before."
+      },
+      {
+        "title": "Verification",
+        "description": "Verified in emulated WebKit and Chromium. Physical iPhone behavior and browser memory use for large photos on a device were not measured."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "206997bc89ea6aa0fa161a95a95400401517919a", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.138",
     "items": [
       {
