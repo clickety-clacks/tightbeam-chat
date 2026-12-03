@@ -8,7 +8,7 @@
       },
       {
         "title": "Leaving the page stops pending retries",
-        "description": "In the browser, leaving the page cancels pending upload retries and keeps the draft for a manual Retry. Chat does not send it automatically later. Covered by unit, runtime and isolated WebKit tests. Physical iPhone behavior was not tested."
+        "description": "Runtime tests verified that leaving the browser page cancels automatic upload retries that are waiting or in flight and keeps the draft for a manual Retry. Chat does not send it automatically later. Unit tests cover retry behavior. Separately, isolated WebKit tests verified that an upload recovered from a forced server error in both composers. Physical iPhone behavior was not tested."
       }
     ],
     "compatibleTightbeam": ["0.1.16", "0.1.17"],
