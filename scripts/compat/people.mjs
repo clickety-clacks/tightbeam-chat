@@ -177,9 +177,13 @@ try {
   const aliceReloaded = await articles(alice);
   await alice.screenshot({ path: path.join(outDir, 'alice-reloaded.png') });
 
-  let stored;
-  try { stored = JSON.parse(await cli('transcript', '--session', sessionKey, '--limit', '20', '--format', 'json')); }
-  catch (error) { stored = `transcript unavailable: ${String(error?.message ?? error).slice(0, 400)}`; }
+  // What the Gateway stored for each message, read through the same history route Chat uses.
+  const stored = await owner.evaluate(async ({ sessionKey, gateway }) => {
+    const response = await fetch(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}/messages?gateway=${encodeURIComponent(gateway)}&limit=50`);
+    const body = await response.json();
+    return { status: response.status, rows: (body.items ?? []).filter(item => item.role === 'user')
+      .map(item => ({ content: item.content, sender: item.sender, submitter: item.submitter ?? null })) };
+  }, { sessionKey, gateway: GATEWAY });
   const posts = traffic.filter(entry => entry.url === '/__chat/agent/dispatch' && entry.body?.includes('"verb":"post"'))
     .map(entry => ({ person: entry.person, ...JSON.parse(entry.body) }));
   const prompts = modelRequests.map(request => request.lastUser);
@@ -194,7 +198,9 @@ try {
       .every(item => /^chat-person:alice-[0-9a-f]{6}$/.test(item.params.submitter?.identity ?? '') && item.params.submitter?.displayName === 'Alice'),
     modelAttribution: prompts.some(text => text.includes('[from Alice]') && text.includes('Hello from Alice')) &&
       prompts.some(text => text.includes('[from Fixture Owner]') && text.includes('Hello from the owner')),
-    storedAuthors: JSON.stringify(stored).includes('chat-person:alice-') && JSON.stringify(stored).includes('owner@example.invalid'),
+    storedAuthors: stored.rows.length === 3 &&
+      stored.rows.find(row => row.content === 'Hello from Alice')?.submitter?.identity?.startsWith('chat-person:alice-') === true &&
+      stored.rows.filter(row => row.content !== 'Hello from Alice').every(row => row.submitter?.identity === 'owner@example.invalid'),
     ownerSeesBoth: has(ownerView, 'Alice', 'Hello from Alice') && has(ownerView, 'Fixture Owner', 'Hello from the owner'),
     aliceSeesBoth: has(aliceView, 'Alice', 'Hello from Alice') && has(aliceView, 'Fixture Owner', 'Welcome, Alice'),
     aliceSeesBothAfterReload: has(aliceReloaded, 'Alice', 'Hello from Alice') && has(aliceReloaded, 'Fixture Owner', 'Hello from the owner'),
