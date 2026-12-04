@@ -1,4 +1,5 @@
-import type { AgentNames, ChainGroup, ChainStep, WorkItemQuestion, WorkItemSheetData, WorkItemWait } from './workItemChain';
+import { isIdleBreathing, onePerChain, type AgentNames, type ChainGroup, type ChainStep, type WorkItemBreathing, type WorkItemCards,
+  type WorkItemQuestion, type WorkItemSheetData, type WorkItemSheetTransport, type WorkItemWait } from './workItemChain';
 import type { WorkItemNoticeRefs, WorkItemTurn } from './workItemPills';
 import type { WorkItemSummary } from './types';
 
@@ -36,6 +37,7 @@ export interface WorkItemSheetLiveReads extends WorkItemSheetLiveTransport {
   readItem(id: string, signal: AbortSignal): Promise<WorkItemSummary | undefined>;
   readWait(id: string, signal: AbortSignal): Promise<WorkItemWait | undefined>;
   readTurn(seq: number, signal: AbortSignal): Promise<WorkItemTurn | undefined>;
+  readBreathing: WorkItemSheetTransport['readBreathing'];
 }
 
 /** A notice for the open dialog: from the pill's own item subscription, or one of the dialog's. */
@@ -43,7 +45,7 @@ export interface WorkItemSheetNotice {
   readonly className: string;
   readonly refs: WorkItemNoticeRefs;
   /** `pill` notices are the strip's own; it reads their turns, so the dialog never does. */
-  readonly via: 'pill' | 'item' | 'session';
+  readonly via: 'pill' | 'item' | 'session' | 'linked-turn';
 }
 
 export interface WorkItemSheetLiveOptions {
@@ -69,7 +71,7 @@ export interface WorkItemSheetLiveOptions {
 }
 
 /** The open dialog's subscriptions: this item, and the agents shown in it. */
-export const SHEET_ITEM_CLASSES = ['assignment.', 'wake.', 'decision_request.'] as const;
+export const SHEET_ITEM_CLASSES = ['assignment.', 'wake.', 'decision_request.', 'breathing.'] as const;
 export const SHEET_SESSION_CLASSES = ['turn.started', 'turn.ended', 'wake.', 'assignment.', 'decision_request.opened', 'session.retired'] as const;
 /** At most this many agents' own subscriptions; the opening read shows no more than six cards. */
 export const MAX_SHEET_SESSIONS = 6;
@@ -80,6 +82,7 @@ const MAX_EARLY_NOTICES = 50;
 const MAX_ENDED_TURNS = 256;
 const UNKNOWN_AGENT = 'An agent';
 const FULL_ITEM = /^(?:wi:)?(wi_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+const SCOPED_MEMBERSHIP = new Set(['assignment.closed', 'assignment.reopened', 'assignment.changed']);
 
 export interface WorkItemSheetLiveView {
   /** The latest read of the dialog with every accepted later row applied; undefined before the opening read answers. */
@@ -96,8 +99,8 @@ interface Read<T> {
  * Keeps one open dialog current. A notice is only a reason to read: each relevant
  * key gets at most one primary-key read per short window, an answer is used only
  * while the dialog and its subscription generation are the same and only if nothing
- * newer was accepted. What notices cannot keep correct is read again by repeating
- * the bounded opening read every 30 seconds, and once after a reconnect. Nothing is
+ * newer was accepted. The 30-second cycle reuses facts kept by scoped notices
+ * after detecting Gateway support. A reconnect repeats the bounded opening read. Nothing is
  * read while the page is hidden, and the dialog never says that something might be
  * out of date: it shows the latest it has read.
  */
@@ -127,6 +130,12 @@ export class WorkItemSheetLive {
   /** Waits and items read for a notice since the last dialog read; that read uses them instead of reading again. */
   private recent = new Map<string, unknown>();
   private reusable = new Map<string, unknown>();
+  private covered = new Map<string, WorkItemBreathing | WorkItemWait>();
+  private scopedRefs = false;
+  private itemCovered = false;
+  private missedMembership = false;
+  private latestItem: WorkItemSummary | undefined;
+  private joinBreathing = new Map<string, WorkItemNoticeRefs>();
   private version = 0;
   private snapshot: WorkItemSheetLiveView = { data: undefined };
 
@@ -141,6 +150,7 @@ export class WorkItemSheetLive {
   private cards = new Map<string, { readonly open: boolean; readonly holderKey: string | null }>();
   private waits = new Map<string, WorkItemWait>();
   private heads = new Map<string, readonly ChainStep[]>();
+  private breathingHeads = new Map<string, readonly ChainStep[]>();
   private gone = new Set<string>();
   /** Shown waits whose rows are no longer found. */
   private goneWakes = new Set<string>();
@@ -164,29 +174,36 @@ export class WorkItemSheetLive {
 
   /** Agents whose own notices the dialog needs: the holders its cards showed. */
   sessions(): readonly string[] {
-    if (!this.base) return [];
-    return [...new Set(this.base.groups.flatMap(group => group.holder ?? []))].slice(0, MAX_SHEET_SESSIONS);
+    const groups = this.scopedRefs ? this.snapshot.data?.groups : this.base?.groups;
+    return [...new Set(groups?.flatMap(group => group.holder ?? []) ?? [])].slice(0, MAX_SHEET_SESSIONS);
   }
 
   /** The subscription generation a read starts in; pass it back to `setBase` or `readFailed`. */
   currentGeneration(): number { return this.generation; }
 
   /** The opening read, a cycle's read or the read after a reconnect: the latest of everything shown. */
-  setBase(data: WorkItemSheetData, startedIn = this.generation): void {
+  setBase(data: WorkItemSheetData, startedIn = this.generation, covered = new Map<string, WorkItemBreathing | WorkItemWait>()): void {
     if (this.disposed) return;
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.dirty.clear();
     this.base = data;
+    if (startedIn === this.generation) {
+      this.covered = covered;
+      this.latestItem = data.item;
+      this.missedMembership = false;
+    }
     this.cards = new Map((data.cards ?? []).map(card => [card.id, { open: card.open, holderKey: card.holderKey }]));
     this.waits.clear();
     this.goneWakes.clear();
     this.heads.clear();
+    this.breathingHeads.clear();
     this.gone.clear();
     this.extraHolders.clear();
     this.questions.clear();
     this.endedTurns.clear();
-    this.rowVersions.clear();
+    this.newer(`item ${this.options.id}`, data.item.rowVersion);
+    for (const card of data.cards ?? []) this.newer(`assignment ${card.id}`, card.rowVersion);
     this.finishRead(startedIn);
   }
 
@@ -198,17 +215,25 @@ export class WorkItemSheetLive {
 
   receive(notice: WorkItemSheetNotice): void {
     if (this.disposed) return;
+    const { className, refs } = notice;
+    // Older Gateways could already add an item ref to a scheduled wake when
+    // WaitLinks was enabled. A fired wake's full refs distinguish the new path.
+    if (refs.workItemId === this.options.id && refs.assignmentId && refs.sessionKey &&
+        (className === 'breathing.changed' || SCOPED_MEMBERSHIP.has(className) ||
+          (className === 'wake.fired' && refs.wakeId) || notice.via === 'linked-turn')) {
+      this.scopedRefs = true;
+    }
     // Until the opening read answers, nothing can be matched; while a dialog read
     // runs, its answer replaces what a notice would update. Keep the notice for then.
     if (!this.base || this.reading) {
       if (this.early.length < MAX_EARLY_NOTICES) this.early.push(notice);
       return;
     }
-    const { className, refs } = notice;
     if (className.startsWith('work_item.')) this.onItemNotice(refs);
     else if (className === 'turn.started' || className === 'turn.ended') this.onTurnNotice(notice);
     else if (className.startsWith('wake.')) this.onWakeNotice(className, refs);
     else if (className.startsWith('assignment.')) this.onCardNotice(refs);
+    else if (className === 'breathing.changed') this.onBreathingNotice(refs);
     else if (className.startsWith('decision_request.')) this.onQuestionNotice(refs);
     else if (className === 'session.retired') this.onSessionNotice(refs);
   }
@@ -239,16 +264,26 @@ export class WorkItemSheetLive {
   lost(): void {
     if (this.disposed) return;
     this.nextGeneration();
+    this.scopedRefs = false;
+    this.itemCovered = false;
+    this.covered.clear();
+    this.early = [];
+    this.joinBreathing.clear();
     this.reconnectWanted = true;
   }
 
   /** Every dialog subscription is confirmed on a connection. After a loss, read the dialog once. */
-  ready(): void {
+  ready(itemCovered = false): void {
     if (this.disposed) return;
+    this.itemCovered = itemCovered;
     this.readyIn = this.generation;
     if (!this.reconnectWanted || !this.base || this.reading || !this.active) return;
     this.reconnectWanted = false;
     this.startRead(true);
+  }
+
+  setItemCovered(covered: boolean): void {
+    this.itemCovered = covered;
   }
 
   /** A record a dialog read may take from a notice's read in this cycle instead of reading it again. */
@@ -257,6 +292,17 @@ export class WorkItemSheetLive {
     const row = this.reusable.get(key) as T;
     this.reusable.delete(key);
     return Promise.resolve(row);
+  }
+
+  /** A delayed roster answer must not roll back an exact card read. */
+  currentCards(result: WorkItemCards): WorkItemCards {
+    if (!this.scopedRefs) return result;
+    return { item: result.item, cards: result.cards.flatMap(card => {
+      const version = this.rowVersions.get(`assignment ${card.id}`);
+      if (card.rowVersion == null || version === undefined || card.rowVersion >= version) return [card];
+      const current = this.cards.get(card.id);
+      return current ? [{ id: card.id, ...current, rowVersion: version }] : [];
+    }) };
   }
 
   dispose(): void {
@@ -324,6 +370,19 @@ export class WorkItemSheetLive {
     this.clearCycle();
     // Records a notice already read since the last dialog read, with no newer notice for them, are not read again.
     this.reusable = new Map([...this.recent].filter(([key]) => !this.dirty.has(key) && !this.inflight.has(key)));
+    if (!forReconnect && this.scopedRefs && this.itemCovered) {
+      for (const [key, row] of this.covered) {
+        if (!this.dirty.has(key) && !this.inflight.has(key)) this.reusable.set(key, row);
+      }
+      const membershipPending = [...this.dirty.keys(), ...this.inflight].some(key => key.startsWith('assignment ') || key.startsWith('item '));
+      const missingHolder = this.latestItem?.holders.some(holder => !this.holds(holder));
+      if (!this.missedMembership && !membershipPending && !missingHolder && this.latestItem) {
+        const cards: WorkItemCards = { item: this.latestItem, cards: [...this.cards].map(([id, card]) => ({
+          id, ...card, rowVersion: this.rowVersions.get(`assignment ${id}`),
+        })) };
+        this.reusable.set(`cards ${this.options.id}`, cards);
+      }
+    }
     this.recent.clear();
     this.reading = true;
     this.readForReconnect = forReconnect;
@@ -359,13 +418,21 @@ export class WorkItemSheetLive {
       seen = this.options.changesSeen();
       return this.options.reads.readItem(id, signal);
     }, summary => {
-      if (summary && this.newer(`item ${id}`, summary.rowVersion)) this.options.onItem(summary, seen);
+      if (summary && this.newer(`item ${id}`, summary.rowVersion)) {
+        this.latestItem = summary;
+        this.options.onItem(summary, seen);
+      } else if (!summary) {
+        this.missedMembership = true;
+      }
     });
   }
 
   private onTurnNotice({ className, refs, via }: WorkItemSheetNotice): void {
     const seq = refs.turnSeq;
     if (seq === undefined) return;
+    const card = refs.assignmentId ? this.cards.get(refs.assignmentId) : undefined;
+    if (via === 'linked-turn' && (refs.workItemId !== this.options.id || !card?.open || card.holderKey !== refs.sessionKey)) return;
+    if (via === 'linked-turn') this.covered.delete(`breathing ${refs.assignmentId}`);
     if (className === 'turn.ended') {
       // Kept even for a turn not shown yet: its start may still be being read, and
       // that answer must not show a turn that has already ended.
@@ -375,12 +442,11 @@ export class WorkItemSheetLive {
       return;
     }
     // The strip reads this item's own turns.
-    if (via === 'pill' || refs.workItemId === this.options.id) return;
+    if (via === 'pill' || (via !== 'linked-turn' && refs.workItemId === this.options.id)) return;
     // A turn without this item's job reference is this item's only through one of its open cards.
-    const card = refs.assignmentId ? this.cards.get(refs.assignmentId) : undefined;
-    if (!card?.open) return;
+    if (!card?.open || (refs.workItemId && refs.workItemId !== this.options.id)) return;
     this.want<WorkItemTurn | undefined>(`turn ${seq}`, signal => this.options.reads.readTurn(seq, signal), turn => {
-      if (!turn || this.endedTurns.has(seq)) return;
+      if (!turn || this.endedTurns.has(seq) || !this.cards.get(refs.assignmentId!)?.open) return;
       if (turn.workItemId !== null && turn.workItemId !== this.options.id) return;
       const holder = card.holderKey;
       if (turn.status === 'running' && holder && this.eligible(holder)) {
@@ -396,16 +462,19 @@ export class WorkItemSheetLive {
     if (!wakeId) return;
     const known = this.knownWake(wakeId);
     const card = refs.assignmentId ? this.cards.get(refs.assignmentId) : undefined;
+    if (this.scopedRefs && refs.workItemId !== this.options.id) return;
     const tied = className === 'wake.scheduled' && (card?.open === true || refs.workItemId === this.options.id);
     if (!known && !tied) return;
     this.want<WorkItemWait | undefined>(`wake ${wakeId}`, signal => this.options.reads.readWait(wakeId, signal), wait => {
-      if (!wait) { this.goneWakes.add(wakeId); return; }
+      if (!wait) { this.covered.delete(`wake ${wakeId}`); this.goneWakes.add(wakeId); return; }
       if (!this.newer(`wake ${wakeId}`, wait.rowVersion)) return;
       const shownBefore = this.knownWake(wakeId);
       this.waits.set(wakeId, wait);
       const owner = wait.sessionKey;
       const ownCard = wait.assignmentId ? this.cards.get(wait.assignmentId) : undefined;
-      const ours = ownCard?.open === true || wait.workItemId === this.options.id;
+      const ours = wait.workItemId ? wait.workItemId === this.options.id : ownCard?.open === true;
+      if (refs.workItemId === this.options.id && ours && wait.state === 'pending') this.covered.set(`wake ${wakeId}`, wait);
+      else this.covered.delete(`wake ${wakeId}`);
       if (!shownBefore && ours && wait.state === 'pending' && owner && this.eligible(owner) && !this.runningHead(owner)) {
         this.setHead(owner, this.waitSteps(wakeId, wait, owner));
       }
@@ -414,8 +483,10 @@ export class WorkItemSheetLive {
 
   private onCardNotice(refs: WorkItemNoticeRefs): void {
     const id = refs.assignmentId;
-    if (!id || (refs.workItemId !== this.options.id && !this.cards.has(id))) return;
+    if (!id || (refs.workItemId !== this.options.id && (this.scopedRefs || !this.cards.has(id)))) return;
     this.want<WorkItemCardRow | undefined>(`assignment ${id}`, signal => this.options.reads.readAssignment(id, signal), row => {
+      const breathing = this.joinBreathing.get(id);
+      this.joinBreathing.delete(id);
       if (row && !this.newer(`assignment ${id}`, row.rowVersion)) return;
       const before = this.cards.get(id);
       const ours = row !== undefined && row.workItemId === this.options.id;
@@ -423,16 +494,78 @@ export class WorkItemSheetLive {
       else this.cards.delete(id);
       const holder = (ours ? row.holderKey : before?.holderKey) ?? null;
       const open = ours && row.open;
-      if (!holder || open === (before?.open === true)) return;
+      if (!open || before?.holderKey !== holder) {
+        this.covered.delete(`breathing ${id}`);
+        this.breathingHeads.delete(id);
+      }
+      if (!holder) return;
       const shown = this.shownHolders().has(holder);
-      if (open) {
+      if (open && !before?.open) {
         // A new or reopened card: what the agent now does comes with the next dialog read.
         // Counted once: a holder the opening read already counted, shown or not, is not added again.
         if (this.gone.has(holder)) this.gone.delete(holder);
         else if (!shown && !this.base?.item.holders.includes(holder)) this.extraHolders.add(holder);
-      } else if (![...this.cards.values()].some(card => card.open && card.holderKey === holder)) {
+      } else if (!open && before?.open && !this.holds(holder)) {
         this.extraHolders.delete(holder);
         if (shown) this.gone.add(holder);
+        if (this.scopedRefs) this.heads.delete(holder);
+      }
+      if (open && breathing) this.onBreathingNotice(breathing);
+    });
+  }
+
+  private onBreathingNotice(refs: WorkItemNoticeRefs): void {
+    const id = refs.assignmentId;
+    const holder = refs.sessionKey;
+    if (!id || !holder || refs.workItemId !== this.options.id) return;
+    const card = this.cards.get(id);
+    if (!card?.open) {
+      // Join and reopen can publish both notices in one commit. Wait for the
+      // canonical membership row before allowing its breathing read.
+      if (this.joinBreathing.size < MAX_EARLY_NOTICES || this.joinBreathing.has(id)) this.joinBreathing.set(id, refs);
+      return;
+    }
+    if (card.holderKey !== holder || !this.eligible(holder)) return;
+    const key = `breathing ${id}`;
+    this.want<WorkItemBreathing | undefined>(key, signal => {
+      const current = this.cards.get(id);
+      return current?.open && current.holderKey === holder
+        ? this.options.reads.readBreathing('assignment', id, signal) : Promise.resolve(undefined);
+    }, row => {
+      const current = this.cards.get(id);
+      if (!row || !current?.open || current.holderKey !== holder) { this.covered.delete(key); return; }
+      this.covered.set(key, row);
+      const turn = row.turn;
+      const agent = this.name(holder);
+      const set = (steps: readonly ChainStep[]) => {
+        this.heads.delete(holder);
+        this.breathingHeads.set(id, steps);
+        this.gone.delete(holder);
+      };
+      if (row.reason === 'running_turn' && (turn?.workItemId == null || turn.workItemId === this.options.id)) {
+        set([{ kind: 'running', agent, title: null, since: turn?.startedAt ?? null, tied: true,
+          ...(turn?.seq != null ? { turnSeq: turn.seq } : {}) }]);
+      } else if (row.reason === 'queued_turn') {
+        set([{ kind: 'queued', agent }]);
+      } else if (row.reason === 'holder_retired') {
+        set([{ kind: 'retired', agent }]);
+      } else if (row.reason === 'pending_wake' && row.wake) {
+        const wake = row.wake;
+        if (wake.dueAt !== null && wake.dueAt <= this.now()) set([{ kind: 'queued', agent }]);
+        else if (!this.groupsWithWake(wake.wakeId).includes(holder)) {
+          const wait: WorkItemWait = this.waits.get(wake.wakeId) ?? { id: wake.wakeId, sessionKey: wake.sessionKey,
+            createdAt: wake.createdAt, dueAt: wake.dueAt,
+            state: 'pending', creatorSessionKey: null, recurring: false, conditionKind: null, conditionScope: null, reason: null };
+          set(this.waitSteps(wake.wakeId, wait, holder));
+        }
+      } else if (isIdleBreathing(row)) {
+        const steps = this.breathingHeads.get(id) ?? this.heads.get(holder) ??
+          this.base?.groups.find(group => group.assignmentId === id || (!group.assignmentId && group.holder === holder))?.steps;
+        const head = steps?.[0];
+        // Session activity and decision waits are independent of this card.
+        if (head?.kind === 'wait' && (!head.tied || head.target.kind === 'agent')) return;
+        if (head?.kind === 'running' && !head.tied) return;
+        set([{ kind: 'idle', agent, title: null, endedAt: turn?.endedAt ?? null }]);
       }
     });
   }
@@ -502,7 +635,9 @@ export class WorkItemSheetLive {
       this.publish();
     }, () => {
       // A failed read changes nothing shown; the next dialog read covers it.
-      settle();
+      if (!settle()) return;
+      this.covered.delete(key);
+      if (key.startsWith('assignment ') || key.startsWith('item ')) this.missedMembership = true;
     });
   }
 
@@ -545,12 +680,17 @@ export class WorkItemSheetLive {
     for (const [holder, steps] of this.heads) {
       if (!holders.includes(holder) && steps.some(step => this.headWakes.get(step) === wakeId)) holders.push(holder);
     }
+    for (const [id, steps] of this.breathingHeads) {
+      const holder = this.cards.get(id)?.holderKey;
+      if (holder && !holders.includes(holder) && steps.some(step => this.headWakes.get(step) === wakeId)) holders.push(holder);
+    }
     return holders;
   }
 
   private shownTurn(seq: number): boolean {
     const running = (steps: readonly ChainStep[]) => steps.some(step => step.kind === 'running' && step.turnSeq === seq);
-    return (this.base?.groups.some(group => running(group.steps)) ?? false) || [...this.heads.values()].some(running);
+    return (this.base?.groups.some(group => running(group.steps)) ?? false) ||
+      [...this.heads.values(), ...this.breathingHeads.values()].some(running);
   }
 
   private runningHead(holder: string): boolean {
@@ -617,19 +757,40 @@ export class WorkItemSheetLive {
     if (base) {
       const groups: ChainGroup[] = [];
       const placed = new Set<string>();
-      for (const group of base.groups) {
+      const usedCards = new Set<string>();
+      const cardGroups = this.scopedRefs ? base.cardGroups ?? base.groups : base.groups;
+      for (const group of cardGroups) {
         const holder = group.holder;
         if (holder && this.gone.has(holder)) continue;
+        const id = group.assignmentId;
+        if (id && this.scopedRefs && !this.cards.get(id)?.open) continue;
         if (holder && placed.has(holder) && this.heads.has(holder)) continue;
-        const steps = this.chain(holder, (holder && this.heads.get(holder)) || group.steps);
+        const steps = this.chain(holder, (holder && this.heads.get(holder)) || (id && this.breathingHeads.get(id)) || group.steps);
         if (holder) placed.add(holder);
+        if (id) usedCards.add(id);
         const agent = holder ? this.name(holder) : group.agent;
         groups.push({ ...group, agent: agent === UNKNOWN_AGENT ? group.agent : agent, steps });
       }
       for (const [holder, head] of this.heads) {
         if (placed.has(holder) || this.gone.has(holder) || !this.holds(holder)) continue;
         groups.push({ agent: this.name(holder), holder, steps: this.chain(holder, head) });
-        this.extraHolders.delete(holder);
+      }
+      for (const [id, steps] of this.breathingHeads) {
+        const holder = this.cards.get(id)?.holderKey;
+        if (usedCards.has(id) || !holder || this.gone.has(holder) || this.heads.has(holder)) continue;
+        // Unit callers and older sheet data can omit the card on a group.
+        const groupAt = groups.findIndex(group => group.holder === holder && !group.assignmentId);
+        const group = { agent: this.name(holder), holder, assignmentId: id, steps: this.chain(holder, steps) };
+        if (groupAt === -1) groups.push(group);
+        else groups[groupAt] = group;
+      }
+      if (this.scopedRefs) {
+        for (const group of base.groups) {
+          const holder = group.holder;
+          if (holder && this.holds(holder) && !groups.some(candidate => candidate.holder === holder)) {
+            groups.push({ agent: group.agent, holder, steps: [{ kind: 'unreadable', what: 'item' }] });
+          }
+        }
       }
       let questions = base.questions;
       if (this.questions.size) {
@@ -640,7 +801,9 @@ export class WorkItemSheetLive {
         }
         questions = base.questions === undefined && merged.size === 0 ? undefined : [...merged.values()];
       }
-      data = { ...base, groups, questions, moreHolders: base.moreHolders + this.extraHolders.size,
+      const shownJoined = [...this.extraHolders].filter(holder => !groups.some(group => group.holder === holder));
+      data = { ...base, groups: this.scopedRefs ? onePerChain(groups) : groups,
+        questions, moreHolders: base.moreHolders + shownJoined.length,
         ...(this.extraHolders.size ? { joined: [...this.extraHolders] } : {}) };
     }
     this.version += 1;

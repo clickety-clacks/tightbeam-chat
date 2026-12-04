@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentNames, type ChainStep, type WorkItemSheetData, type WorkItemWait } from '../src/workItemChain';
+import { AgentNames, type ChainStep, type WorkItemBreathing, type WorkItemSheetData, type WorkItemWait } from '../src/workItemChain';
 import {
   WorkItemSheetLive, type WorkItemCardRow, type WorkItemQuestionRow, type WorkItemSheetLiveReads, type WorkItemSheetNotice,
 } from '../src/workItemSheetLive';
@@ -46,6 +46,7 @@ function harness(options: { manual?: boolean } = {}) {
     item: summary({ rowVersion: 2 }) as WorkItemSummary | undefined,
     waits: new Map<string, WorkItemWait>([['w_a', wait('w_a')]]),
     cards: new Map<string, WorkItemCardRow>(),
+    breathing: new Map<string, WorkItemBreathing>(),
     questions: new Map<string, WorkItemQuestionRow>(),
     turns: new Map<number, { seq: number; workItemId: string | null; status: string | null; sessionKey?: string | null }>(),
     sessions: new Map<string, { displayName: string | null; retired: boolean; rowVersion: number | null }>(),
@@ -64,6 +65,7 @@ function harness(options: { manual?: boolean } = {}) {
     readWait: async (id) => answer(`wake ${id}`, () => rows.waits.get(id)),
     readTurn: async (seq) => answer(`turn ${seq}`, () => rows.turns.get(seq)),
     readAssignment: async (id) => answer(`assignment ${id}`, () => rows.cards.get(id)),
+    readBreathing: async (_, id) => answer(`breathing ${id}`, () => rows.breathing.get(id)),
     readQuestion: async (id) => answer(`question ${id}`, () => rows.questions.get(id)),
     readSession: async (key) => answer(`session ${key}`, () => rows.sessions.get(key)),
   };
@@ -90,6 +92,66 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe('reads per event class', () => {
+  it('checks canonical card and item refs before reading scoped activity', async () => {
+    const run = harness();
+    run.live.setBase(opening());
+    const own = { workItemId: ID, assignmentId: 'asg_a', sessionKey: 'agent:a' };
+    run.rows.breathing.set('asg_a', { reason: 'queued_turn', holders: ['agent:a'] });
+    run.rows.turns.set(33, { seq: 33, workItemId: null, status: 'running' });
+    run.send('breathing.changed', { ...own, assignmentId: 'asg_elsewhere' }, 'item');
+    run.send('breathing.changed', { ...own, workItemId: OTHER }, 'item');
+    run.send('breathing.changed', own, 'item');
+    run.send('breathing.changed', own, 'item');
+    run.send('wake.scheduled', { assignmentId: 'asg_a', wakeId: 'w_unscoped', sessionKey: 'agent:a' });
+    run.send('turn.started', { ...own, workItemId: OTHER, turnSeq: 33 }, 'linked-turn');
+    await run.settle();
+    expect(run.calls).toEqual(['breathing asg_a']);
+    expect(run.group('agent:a')?.steps[0]).toMatchObject({ kind: 'queued' });
+    run.send('turn.started', { ...own, turnSeq: 33 }, 'linked-turn');
+    run.send('turn.started', { ...own, turnSeq: 33 }, 'linked-turn');
+    await run.settle();
+    expect(run.calls).toEqual(['breathing asg_a', 'turn 33']);
+    expect(run.group('agent:a')?.steps[0]).toMatchObject({ kind: 'running', turnSeq: 33 });
+    run.send('turn.ended', { ...own, turnSeq: 33 }, 'linked-turn');
+    await run.settle();
+    expect(run.calls).toEqual(['breathing asg_a', 'turn 33']);
+    expect(run.group('agent:a')?.steps).toEqual([]);
+  });
+
+  it('reads a joined card and its separately invalidated breathing once, in membership order', async () => {
+    const run = harness();
+    run.live.setBase(opening());
+    const joined = { workItemId: ID, assignmentId: 'asg_new', sessionKey: 'agent:c' };
+    run.rows.cards.set('asg_new', { id: 'asg_new', workItemId: ID, holderKey: 'agent:c', open: true, rowVersion: 2 });
+    run.rows.breathing.set('asg_new', { reason: 'queued_turn', holders: ['agent:c'] });
+    run.send('breathing.changed', joined, 'item');
+    run.send('assignment.opened', joined, 'item');
+    run.send('assignment.opened', joined, 'session');
+    await run.settle(500);
+    expect(run.calls).toEqual(['assignment asg_new', 'breathing asg_new']);
+    expect(run.group('agent:c')?.steps[0]).toMatchObject({ kind: 'queued' });
+    run.rows.cards.set('asg_new', { id: 'asg_new', workItemId: ID, holderKey: 'agent:c', open: false, rowVersion: 3 });
+    run.send('assignment.changed', joined, 'item');
+    run.send('breathing.changed', joined, 'item');
+    await run.settle(500);
+    expect(run.calls).toEqual(['assignment asg_new', 'breathing asg_new', 'assignment asg_new']);
+    expect(run.group('agent:c')).toBeUndefined();
+  });
+
+  it('keeps the holder and the other chain when one of two cards closes', async () => {
+    const run = harness();
+    const base = opening();
+    const first = { ...base.groups[0], assignmentId: 'asg_a' };
+    const second = { ...first, assignmentId: 'asg_second' };
+    run.live.setBase({ ...base, groups: [first], cardGroups: [first, second],
+      cards: [...(base.cards ?? []), { id: 'asg_second', open: true, holderKey: 'agent:a' }] });
+    run.rows.cards.set('asg_a', { id: 'asg_a', workItemId: ID, holderKey: 'agent:a', open: false, rowVersion: 2 });
+    run.send('assignment.closed', { workItemId: ID, sessionKey: 'agent:a', assignmentId: 'asg_a' }, 'item');
+    await run.settle();
+    expect(run.calls).toEqual(['assignment asg_a']);
+    expect(run.group('agent:a')).toMatchObject({ assignmentId: 'asg_second', steps: first.steps });
+  });
+
   it('coalesces a same-key burst into one read per window', async () => {
     const run = harness();
     run.live.setBase(opening());

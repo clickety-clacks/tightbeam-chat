@@ -18,6 +18,8 @@ class Gateway {
   current = item();
   waitReason = 'Check back later';
   waitState = 'pending';
+  breathingReason = 'pending_wake';
+  turn: Record<string, unknown> | undefined;
   questions: Record<string, unknown>[] = [];
   cards = new Map<string, Record<string, unknown>>();
   refused = new Set<string>();
@@ -42,8 +44,10 @@ class Gateway {
       if (path.startsWith('pills/cards/') && this.holdCards) await this.holdCards;
       if (path.startsWith('pills/cards/')) return json({ item: this.current, cards: [{ id: 'asg_a', state: 'open', holderKey: 'agent:a' }] });
       if (path === 'pills/breathing/assignment/asg_a') {
-        return json({ reason: 'pending_wake', holders: ['agent:a'], wake: { wakeId: 'w_a', sessionKey: 'agent:a', dueAt: Date.now() + 3_600_000, createdAt: 1 } });
+        return json({ reason: this.breathingReason, holders: ['agent:a'], wake: { wakeId: 'w_a', sessionKey: 'agent:a', dueAt: Date.now() + 3_600_000, createdAt: 1 } });
       }
+      if (path === 'pills/breathing/session/agent:a') return json({ reason: 'no_current_path', holders: ['agent:a'] });
+      if (this.turn && path === `pills/turn/${this.turn.seq}`) return json({ turn: this.turn });
       if (path.startsWith('pills/wake/w_a')) {
         return json({ wake: { wakeId: 'w_a', sessionKey: 'agent:a', creatorSessionKey: 'agent:a', state: this.waitState, consumer: null,
           conditionKind: null, conditionScope: null, dueAt: Date.now() + 3_600_000, createdAt: 1, reason: this.waitReason,
@@ -73,8 +77,8 @@ class Gateway {
     },
   });
 
-  notice(subscriptionId: string, className: string, refs: Record<string, unknown>) {
-    this.emit?.({ type: 'change', seq: ++this.seq, subscriptionId, class: className, refs, payload: { never: 'state' } });
+  notice(subscriptionId: string, className: string, refs: Record<string, unknown>, payload = { never: 'state' } as Record<string, unknown>) {
+    this.emit?.({ type: 'change', seq: ++this.seq, subscriptionId, class: className, refs, payload });
   }
   raw(frame: Record<string, unknown>) { this.emit?.(frame); }
   drop() { this.close?.(); }
@@ -122,7 +126,7 @@ describe('the open dialog on a live connection', () => {
     const filters = gateway.frames.filter(frame => frame.type === 'subscribe').map(frame => [frame.subscriptionId, frame.filters]);
     expect(filters).toEqual([
       [`work-item:${ID}`, { workItemId: ID, classes: ['work_item.', 'turn.started', 'turn.ended'] }],
-      [`sheet:${ID}`, { workItemId: ID, classes: ['assignment.', 'wake.', 'decision_request.'] }],
+      [`sheet:${ID}`, { workItemId: ID, classes: ['assignment.', 'wake.', 'decision_request.', 'breathing.'] }],
       ['sheet-session:agent:a', { sessionKey: 'agent:a',
         classes: ['turn.started', 'turn.ended', 'wake.', 'assignment.', 'decision_request.opened', 'session.retired'] }],
     ]);
@@ -210,6 +214,84 @@ describe('the open dialog on a live connection', () => {
   describe('the 30-second read of what notices cannot keep current', () => {
     const lines = (gateway: Gateway, from: number) => gateway.since(from);
     const opening = (gateway: Gateway) => gateway.log.filter(line => line.startsWith('GET '));
+    const scoped = { workItemId: ID, assignmentId: 'asg_a', sessionKey: 'agent:a' };
+    const questions = ['GET pills/open-questions', 'GET pills/agent-questions?raiser=agent%3Aa'];
+
+    it('narrows only after scoped evidence, restores the full cycle on reconnect and narrows again', async () => {
+      const { gateway, dialog } = await open();
+      const full = opening(gateway).filter(line => !line.startsWith('GET sessions/'));
+      let mark = gateway.log.length;
+      await pass(30_000);
+      expect(lines(gateway, mark)).toEqual(full);
+      mark = gateway.log.length;
+      gateway.waitReason = 'Scoped reminder';
+      for (let n = 0; n < 4; n += 1) {
+        gateway.notice(`sheet:${ID}`, 'breathing.changed', scoped, {});
+        gateway.notice(`sheet:${ID}`, 'wake.scheduled', { ...scoped, wakeId: 'w_a' });
+      }
+      await pass(250);
+      const events = ['GET pills/breathing/assignment/asg_a', 'GET pills/wake/w_a'];
+      expect(lines(gateway, mark)).toEqual(events);
+      expect(within(dialog).getByText('Scoped reminder')).toBeTruthy();
+      await pass(29_750);
+      await pass(30_000);
+      expect(lines(gateway, mark)).toEqual([...events, ...questions, ...questions]);
+
+      mark = gateway.log.length;
+      gateway.raw({ type: 'reload_required', reason: 'backlog_overflow' });
+      await pass(1_100);
+      expect(lines(gateway, mark)).toEqual(full);
+      await pass(30_000);
+      expect(lines(gateway, mark)).toEqual([...full, ...full]);
+      mark = gateway.log.length;
+      gateway.notice(`sheet:${ID}`, 'breathing.changed', scoped, {});
+      await pass(30_000);
+      expect(lines(gateway, mark)).toEqual([events[0], ...questions]);
+    });
+
+    it('retains the prior view after a breathing failure and retries only the uncovered read in the next cycle', async () => {
+      const { gateway, dialog } = await open();
+      const before = dialog.innerHTML;
+      const mark = gateway.log.length;
+      gateway.refused.add('pills/breathing/assignment/asg_a');
+      gateway.notice(`sheet:${ID}`, 'breathing.changed', scoped, {});
+      await pass(250);
+      expect(lines(gateway, mark)).toEqual(['GET pills/breathing/assignment/asg_a']);
+      expect(dialog.innerHTML).toBe(before);
+      gateway.refused.clear();
+      gateway.breathingReason = 'queued_turn';
+      await pass(29_750);
+      expect(lines(gateway, mark)).toEqual(['GET pills/breathing/assignment/asg_a', ...questions, 'GET pills/breathing/assignment/asg_a']);
+      expect(within(dialog).getByText('Has a message or turn about to start.')).toBeTruthy();
+    });
+
+    it('routes linked null-jobRef turns only to the dialog and reads none when hidden or closed', async () => {
+      const { gateway, dialog, pills, closeDialog } = await open();
+      gateway.turn = { seq: 55, status: 'running', workItemId: null };
+      let mark = gateway.log.length;
+      const started = (subscription: string) => gateway.notice(subscription, 'turn.started', { ...scoped, turnSeq: 55 }, { jobRef: null });
+      started(`work-item:${ID}`);
+      started('sheet-session:agent:a');
+      await pass(250);
+      expect(lines(gateway, mark)).toEqual(['GET pills/turn/55']);
+      expect(within(dialog).getByText('Working now')).toBeTruthy();
+      expect(pills.getSnapshot()[0].state).not.toBe('working');
+      const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      mark = gateway.log.length;
+      started(`work-item:${ID}`);
+      gateway.notice(`sheet:${ID}`, 'breathing.changed', scoped, {});
+      await pass(60_000);
+      expect(lines(gateway, mark)).toEqual([]);
+      act(closeDialog);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      hidden.mockReturnValue('visible');
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      started(`work-item:${ID}`);
+      await pass(60_000);
+      expect(lines(gateway, mark)).toEqual([]);
+      hidden.mockRestore();
+    });
 
     it('repeats the bounded opening read once per cycle, each record once', async () => {
       const { gateway } = await open();

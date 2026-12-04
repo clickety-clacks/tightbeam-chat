@@ -2,7 +2,8 @@ import type { WorkItemSummary } from './types';
 
 export interface WorkItemCards {
   readonly item: WorkItemSummary;
-  readonly cards: readonly { readonly id: string; readonly open: boolean; readonly holderKey: string | null }[];
+  readonly cards: readonly { readonly id: string; readonly open: boolean; readonly holderKey: string | null;
+    readonly rowVersion?: number | null }[];
 }
 
 /** One bounded answer about what an item, one of its cards, or an agent is doing. */
@@ -89,6 +90,8 @@ export interface ChainGroup {
   readonly steps: readonly ChainStep[];
   /** The holder whose card this chain was read through; null when the card names none. */
   readonly holder?: string | null;
+  /** The card underlying this chain, when it was read through a card. */
+  readonly assignmentId?: string;
 }
 
 export interface HolderActivity {
@@ -102,6 +105,8 @@ export interface WorkItemSheetData {
   /** Undefined when the list could not be read, so its absence is never shown as none. */
   readonly questions: readonly (WorkItemQuestion & { readonly asker: string })[] | undefined;
   readonly groups: readonly ChainGroup[];
+  /** Chains before deduplication, so either of a holder's cards can remain visible on its own. */
+  readonly cardGroups?: readonly ChainGroup[];
   readonly moreHolders: number;
   /** Agents a later card row showed joining, already counted in `moreHolders`. */
   readonly joined?: readonly string[];
@@ -122,6 +127,10 @@ const MAX_CARDS = 6;
 const FULL_ITEM = /^(?:wi:)?(wi_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const UNKNOWN_AGENT = 'An agent';
 const IDLE_REASONS = new Set(['no_current_path', 'latest_terminal_failed', 'latest_terminal_canceled', 'all_open_assignments_not_lively']);
+
+export function isIdleBreathing(state: WorkItemBreathing): boolean {
+  return IDLE_REASONS.has(state.reason);
+}
 
 class ReadLimit extends Error {}
 
@@ -254,7 +263,7 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
 
   /** Only a read answer that nothing is going on may say so. */
   async function idle(state: WorkItemBreathing | undefined, holder: string, title: string | null): Promise<ChainStep> {
-    if (!state || !IDLE_REASONS.has(state.reason)) return { kind: 'unreadable', what: 'item' };
+    if (!state || !isIdleBreathing(state)) return { kind: 'unreadable', what: 'item' };
     return { kind: 'idle', agent: await name(holder), title, endedAt: state.turn?.endedAt ?? null };
   }
 
@@ -273,7 +282,7 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
       const visited = new Set([item.id]);
       const state = await readBreathing('assignment', card.id);
       // An idle card leaves the holder's own session to say whether it runs a turn for this item.
-      const idleCard = state !== undefined && IDLE_REASONS.has(state.reason);
+      const idleCard = state !== undefined && isIdleBreathing(state);
       if (state?.reason === 'running_turn' && state.turn?.seq != null) {
         assignmentActivity.set(card.id, state.turn.seq);
         observe([state.turn.seq], true);
@@ -307,14 +316,14 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
       return (agent && await followState(agent, holder, null, false, visited, item.id)) ??
         [await idle(state && agent, holder, null)];
     })().catch(stopped);
-    return { agent: await name(holder), steps, holder };
+    return { agent: await name(holder), steps, holder, assignmentId: card.id };
   }
 
-  const followed: { readonly holder: string | null; readonly group: ChainGroup }[] = [];
+  const cardGroups: ChainGroup[] = [];
   // One agent at a time, so a tap never bursts and the read limit falls on the last ones.
-  for (const card of shown) followed.push({ holder: card.holderKey, group: await followCard(card) });
+  for (const card of shown) cardGroups.push(await followCard(card));
   if (signal.aborted) throw new Error('Work item sheet closed.');
-  const groups = onePerChain(followed);
+  const groups = onePerChain(cardGroups);
   const seen = new Set(shown.map((card) => card.holderKey ?? card.id));
   const moreHolders = new Set(open.map((card) => card.holderKey ?? card.id).filter((key) => !seen.has(key))).size;
   // A holder's activity comes from its cards' own reads, never from the step the
@@ -332,21 +341,21 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
   const assignmentRunning = assignmentActivity.size === open.length
     ? [...assignmentActivity.values()].filter((seq): seq is number => seq !== null) : undefined;
   const assignmentTurns = [...new Set([...assignmentActivity.values()].filter((seq): seq is number => seq !== null))];
-  return { item, questions, groups, moreHolders, reads, holderActivity, assignmentTurns, cards: cards.cards, stepWakes,
+  return { item, questions, groups, cardGroups, moreHolders, reads, holderActivity, assignmentTurns, cards: cards.cards, stepWakes,
     ...(assignmentRunning && { assignmentRunning }) };
 }
 
 /** An agent's several cards repeat what it is doing. Show each chain once, and what it did not tie to this item only if nothing is tied. */
-function onePerChain(followed: readonly { readonly holder: string | null; readonly group: ChainGroup }[]): ChainGroup[] {
-  const tied = ({ group }: { readonly group: ChainGroup }) => {
+export function onePerChain(followed: readonly ChainGroup[]): ChainGroup[] {
+  const tied = (group: ChainGroup) => {
     const [first] = group.steps;
     return (first?.kind === 'wait' || first?.kind === 'running') ? first.tied : first?.kind === 'queued';
   };
   const same = (group: ChainGroup) => JSON.stringify(group.steps);
-  return followed.filter((row, at) => row.holder === null || (
+  return followed.filter((row, at) => row.holder == null || (
     (tied(row) || !followed.some((other) => other.holder === row.holder && tied(other))) &&
-    !followed.slice(0, at).some((other) => other.holder === row.holder && same(other.group) === same(row.group))
-  )).map(({ group }) => group);
+    !followed.slice(0, at).some((other) => other.holder === row.holder && same(other) === same(row))
+  ));
 }
 
 function raiserSession(raiserId: string | null): string | null {
