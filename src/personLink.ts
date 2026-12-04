@@ -1,5 +1,6 @@
 import type { SubmitterAttribution } from './types';
 import { MAX_REMEMBERED_SUBMITTER_DISPLAY_NAME_LENGTH, nonemptySubmitterText } from './submitterAttribution';
+import { canonicalGateway } from './gatewayOrigin';
 
 /**
  * A person a Chat link names. The id is shaped like a Tightbeam user id so the
@@ -50,7 +51,8 @@ export function normalizeChatPerson(value: unknown): ChatPerson | undefined {
   const id = typeof record.id === 'string' ? record.id.trim().toLowerCase() : '';
   const displayName = cappedName(record.displayName);
   if (!personIdPattern.test(id) || !displayName) return undefined;
-  const gateway = nonemptySubmitterText(record.gateway);
+  // The same checks the entry applies to a selected conversation, before anything is held or saved.
+  const gateway = typeof record.gateway === 'string' ? canonicalGateway(record.gateway) : undefined;
   const sessionKey = typeof record.sessionKey === 'string' && record.sessionKey.trim() ? record.sessionKey : undefined;
   // A person link without a complete conversation would leave its person free to wander, so it is no person.
   if (!gateway || !sessionKey) return undefined;

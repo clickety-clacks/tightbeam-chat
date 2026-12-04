@@ -56,6 +56,12 @@ describe('per-person links', () => {
       expect(readPersonLink(targetless).person).toBeUndefined();
     }
     expect(normalizeChatPerson({ id: 'alice-7f3c01', displayName: 'Alice' })).toBeUndefined();
+    // The gateway must be a bare HTTP(S) origin and the session nonblank, as the entry requires.
+    for (const gateway of ['https://g.example/path', 'ftp://g.example', 'https://u:p@g.example', 'not a url']) {
+      expect(readPersonLink(`?${new URLSearchParams([['gateway', gateway], ['session', 's'], ['person', 'alice-7f3c01']])}`).person)
+        .toBeUndefined();
+    }
+    expect(readPersonLink('?gateway=https%3A%2F%2Fg.example&session=%20&person=alice-7f3c01').person).toBeUndefined();
     expect(readPersonLink('?gateway=https%3A%2F%2Fg.example&session=s&person=alice-7f3c01&name=Alice')).toEqual({
       person: { id: 'alice-7f3c01', displayName: 'Alice', gateway: 'https://g.example', sessionKey: 's' },
       search: '?gateway=https%3A%2F%2Fg.example&session=s', present: true });

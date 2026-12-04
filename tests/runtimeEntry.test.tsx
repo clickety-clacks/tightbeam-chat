@@ -98,7 +98,7 @@ describe('runtime-configured browser entry', () => {
     }
   });
 
-  it('rejects an incomplete person link visibly, keeps the saved pin and opens no conversation', async () => {
+  it('rejects an incomplete or invalid person link visibly, keeps the saved pin and opens no conversation', async () => {
     const { adoptBrowserPersonLink } = await import('../examples/browserPerson');
     const stored = { id: 'alice-7f3c01', displayName: 'Alice', gateway: target.gateway, sessionKey: target.sessionKey };
     const incomplete = [
@@ -107,6 +107,11 @@ describe('runtime-configured browser entry', () => {
       [['session', 'agent:another'], ['person', 'mallory-000001'], ['name', 'Mallory']],
       [['gateway', target.gateway], ['session', 'agent:another'], ['session', 'agent:third'], ['person', 'mallory-000001']],
       [['gateway', target.gateway], ['gateway', 'https://other.example'], ['session', 'agent:another'], ['person', 'mallory-000001']],
+      // Complete-looking links whose gateway is not a bare HTTP(S) origin, or whose session is blank.
+      ...['https://gateway.example:8443/path', 'ftp://gateway.example', 'https://user:secret@gateway.example',
+        'https://gateway.example/?x=1', 'not a url'].map(gateway =>
+        [['gateway', gateway], ['session', target.sessionKey], ['person', 'mallory-000001'], ['name', 'Mallory']]),
+      [['gateway', target.gateway], ['session', '   '], ['person', 'mallory-000001'], ['name', 'Mallory']],
     ];
     for (const params of incomplete) {
       window.localStorage.setItem('tightbeam-chat.person', JSON.stringify(stored));
