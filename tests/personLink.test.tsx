@@ -1,0 +1,152 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  CHAT_PERSON_STORAGE_KEY, mintPersonLink, normalizeChatPerson, personSubmitter, readChatPerson, readPersonLink,
+  writeChatPerson,
+} from '../src/personLink';
+import { REMEMBERED_SUBMITTER_DISPLAY_NAME_KEY } from '../src/submitterAttribution';
+import { ReleaseNotesDialog } from '../src/ReleaseNotesDialog';
+import { projectMessages } from '../src/messageVisibility';
+import type { CanonicalMessage } from '../src/types';
+import { adoptBrowserPersonLink } from '../examples/browserPerson';
+import { browserHost } from '../examples/browserHost';
+import { resolveEntrySelection } from '../examples/entry';
+
+const configured = {
+  gateway: 'https://default.example:8443',
+  sessionKey: 'agent:default/chat',
+  principalKey: 'owner',
+  deviceId: 'chat_abc123',
+};
+
+afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
+  window.history.replaceState(null, '', '/');
+  vi.unstubAllGlobals();
+});
+
+describe('per-person links', () => {
+  it('mints a distinct Tightbeam-user-shaped id per link and keeps the page target', () => {
+    const suffixes = ['7f3c01', '9a0b22'];
+    const first = new URL(mintPersonLink('https://chat.example/?gateway=https%3A%2F%2Fg.example&session=s#x',
+      '  Zoë O’Brien  ', () => suffixes.shift()!)!);
+    expect(first.searchParams.get('person')).toBe('zoe-o-brien-7f3c01');
+    expect(first.searchParams.get('name')).toBe('Zoë O’Brien');
+    expect(first.searchParams.get('gateway')).toBe('https://g.example');
+    expect(first.searchParams.get('session')).toBe('s');
+    expect(first.hash).toBe('');
+    const second = new URL(mintPersonLink('https://chat.example/', 'Zoë O’Brien', () => suffixes.shift()!)!);
+    expect(second.searchParams.get('person')).toBe('zoe-o-brien-9a0b22');
+    expect(new URL(mintPersonLink('https://chat.example/', '李雷')!).searchParams.get('person')).toMatch(/^person-[0-9a-f]{6}$/);
+    expect(mintPersonLink('https://chat.example/', '   ')).toBeUndefined();
+  });
+
+  it('separates person parameters from the target query and rejects malformed people', () => {
+    expect(readPersonLink('?person=alice-7f3c01&name=Alice')).toEqual({
+      person: { id: 'alice-7f3c01', displayName: 'Alice' }, search: '', present: true });
+    expect(readPersonLink('?gateway=https%3A%2F%2Fg.example&session=s&person=alice-7f3c01&name=Alice')).toMatchObject({
+      person: { id: 'alice-7f3c01' }, search: '?gateway=https%3A%2F%2Fg.example&session=s' });
+    expect(readPersonLink('?person=alice-7f3c01').person).toEqual({ id: 'alice-7f3c01', displayName: 'alice-7f3c01' });
+    for (const search of ['?person=Bad%20Id&name=A', '?person=a&person=b&name=A', '?name=Alice', '?person=-a&name=A']) {
+      expect(readPersonLink(search)).toMatchObject({ present: true });
+      expect(readPersonLink(search).person).toBeUndefined();
+    }
+    expect(readPersonLink('?session=s')).toEqual({ search: '?session=s', present: false });
+  });
+
+  it('attributes a person with a prefixed identity and their chosen name', () => {
+    const person = normalizeChatPerson({ id: 'alice-7f3c01', displayName: 'Alice' })!;
+    expect(personSubmitter(person)).toEqual({ identity: 'chat-person:alice-7f3c01', displayName: 'Alice' });
+    expect(personSubmitter(person, '  Alice B.  ')).toEqual({ identity: 'chat-person:alice-7f3c01', displayName: 'Alice B.' });
+    expect(writeChatPerson(window.localStorage, person)).toBe(true);
+    expect(readChatPerson(window.localStorage)).toEqual(person);
+    window.localStorage.setItem(CHAT_PERSON_STORAGE_KEY, '{not json');
+    expect(readChatPerson(window.localStorage)).toBeUndefined();
+  });
+
+  it('adopts a link into this browser and leaves the configured target selectable', () => {
+    window.history.replaceState(null, '', '/?person=alice-7f3c01&name=Alice#latest');
+    adoptBrowserPersonLink();
+    expect(window.location.search).toBe('');
+    expect(window.location.hash).toBe('#latest');
+    expect(readChatPerson(window.localStorage)).toEqual({ id: 'alice-7f3c01', displayName: 'Alice' });
+    expect(window.localStorage.getItem(REMEMBERED_SUBMITTER_DISPLAY_NAME_KEY)).toBe('Alice');
+    expect(resolveEntrySelection(window.location.search, configured)).toMatchObject({ kind: 'selected', source: 'configured' });
+
+    // A later link names a different person in the same browser.
+    window.history.replaceState(null, '', '/?person=bo-11aa22&name=Bo');
+    adoptBrowserPersonLink();
+    expect(readChatPerson(window.localStorage)?.id).toBe('bo-11aa22');
+
+    // A malformed person stays in the address for the entry to report as an invalid link.
+    window.history.replaceState(null, '', '/?person=Not%20Valid&name=X');
+    adoptBrowserPersonLink();
+    expect(window.location.search).toBe('?person=Not%20Valid&name=X');
+    expect(resolveEntrySelection(window.location.search, configured).kind).toBe('invalid-selection');
+    expect(readChatPerson(window.localStorage)?.id).toBe('bo-11aa22');
+  });
+
+  it('posts as the configured principal with the link person as submitter, ahead of tailnet attribution', () => {
+    const target = { ...configured, restHumanSendEnabled: true, readMarkerRoute: 'gateway-configured-user' as const,
+      submitter: { identity: 'tailnet-login', displayName: 'Tailnet Name' } };
+    expect(browserHost(target).currentIdentity()).toMatchObject({ principalKey: 'owner',
+      submitter: { identity: 'tailnet-login', displayName: 'Tailnet Name' } });
+    expect(browserHost(target).readMarkerRoute).toBe('gateway-configured-user');
+
+    writeChatPerson(window.localStorage, { id: 'alice-7f3c01', displayName: 'Alice' });
+    const host = browserHost(target);
+    expect(host.currentIdentity()).toEqual({ principalKey: 'owner', deviceId: 'chat_abc123',
+      submitter: { identity: 'chat-person:alice-7f3c01', displayName: 'Alice' } });
+    // The person renames themselves with the existing name setting.
+    window.localStorage.setItem(REMEMBERED_SUBMITTER_DISPLAY_NAME_KEY, 'Alice B.');
+    expect(host.currentIdentity()).toMatchObject({ submitter: { identity: 'chat-person:alice-7f3c01', displayName: 'Alice B.' } });
+    // A person reads without moving the owner's shared read marker.
+    expect(host.readMarkerRoute).toBeUndefined();
+    expect(host.readMarkerOperatorPrincipalKey).toBeUndefined();
+    // Without REST, no submitter travels.
+    expect(browserHost({ ...configured }).currentIdentity()).toEqual({ principalKey: 'owner', deviceId: 'chat_abc123' });
+  });
+
+  it('labels each person in the one shared conversation', () => {
+    const row = (id: string, submitter: unknown): CanonicalMessage => Object.freeze({
+      kind: 'message', id, sessionKey: 'conversation', seq: 1, rowVersion: 1, role: 'user', sender: 'user:owner',
+      content: id, raw: Object.freeze({ id, submitter }) });
+    const shared = projectMessages([
+      row('owner', { identity: 'tailnet-login', displayName: 'Mike' }),
+      row('alice', { identity: 'chat-person:alice-7f3c01', displayName: 'Alice' }),
+      row('bo', { identity: 'chat-person:bo-11aa22', displayName: 'Bo' }),
+      row('alice-again', { identity: 'chat-person:alice-7f3c01', displayName: 'Alice' }),
+    ], 'owner', 'owner', true);
+    expect(shared.multipleSubmitters).toBe(true);
+    expect(shared.messages.map(message => message.senderLabel)).toEqual(['Mike', 'Alice', 'Bo', 'Alice']);
+  });
+
+  it('offers Share with a person in Settings only with attribution and a page address, and copies the link', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    const settings = { kind: 'settings', page: 'home' } as const;
+    const renderSettings = (enabled: boolean, href?: string) => render(<ReleaseNotesDialog overlay={settings} entries={[]}
+      onClose={() => {}} onOpenReleaseNotes={() => {}} onBack={() => {}}
+      submitterAttributionEnabled={enabled} personLinkBaseHref={href} />);
+
+    renderSettings(false, 'https://chat.example/').unmount();
+    expect(screen.queryByRole('textbox', { name: 'Share with a person' })).toBeNull();
+    renderSettings(true).unmount();
+    expect(screen.queryByRole('textbox', { name: 'Share with a person' })).toBeNull();
+
+    renderSettings(true, 'https://chat.example/');
+    const create = screen.getByRole('button', { name: 'Create link' });
+    expect(create).toHaveProperty('disabled', true);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Share with a person' }), { target: { value: 'Alice' } });
+    fireEvent.click(create);
+    const link = screen.getByRole('textbox', { name: 'Link for Alice' }) as HTMLInputElement;
+    const url = new URL(link.value);
+    expect(url.origin + url.pathname).toBe('https://chat.example/');
+    expect(url.searchParams.get('name')).toBe('Alice');
+    expect(url.searchParams.get('person')).toMatch(/^alice-[0-9a-f]{6}$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await screen.findByRole('button', { name: 'Copied' });
+    expect(writeText).toHaveBeenCalledWith(link.value);
+  });
+});

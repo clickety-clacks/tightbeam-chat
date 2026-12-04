@@ -1,6 +1,7 @@
 import { AuthorizationError, type HostIdentity } from '../src/types';
 import type { Public019Channel, Public019Host } from '../src/public019';
 import { normalizeSubmitterAttribution, readBrowserRememberedSubmitterDisplayName } from '../src/submitterAttribution';
+import { personSubmitter, readBrowserChatPerson } from '../src/personLink';
 import type { ChatTarget } from './entry';
 
 function isAuthorizationFailureCode(value: unknown): boolean {
@@ -25,7 +26,10 @@ export function browserHost(target: ChatTarget): Public019Host {
   const identity: HostIdentity = { principalKey: target.principalKey, deviceId: target.deviceId };
   const currentIdentity = (): HostIdentity => {
     if (target.restHumanSendEnabled !== true) return identity;
-    const submitter = normalizeSubmitterAttribution(target.submitter, readBrowserRememberedSubmitterDisplayName());
+    // A person opened from a per-person link posts as that person, ahead of tailnet attribution.
+    const person = readBrowserChatPerson();
+    const submitter = person ? personSubmitter(person, readBrowserRememberedSubmitterDisplayName())
+      : normalizeSubmitterAttribution(target.submitter, readBrowserRememberedSubmitterDisplayName());
     return submitter ? Object.freeze({ ...identity, submitter }) : identity;
   };
 
@@ -109,9 +113,12 @@ export function browserHost(target: ChatTarget): Public019Host {
     });
   }
 
+  // Everyone in this Chat shares the configured principal's read marker, so a
+  // person from a link reads without moving it for the owner.
+  const writesReadMarker = !readBrowserChatPerson();
   return {
     currentIdentity,
-    ...(target.readMarkerRoute ? {
+    ...(target.readMarkerRoute && writesReadMarker ? {
       readMarkerRoute: target.readMarkerRoute,
       readMarkerOperatorPrincipalKey: target.principalKey,
     } : {}),

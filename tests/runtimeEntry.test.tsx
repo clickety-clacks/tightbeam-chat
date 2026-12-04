@@ -59,6 +59,25 @@ describe('runtime-configured browser entry', () => {
       new URL(String(input), window.location.href).pathname.endsWith('/turns'))).toBe(false);
   });
 
+  it('tells a person from a link that their name is not attached while REST send is off, and not when it is on', async () => {
+    window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'alice-7f3c01', displayName: 'Alice' }));
+    try {
+      vi.stubGlobal('WebSocket', InertWebSocket);
+      vi.stubGlobal('fetch', unavailableGatewayFetch(target));
+      const off = render(<RuntimeEntry />);
+      expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
+      expect(screen.getByRole('note').textContent).toContain("can't attach your name yet, so what you send, Alice,");
+      off.unmount();
+
+      vi.stubGlobal('fetch', unavailableGatewayFetch({ ...target, restHumanSendEnabled: true } as typeof target));
+      render(<RuntimeEntry />);
+      expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
+      expect(screen.queryByRole('note')).toBeNull();
+    } finally {
+      window.localStorage.clear();
+    }
+  });
+
   it('keeps Chat available and reports a local routing error when a linked target has no mapping', async () => {
     window.history.replaceState({}, '', '/?gateway=https%3A%2F%2Fother.example&session=agent%3Aother%2Fchat');
     const fetchMock = unavailableGatewayFetch(target, 503);

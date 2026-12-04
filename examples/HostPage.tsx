@@ -3,6 +3,7 @@ import { TightbeamChat, createPublic019Transport, createTightbeamAdapter, type T
 import { createActivitySummaryTransport } from '../src/activitySummaries';
 import { browserHost } from './browserHost';
 import { resolveEntrySelection, type ConfiguredChatTarget } from './entry';
+import { readBrowserChatPerson } from '../src/personLink';
 
 export function HostPage({ defaultTarget, configurationError }: {
   readonly defaultTarget: ConfiguredChatTarget;
@@ -37,11 +38,23 @@ export function HostPage({ defaultTarget, configurationError }: {
   }, [selected?.gateway, selected?.sessionKey, selected?.principalKey, selected?.deviceId,
     selected?.restHumanSendEnabled, selected?.workItemPillsEnabled, selected?.submitter?.identity, selected?.submitter?.displayName]);
 
-  if (selected && adapter) return <TightbeamChat sessionKey={selected.sessionKey} adapter={adapter}
-    configuredConversationHref={configuredConversationHref}
-    submitterAttributionEnabled={selected.restHumanSendEnabled === true}
-    scrollPinnedPrompts={selected.scrollPinnedPromptsEnabled === true}
-    longPromptClamp={selected.longPromptClampEnabled === true} />;
+  if (selected && adapter) {
+    const chat = <TightbeamChat sessionKey={selected.sessionKey} adapter={adapter}
+      configuredConversationHref={configuredConversationHref}
+      submitterAttributionEnabled={selected.restHumanSendEnabled === true}
+      personLinkBaseHref={window.location.href}
+      scrollPinnedPrompts={selected.scrollPinnedPromptsEnabled === true}
+      longPromptClamp={selected.longPromptClampEnabled === true} />;
+    const person = readBrowserChatPerson();
+    // Names travel only with REST sends; say so rather than post under the owner silently.
+    if (!person || selected.restHumanSendEnabled === true) return chat;
+    return <div className="chat-person-frame">
+      <p className="chat-person-note" role="note">
+        This Chat can't attach your name yet, so what you send, {person.displayName}, is shown as sent by the conversation's owner.
+      </p>
+      <div className="chat-person-chat">{chat}</div>
+    </div>;
+  }
   if (resolution.kind === 'configuration-error') return <main className="chat-entry-state">
     <p className="tb-chat-empty">No conversation is available.</p>
     {configurationError && <details><summary>Details</summary><p>{configurationError}</p></details>}
