@@ -97,6 +97,27 @@ describe('runtime-configured browser entry', () => {
     }
   });
 
+  it('keeps a person whose link could not be saved on the linked conversation, as that person', async () => {
+    const { holdTabChatPerson, readPersonLink } = await import('../src/personLink');
+    const search = `?${new URLSearchParams([['gateway', target.gateway], ['session', target.sessionKey],
+      ['person', 'alice-7f3c01'], ['name', 'Alice']])}`;
+    window.history.replaceState({}, '', `/${search}`);
+    holdTabChatPerson(readPersonLink(search).person);
+    try {
+      const fetchMock = unavailableGatewayFetch({ ...target, restHumanSendEnabled: true, readMarkerRoute: 'gateway-configured-user' } as typeof target);
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('WebSocket', InertWebSocket);
+      render(<RuntimeEntry />);
+      expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
+      expect(screen.queryByText(/This Chat link is invalid/)).toBeNull();
+      await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => new URL(String(input), window.location.href).pathname ===
+        `/__chat/api/sessions/${encodeURIComponent(target.sessionKey)}`)).toBe(true));
+      expect(fetchMock.mock.calls.some(([input]) => String(input).includes('read-markers'))).toBe(false);
+    } finally {
+      holdTabChatPerson(undefined);
+    }
+  });
+
   it('keeps Chat available and reports a local routing error when a linked target has no mapping', async () => {
     window.history.replaceState({}, '', '/?gateway=https%3A%2F%2Fother.example&session=agent%3Aother%2Fchat');
     const fetchMock = unavailableGatewayFetch(target, 503);

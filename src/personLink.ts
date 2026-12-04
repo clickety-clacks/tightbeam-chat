@@ -27,8 +27,17 @@ export const CHAT_PERSON_IDENTITY_PREFIX = 'chat-person:';
 
 const personIdPattern = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 
+/**
+ * Keeps a name to one line that cannot close the Gateway's `[from <name>]` prefix:
+ * control characters and line breaks become spaces, and square brackets become parentheses.
+ */
+export function sanitizePersonName(value: string): string {
+  return value.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').replace(/\[/g, '(').replace(/\]/g, ')')
+    .replace(/\s+/g, ' ').trim();
+}
+
 function cappedName(value: unknown): string | undefined {
-  const name = nonemptySubmitterText(value);
+  const name = nonemptySubmitterText(typeof value === 'string' ? sanitizePersonName(value) : value);
   if (!name) return undefined;
   const characters = Array.from(name);
   return characters.length > MAX_REMEMBERED_SUBMITTER_DISPLAY_NAME_LENGTH
@@ -101,7 +110,16 @@ export function writeChatPerson(storage: Pick<Storage, 'setItem'>, person: ChatP
   }
 }
 
+// The person adopted in this tab. It holds the identity when browser storage
+// cannot, so a failed save never turns the person back into the owner.
+let tabPerson: ChatPerson | undefined;
+
+export function holdTabChatPerson(person: ChatPerson | undefined): void {
+  tabPerson = person;
+}
+
 export function readBrowserChatPerson(): ChatPerson | undefined {
+  if (tabPerson) return tabPerson;
   try {
     return typeof window === 'undefined' ? undefined : readChatPerson(window.localStorage);
   } catch {

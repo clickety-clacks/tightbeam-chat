@@ -3,7 +3,7 @@ import { TightbeamChat, createPublic019Transport, createTightbeamAdapter, type T
 import { createActivitySummaryTransport } from '../src/activitySummaries';
 import { browserHost } from './browserHost';
 import { resolveEntrySelection, type ConfiguredChatTarget } from './entry';
-import { pinnedSearch, readBrowserChatPerson } from '../src/personLink';
+import { pinnedSearch, readBrowserChatPerson, readPersonLink } from '../src/personLink';
 
 export function HostPage({ defaultTarget, configurationError }: {
   readonly defaultTarget: ConfiguredChatTarget;
@@ -14,7 +14,10 @@ export function HostPage({ defaultTarget, configurationError }: {
   // A person from a per-person link stays on the conversation their link was made for.
   const person = readBrowserChatPerson();
   const pinned = pinnedSearch(person);
-  const resolution = resolveEntrySelection(pinned ?? window.location.search, defaultTarget);
+  // A held link whose address could not be cleaned still selects only its target.
+  const link = readPersonLink(window.location.search);
+  const resolution = resolveEntrySelection(pinned ?? (link.person && person ? link.search : window.location.search),
+    defaultTarget);
   const selected = resolution.kind === 'selected' ? resolution.target : undefined;
   const selectionSource = resolution.kind === 'selected' ? resolution.source : undefined;
   const unavailable = resolution.kind === 'unavailable-selection' ? resolution : undefined;
