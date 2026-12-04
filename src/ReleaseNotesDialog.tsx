@@ -1,18 +1,26 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReleaseNotesEntry } from './releaseNotes';
 import { readBrowserRememberedSubmitterDisplayName, writeBrowserRememberedSubmitterDisplayName } from './submitterAttribution';
+import { mintPersonLink, type PersonLinkTarget } from './personLink';
 
 export type ChatOverlay =
   | { readonly kind: 'whats-new'; readonly entries: readonly ReleaseNotesEntry[] }
   | { readonly kind: 'settings'; readonly page: 'home' | 'release-notes' };
 
-export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNotes, onBack, submitterAttributionEnabled }:
+export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNotes, onBack, submitterAttributionEnabled,
+  personLinkTarget }:
   { overlay: ChatOverlay; entries: readonly ReleaseNotesEntry[]; onClose: () => void;
-    onOpenReleaseNotes: () => void; onBack: () => void; submitterAttributionEnabled?: boolean }) {
+    onOpenReleaseNotes: () => void; onBack: () => void; submitterAttributionEnabled?: boolean;
+    personLinkTarget?: PersonLinkTarget }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const displayNameId = useId();
   const displayNameHelpId = useId();
+  const personNameId = useId();
+  const personLinkId = useId();
+  const [personName, setPersonName] = useState('');
+  const [personLink, setPersonLink] = useState<string>();
+  const [personLinkCopied, setPersonLinkCopied] = useState(false);
   const [rememberedDisplayName, setRememberedDisplayName] = useState(
     () => submitterAttributionEnabled ? readBrowserRememberedSubmitterDisplayName() ?? '' : '');
   const title = overlay.kind === 'whats-new' ? "What's new"
@@ -56,6 +64,27 @@ export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNot
               }} />
             <p id={displayNameHelpId}>Saved on this device and used when the service does not provide a display name. It does not affect access.</p>
           </div>}
+          {submitterAttributionEnabled && personLinkTarget && <form className="tb-chat-person-link-setting"
+            onSubmit={event => {
+              event.preventDefault();
+              setPersonLink(mintPersonLink(personLinkTarget, personName));
+              setPersonLinkCopied(false);
+            }}>
+            <label htmlFor={personNameId}>Share with a person</label>
+            <p>The link opens this conversation for them, and what they post is shown with their name. It works for anyone who can already open this Chat.</p>
+            <div className="tb-chat-person-link-row">
+              <input id={personNameId} type="text" autoComplete="off" placeholder="Their name" value={personName}
+                onChange={event => { setPersonName(event.currentTarget.value); setPersonLink(undefined); }} />
+              <button type="submit" disabled={!personName.trim()}>Create link</button>
+            </div>
+            {personLink && <div className="tb-chat-person-link-row">
+              <input id={personLinkId} type="text" readOnly value={personLink} aria-label={`Link for ${personName.trim()}`}
+                onFocus={event => event.currentTarget.select()} />
+              <button type="button" onClick={() => {
+                void navigator.clipboard?.writeText(personLink).then(() => setPersonLinkCopied(true), () => {});
+              }}>{personLinkCopied ? 'Copied' : 'Copy'}</button>
+            </div>}
+          </form>}
         </div>
         : <div className="tb-chat-modal-content">
           {overlay.kind === 'settings' && <button type="button" className="tb-chat-settings-back"

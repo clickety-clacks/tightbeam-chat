@@ -3,15 +3,21 @@ import contract from '../scripts/chat-storage-contract.json';
 import { recordSeenReleaseVersion, unseenReleaseNotes } from '../src/releaseNotes';
 import { readRememberedSubmitterDisplayName, writeRememberedSubmitterDisplayName } from '../src/submitterAttribution';
 import { readDismissedPrompt, storeDismissedPrompt } from '../src/TightbeamChat';
+import { readChatPerson, writeChatPerson } from '../src/personLink';
 import { readHidden, writeHidden } from '../src/WorkItemStrip';
 
 // Readers' browsers already hold these. Each entry must still be read as meant and written the same way.
 // Changing one changes the contract file, which the release tag job requires the notes to declare.
 const store = window.localStorage;
+const ada = { id: 'ada-7f3c01', displayName: 'Ada Lovelace', gateway: 'https://gateway.example', sessionKey: 'agent:example:main' };
 const check: Record<string, { reads(): void; writes(): void }> = {
   'tightbeam-chat.submitter.display-name': {
     reads: () => expect(readRememberedSubmitterDisplayName(store)).toBe('Ada Lovelace'),
     writes: () => { writeRememberedSubmitterDisplayName(store, 'Ada Lovelace'); },
+  },
+  'tightbeam-chat.person': {
+    reads: () => expect(readChatPerson(store)).toEqual(ada),
+    writes: () => { writeChatPerson(store, ada); },
   },
   'tightbeam-chat.release-notes.seen-version': {
     reads: () => expect(unseenReleaseNotes(store, 'v0.1.114',

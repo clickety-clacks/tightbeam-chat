@@ -1,5 +1,6 @@
 import type { SubmitterAttribution } from '../src/types';
 import { normalizeSubmitterAttribution } from '../src/submitterAttribution';
+import { canonicalGateway } from '../src/gatewayOrigin';
 
 export interface ChatTarget {
   readonly gateway: string;
@@ -88,19 +89,6 @@ export type EntryResolution =
   }
   | { readonly kind: 'invalid-selection'; readonly message: string; readonly canRecoverToConfigured: boolean }
   | { readonly kind: 'configuration-error'; readonly message: string };
-
-function canonicalGateway(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  try {
-    const url = new URL(value);
-    if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || value.includes('?') || value.includes('#') ||
-        url.username || url.password ||
-        url.search || url.hash || url.pathname !== '/') return undefined;
-    return url.origin;
-  } catch {
-    return undefined;
-  }
-}
 
 function targetFrom(
   gateway: string | undefined,

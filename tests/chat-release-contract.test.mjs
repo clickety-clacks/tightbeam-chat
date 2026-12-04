@@ -45,7 +45,7 @@ describe('release contract', () => {
     ]));
     expect(current.storageKeys).toEqual([
       'tb-chat-work-items-hidden', 'tb-chat:dismissed-prompt:',
-      'tightbeam-chat.release-notes.seen-version', 'tightbeam-chat.submitter.display-name',
+      'tightbeam-chat.person', 'tightbeam-chat.release-notes.seen-version', 'tightbeam-chat.submitter.display-name',
     ]);
     // Every key the source declares has a stored value held true by the browser storage test.
     for (const key of current.storageKeys) {
