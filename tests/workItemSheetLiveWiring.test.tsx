@@ -211,6 +211,48 @@ describe('the open dialog on a live connection', () => {
     expect(gateway.reads('pills/cards/')).toBe(cards + 1);
   });
 
+  it.each(['disconnect', 'reload_required'])('rereads the latest wait and breathing after %s', async (loss) => {
+    const { gateway, dialog } = await open();
+    const scoped = { workItemId: ID, assignmentId: 'asg_a', sessionKey: 'agent:a' };
+    const wait = 'pills/wake/w_a';
+    const breathing = 'pills/breathing/assignment/asg_a';
+    const beforeNotice = gateway.log.length;
+    gateway.waitReason = 'Read on the old connection';
+    gateway.notice(`sheet:${ID}`, 'wake.scheduled', { ...scoped, wakeId: 'w_a' });
+    gateway.notice(`sheet:${ID}`, 'breathing.changed', scoped, {});
+    await pass(250);
+    expect(gateway.since(beforeNotice)).toEqual([`GET ${wait}`, `GET ${breathing}`]);
+    expect(within(dialog).getByText('Read on the old connection')).toBeTruthy();
+
+    if (loss === 'disconnect') gateway.drop();
+    else gateway.raw({ type: 'reload_required', reason: 'backlog_overflow' });
+    const beforeRecovery = gateway.log.length;
+    gateway.waitReason = 'Changed during the gap';
+    await pass(1_100);
+    expect(gateway.since(beforeRecovery).filter(line => line === `GET ${wait}` || line === `GET ${breathing}`))
+      .toEqual([`GET ${breathing}`, `GET ${wait}`]);
+    expect(within(dialog).getByText('Changed during the gap')).toBeTruthy();
+    expect(within(dialog).queryByText('Read on the old connection')).toBeNull();
+  });
+
+  it('shows changed breathing on recovery after a notice read on the old connection', async () => {
+    const { gateway, dialog } = await open();
+    const breathing = 'pills/breathing/assignment/asg_a';
+    const beforeNotice = gateway.log.length;
+    gateway.notice(`sheet:${ID}`, 'breathing.changed', { workItemId: ID, assignmentId: 'asg_a', sessionKey: 'agent:a' }, {});
+    await pass(250);
+    expect(gateway.since(beforeNotice)).toEqual([`GET ${breathing}`]);
+    expect(within(dialog).getByText('Check back later')).toBeTruthy();
+
+    gateway.raw({ type: 'reload_required', reason: 'backlog_overflow' });
+    const beforeRecovery = gateway.log.length;
+    gateway.breathingReason = 'queued_turn';
+    await pass(1_100);
+    expect(gateway.since(beforeRecovery).filter(line => line === `GET ${breathing}`)).toEqual([`GET ${breathing}`]);
+    expect(within(dialog).getByText('Has a message or turn about to start.')).toBeTruthy();
+    expect(within(dialog).queryByText('Check back later')).toBeNull();
+  });
+
   describe('the 30-second read of what notices cannot keep current', () => {
     const lines = (gateway: Gateway, from: number) => gateway.since(from);
     const opening = (gateway: Gateway) => gateway.log.filter(line => line.startsWith('GET '));

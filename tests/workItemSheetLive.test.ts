@@ -309,6 +309,7 @@ describe('order and lifetime', () => {
     run.live.ready();
     run.live.ready();
     expect(run.rereads()).toBe(1);
+    expect(run.live.reuse('wake w_a')).toBeUndefined();
     // Notices while the dialog read runs are kept for after it.
     run.send('wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
     await run.settle(1_000);

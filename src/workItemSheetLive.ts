@@ -266,6 +266,9 @@ export class WorkItemSheetLive {
     this.nextGeneration();
     this.scopedRefs = false;
     this.itemCovered = false;
+    // Recovery must read through the gap instead of borrowing a pre-loss answer.
+    this.recent.clear();
+    this.reusable.clear();
     this.covered.clear();
     this.early = [];
     this.joinBreathing.clear();
