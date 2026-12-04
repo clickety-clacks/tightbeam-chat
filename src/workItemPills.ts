@@ -14,6 +14,7 @@ export interface WorkItemTurn {
 /** A change notice. It only says what to read again; it is never current state. */
 export type WorkItemChange =
   | { readonly kind: 'item'; readonly workItemId: string }
+  | { readonly kind: 'linked-turn'; readonly workItemId: string; readonly className: string; readonly refs: WorkItemNoticeRefs }
   | { readonly kind: 'turn'; readonly workItemId: string; readonly turnSeq: number; readonly ended: boolean; readonly assignmentId?: string | null;
       /** The notice's session reference; it routes the notice and is never shown as state on its own. */
       readonly sessionKey?: string | null }
@@ -370,6 +371,7 @@ export class WorkItemPills {
       sheet.subscribed.delete(subscriptionId);
       connection.unsubscribe(subscriptionId);
     }
+    if (!sheet.subscribed.has(`sheet:${sheet.id}`)) sheet.live.setItemCovered(false);
   }
 
   /** Subscribe what the open dialog needs and drop what it no longer does, within the connection's cap. */
@@ -391,8 +393,11 @@ export class WorkItemPills {
       ready.catch(() => {});
       sheet.subscribed.set(subscriptionId, ready);
     }
+    const item = sheet.subscribed.get(`sheet:${sheet.id}`);
     const all = Promise.all(sheet.subscribed.values()).then(() => {
-      if (this.sheet === sheet && sheet.connection === this.connection) sheet.live.ready();
+      if (this.sheet === sheet && sheet.connection === this.connection) {
+        if (item === sheet.subscribed.get(`sheet:${sheet.id}`)) sheet.live.ready(item !== undefined);
+      }
     });
     all.catch(() => {});
     return all;
@@ -541,6 +546,10 @@ export class WorkItemPills {
   }
 
   private receive(change: WorkItemChange): void {
+    if (change.kind === 'linked-turn') {
+      if (this.sheet?.id === change.workItemId) this.sheet.live.receive({ ...change, via: 'linked-turn' });
+      return;
+    }
     if (change.kind === 'sheet') {
       const sheet = this.sheet;
       if (sheet && sheet.subscribed.has(change.subscriptionId)) {
