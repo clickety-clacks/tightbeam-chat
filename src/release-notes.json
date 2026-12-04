@@ -16,7 +16,8 @@
       }
     ],
     "compatibleTightbeam": ["0.1.16", "0.1.17"],
-    "breakingChanges": "none"
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "256a3ebed3587f4f1cc659d3ddb5699c9c43c9c0", "result": "confirmed"}
   },
   {
     "version": "v0.1.141",
