@@ -16,8 +16,11 @@ export function HostPage({ defaultTarget, configurationError }: {
   const pinned = pinnedSearch(person);
   // A held link whose address could not be cleaned still selects only its target.
   const link = readPersonLink(window.location.search);
-  const resolution = resolveEntrySelection(pinned ?? (link.person && person ? link.search : window.location.search),
-    defaultTarget);
+  // A person link that names no complete conversation is reported as invalid, even
+  // to a person who already has one; it never replaces their conversation.
+  const rejectedLink = link.present && !link.person;
+  const resolution = resolveEntrySelection(rejectedLink ? window.location.search
+    : pinned ?? (link.person && person ? link.search : window.location.search), defaultTarget);
   const selected = resolution.kind === 'selected' ? resolution.target : undefined;
   const selectionSource = resolution.kind === 'selected' ? resolution.source : undefined;
   const unavailable = resolution.kind === 'unavailable-selection' ? resolution : undefined;
@@ -70,7 +73,8 @@ export function HostPage({ defaultTarget, configurationError }: {
     {resolution.kind === 'invalid-selection' && <div role="alert">
       <p>{resolution.message}</p>
       {configurationError && <details><summary>Details</summary><p>{configurationError}</p></details>}
-      {!pinned && resolution.canRecoverToConfigured &&
+      {pinned ? <a href={window.location.pathname || '/'}>Open your conversation</a>
+        : resolution.canRecoverToConfigured &&
         <a href={window.location.pathname || '/'}>Open the configured conversation</a>}
     </div>}
     {unavailable && <div role="alert">

@@ -60,7 +60,8 @@ describe('runtime-configured browser entry', () => {
   });
 
   it('tells a person from a link that their name is not attached while REST send is off, and not when it is on', async () => {
-    window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'alice-7f3c01', displayName: 'Alice' }));
+    window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'alice-7f3c01', displayName: 'Alice',
+      gateway: target.gateway, sessionKey: target.sessionKey }));
     try {
       vi.stubGlobal('WebSocket', InertWebSocket);
       vi.stubGlobal('fetch', unavailableGatewayFetch(target));
@@ -92,6 +93,22 @@ describe('runtime-configured browser entry', () => {
         `/__chat/api/sessions/${encodeURIComponent(target.sessionKey)}`)).toBe(true));
       expect(fetchMock.mock.calls.some(([input]) => String(input).includes(encodeURIComponent('agent:another')))).toBe(false);
       expect(screen.queryByRole('link', { name: 'Open the configured conversation' })).toBeNull();
+    } finally {
+      window.localStorage.clear();
+    }
+  });
+
+  it('reports a person link without a conversation as invalid and keeps the stored conversation', async () => {
+    const stored = { id: 'alice-7f3c01', displayName: 'Alice', gateway: target.gateway, sessionKey: target.sessionKey };
+    window.localStorage.setItem('tightbeam-chat.person', JSON.stringify(stored));
+    window.history.replaceState({}, '', '/?person=mallory-000001&name=Mallory');
+    try {
+      vi.stubGlobal('fetch', unavailableGatewayFetch(target));
+      vi.stubGlobal('WebSocket', InertWebSocket);
+      render(<RuntimeEntry />);
+      expect(await screen.findByText('This Chat link is invalid. Its requested target was not selected.')).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'Open your conversation' }).getAttribute('href')).toBe('/');
+      expect(JSON.parse(window.localStorage.getItem('tightbeam-chat.person')!)).toEqual(stored);
     } finally {
       window.localStorage.clear();
     }

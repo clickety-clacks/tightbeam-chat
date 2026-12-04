@@ -8,9 +8,9 @@ import { MAX_REMEMBERED_SUBMITTER_DISPLAY_NAME_LENGTH, nonemptySubmitterText } f
 export interface ChatPerson {
   readonly id: string;
   readonly displayName: string;
-  /** The conversation the link was made from; the person stays on it. */
-  readonly gateway?: string;
-  readonly sessionKey?: string;
+  /** The conversation the link was made from; the person stays on it. A person always has one. */
+  readonly gateway: string;
+  readonly sessionKey: string;
 }
 
 /** The conversation a per-person link opens. */
@@ -52,7 +52,9 @@ export function normalizeChatPerson(value: unknown): ChatPerson | undefined {
   if (!personIdPattern.test(id) || !displayName) return undefined;
   const gateway = nonemptySubmitterText(record.gateway);
   const sessionKey = typeof record.sessionKey === 'string' && record.sessionKey.trim() ? record.sessionKey : undefined;
-  return Object.freeze({ id, displayName, ...(gateway && sessionKey ? { gateway, sessionKey } : {}) });
+  // A person link without a complete conversation would leave its person free to wander, so it is no person.
+  if (!gateway || !sessionKey) return undefined;
+  return Object.freeze({ id, displayName, gateway, sessionKey });
 }
 
 export interface PersonLinkSelection {
@@ -83,7 +85,7 @@ export function readPersonLink(search: string): PersonLinkSelection {
 
 /** The query that selects a person's pinned conversation, when the person has one. */
 export function pinnedSearch(person: ChatPerson | undefined): string | undefined {
-  if (!person?.gateway || !person.sessionKey) return undefined;
+  if (!person) return undefined;
   return `?${new URLSearchParams([['gateway', person.gateway], ['session', person.sessionKey]])}`;
 }
 
