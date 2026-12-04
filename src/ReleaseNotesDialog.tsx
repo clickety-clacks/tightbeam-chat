@@ -1,17 +1,17 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReleaseNotesEntry } from './releaseNotes';
 import { readBrowserRememberedSubmitterDisplayName, writeBrowserRememberedSubmitterDisplayName } from './submitterAttribution';
-import { mintPersonLink } from './personLink';
+import { mintPersonLink, type PersonLinkTarget } from './personLink';
 
 export type ChatOverlay =
   | { readonly kind: 'whats-new'; readonly entries: readonly ReleaseNotesEntry[] }
   | { readonly kind: 'settings'; readonly page: 'home' | 'release-notes' };
 
 export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNotes, onBack, submitterAttributionEnabled,
-  personLinkBaseHref }:
+  personLinkTarget }:
   { overlay: ChatOverlay; entries: readonly ReleaseNotesEntry[]; onClose: () => void;
     onOpenReleaseNotes: () => void; onBack: () => void; submitterAttributionEnabled?: boolean;
-    personLinkBaseHref?: string }) {
+    personLinkTarget?: PersonLinkTarget }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const displayNameId = useId();
@@ -64,14 +64,14 @@ export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNot
               }} />
             <p id={displayNameHelpId}>Saved on this device and used when the service does not provide a display name. It does not affect access.</p>
           </div>}
-          {submitterAttributionEnabled && personLinkBaseHref && <form className="tb-chat-person-link-setting"
+          {submitterAttributionEnabled && personLinkTarget && <form className="tb-chat-person-link-setting"
             onSubmit={event => {
               event.preventDefault();
-              setPersonLink(mintPersonLink(personLinkBaseHref, personName));
+              setPersonLink(mintPersonLink(personLinkTarget, personName));
               setPersonLinkCopied(false);
             }}>
             <label htmlFor={personNameId}>Share with a person</label>
-            <p>Anyone with the link joins this conversation, and what they post is shown with their name.</p>
+            <p>The link opens this conversation for them, and what they post is shown with their name. It works for anyone who can already open this Chat.</p>
             <div className="tb-chat-person-link-row">
               <input id={personNameId} type="text" autoComplete="off" placeholder="Their name" value={personName}
                 onChange={event => { setPersonName(event.currentTarget.value); setPersonLink(undefined); }} />

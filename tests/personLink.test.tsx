@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import {
-  CHAT_PERSON_STORAGE_KEY, mintPersonLink, normalizeChatPerson, personSubmitter, readChatPerson, readPersonLink,
+  CHAT_PERSON_STORAGE_KEY, mintPersonLink, normalizeChatPerson, personSubmitter, pinnedSearch, readChatPerson, readPersonLink,
   writeChatPerson,
 } from '../src/personLink';
 import { REMEMBERED_SUBMITTER_DISPLAY_NAME_KEY } from '../src/submitterAttribution';
@@ -27,26 +27,32 @@ afterEach(() => {
 });
 
 describe('per-person links', () => {
-  it('mints a distinct Tightbeam-user-shaped id per link and keeps the page target', () => {
+  it('mints a distinct Tightbeam-user-shaped id per link for the conversation it was made from', () => {
     const suffixes = ['7f3c01', '9a0b22'];
-    const first = new URL(mintPersonLink('https://chat.example/?gateway=https%3A%2F%2Fg.example&session=s#x',
+    const target = { baseHref: 'https://chat.example/', gateway: 'https://g.example', sessionKey: 's' };
+    const first = new URL(mintPersonLink({ ...target, baseHref: 'https://chat.example/?other=1#x' },
       '  Zoë O’Brien  ', () => suffixes.shift()!)!);
     expect(first.searchParams.get('person')).toBe('zoe-o-brien-7f3c01');
     expect(first.searchParams.get('name')).toBe('Zoë O’Brien');
     expect(first.searchParams.get('gateway')).toBe('https://g.example');
     expect(first.searchParams.get('session')).toBe('s');
     expect(first.hash).toBe('');
-    const second = new URL(mintPersonLink('https://chat.example/', 'Zoë O’Brien', () => suffixes.shift()!)!);
+    expect(first.searchParams.has('other')).toBe(false);
+    const second = new URL(mintPersonLink(target, 'Zoë O’Brien', () => suffixes.shift()!)!);
     expect(second.searchParams.get('person')).toBe('zoe-o-brien-9a0b22');
-    expect(new URL(mintPersonLink('https://chat.example/', '李雷')!).searchParams.get('person')).toMatch(/^person-[0-9a-f]{6}$/);
-    expect(mintPersonLink('https://chat.example/', '   ')).toBeUndefined();
+    expect(new URL(mintPersonLink(target, '李雷')!).searchParams.get('person')).toMatch(/^person-[0-9a-f]{6}$/);
+    expect(mintPersonLink(target, '   ')).toBeUndefined();
   });
 
   it('separates person parameters from the target query and rejects malformed people', () => {
     expect(readPersonLink('?person=alice-7f3c01&name=Alice')).toEqual({
       person: { id: 'alice-7f3c01', displayName: 'Alice' }, search: '', present: true });
-    expect(readPersonLink('?gateway=https%3A%2F%2Fg.example&session=s&person=alice-7f3c01&name=Alice')).toMatchObject({
-      person: { id: 'alice-7f3c01' }, search: '?gateway=https%3A%2F%2Fg.example&session=s' });
+    expect(readPersonLink('?gateway=https%3A%2F%2Fg.example&session=s&person=alice-7f3c01&name=Alice')).toEqual({
+      person: { id: 'alice-7f3c01', displayName: 'Alice', gateway: 'https://g.example', sessionKey: 's' },
+      search: '?gateway=https%3A%2F%2Fg.example&session=s', present: true });
+    expect(pinnedSearch(readPersonLink('?gateway=https%3A%2F%2Fg.example&session=s&person=alice-7f3c01&name=Alice').person))
+      .toBe('?gateway=https%3A%2F%2Fg.example&session=s');
+    expect(pinnedSearch(readPersonLink('?person=alice-7f3c01&name=Alice').person)).toBeUndefined();
     expect(readPersonLink('?person=alice-7f3c01').person).toEqual({ id: 'alice-7f3c01', displayName: 'alice-7f3c01' });
     for (const search of ['?person=Bad%20Id&name=A', '?person=a&person=b&name=A', '?name=Alice', '?person=-a&name=A']) {
       expect(readPersonLink(search)).toMatchObject({ present: true });
@@ -127,8 +133,8 @@ describe('per-person links', () => {
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
     const settings = { kind: 'settings', page: 'home' } as const;
     const renderSettings = (enabled: boolean, href?: string) => render(<ReleaseNotesDialog overlay={settings} entries={[]}
-      onClose={() => {}} onOpenReleaseNotes={() => {}} onBack={() => {}}
-      submitterAttributionEnabled={enabled} personLinkBaseHref={href} />);
+      onClose={() => {}} onOpenReleaseNotes={() => {}} onBack={() => {}} submitterAttributionEnabled={enabled}
+      personLinkTarget={href ? { baseHref: href, gateway: 'https://g.example', sessionKey: 'agent:shared' } : undefined} />);
 
     renderSettings(false, 'https://chat.example/').unmount();
     expect(screen.queryByRole('textbox', { name: 'Share with a person' })).toBeNull();
@@ -144,6 +150,8 @@ describe('per-person links', () => {
     const url = new URL(link.value);
     expect(url.origin + url.pathname).toBe('https://chat.example/');
     expect(url.searchParams.get('name')).toBe('Alice');
+    expect(url.searchParams.get('gateway')).toBe('https://g.example');
+    expect(url.searchParams.get('session')).toBe('agent:shared');
     expect(url.searchParams.get('person')).toMatch(/^alice-[0-9a-f]{6}$/);
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
     await screen.findByRole('button', { name: 'Copied' });

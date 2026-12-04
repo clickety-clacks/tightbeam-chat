@@ -26,6 +26,7 @@ import { appendWorkItemId, isWorkItemId } from './workItemId';
 import { CHAT_RELEASE_VERSION, RELEASE_NOTES, recordSeenReleaseVersion, releaseNotesForBuild, unseenReleaseNotes } from './releaseNotes';
 import { MarkdownImagePreview, MessageAttachments } from './MessageAttachments';
 import { isSettingsCommand } from './settingsCommand';
+import type { PersonLinkTarget } from './personLink';
 import { stripProvenanceMarkup } from './displayText';
 import { projectTurnEvents } from './turnEvents';
 import './style.css';
@@ -49,10 +50,10 @@ export interface TightbeamChatProps {
   /** Enables canonical submitter labels once the compatible Gateway contract is available. */
   readonly submitterAttributionEnabled?: boolean;
   /**
-   * The page address that per-person links open. When set with submitter attribution,
-   * Settings offers "Share with a person", which mints a link naming that person.
+   * The page address and conversation that per-person links open. When set with submitter
+   * attribution, Settings offers "Share with a person", which mints a link naming that person.
    */
-  readonly personLinkBaseHref?: string;
+  readonly personLinkTarget?: PersonLinkTarget;
   /**
    * Pins the reader's prompts by scroll position: each one shortens as it scrolls under
    * the pin line, fades to its summary and is pushed off by the next. Unfinished; off by
@@ -2447,7 +2448,7 @@ const KEYBOARD_MIN_CONTRACTION = 150;
 const KEYBOARD_SETTLE_MS = 1000;
 
 function ChatBody({ runtime, renderMessage, className, hostBridge, configuredConversationHref, activitySummaries,
-  submitterAttributionEnabled, personLinkBaseHref, scrollPinnedPrompts, longPromptClamp,
+  submitterAttributionEnabled, personLinkTarget, scrollPinnedPrompts, longPromptClamp,
   recoverySnapshot }: {
   activitySummaries?: ActivitySummaryTransport;
   runtime: ChatRuntime;
@@ -2456,7 +2457,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   hostBridge: HostComposerBridge | null;
   configuredConversationHref?: string;
   submitterAttributionEnabled?: boolean;
-  personLinkBaseHref?: string;
+  personLinkTarget?: PersonLinkTarget;
   scrollPinnedPrompts?: boolean;
   longPromptClamp?: boolean;
   recoverySnapshot: ChatRecoverySnapshot;
@@ -3931,13 +3932,13 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     {overlay && <ReleaseNotesDialog overlay={overlay} entries={bundledNotes} onClose={closeOverlay}
       onOpenReleaseNotes={openReleaseNotes} onBack={backToSettings}
       submitterAttributionEnabled={submitterAttributionEnabled === true}
-      personLinkBaseHref={submitterAttributionEnabled === true ? personLinkBaseHref : undefined} />}
+      personLinkTarget={submitterAttributionEnabled === true ? personLinkTarget : undefined} />}
   </section></WorkItemLinkContext.Provider></ActivitySummaryProvider>;
 }
 
 /** One host-selected session. Changing selection/identity disposes the old runtime. */
 export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage, className,
-  configuredConversationHref, submitterAttributionEnabled, personLinkBaseHref, scrollPinnedPrompts, longPromptClamp }: TightbeamChatProps) {
+  configuredConversationHref, submitterAttributionEnabled, personLinkTarget, scrollPinnedPrompts, longPromptClamp }: TightbeamChatProps) {
   const key = `${sessionKey}\u0000${identityKey || ''}`;
   const recoverySnapshot = useRef<ChatRecoverySnapshot>({ key, draft: '', editRevision: 0,
     submittedRevisions: new Map(), scrollTop: 0, followLatest: true, hasReadingPosition: false });
@@ -3990,7 +3991,7 @@ export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage,
   </section>}>
     <ChatBody key={key} runtime={opened.runtime} renderMessage={renderMessage}
       className={className} hostBridge={hostBridge} configuredConversationHref={configuredConversationHref}
-      submitterAttributionEnabled={submitterAttributionEnabled} personLinkBaseHref={personLinkBaseHref}
+      submitterAttributionEnabled={submitterAttributionEnabled} personLinkTarget={personLinkTarget}
       scrollPinnedPrompts={scrollPinnedPrompts === true}
       longPromptClamp={longPromptClamp === true}
       activitySummaries={adapter.activitySummaries} recoverySnapshot={recoverySnapshot.current} />

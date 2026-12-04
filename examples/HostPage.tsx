@@ -3,7 +3,7 @@ import { TightbeamChat, createPublic019Transport, createTightbeamAdapter, type T
 import { createActivitySummaryTransport } from '../src/activitySummaries';
 import { browserHost } from './browserHost';
 import { resolveEntrySelection, type ConfiguredChatTarget } from './entry';
-import { readBrowserChatPerson } from '../src/personLink';
+import { pinnedSearch, readBrowserChatPerson } from '../src/personLink';
 
 export function HostPage({ defaultTarget, configurationError }: {
   readonly defaultTarget: ConfiguredChatTarget;
@@ -11,11 +11,14 @@ export function HostPage({ defaultTarget, configurationError }: {
 }) {
   const [adapter, setAdapter] = useState<TightbeamAdapter>();
   const [error, setError] = useState('');
-  const resolution = resolveEntrySelection(window.location.search, defaultTarget);
+  // A person from a per-person link stays on the conversation their link was made for.
+  const person = readBrowserChatPerson();
+  const pinned = pinnedSearch(person);
+  const resolution = resolveEntrySelection(pinned ?? window.location.search, defaultTarget);
   const selected = resolution.kind === 'selected' ? resolution.target : undefined;
   const selectionSource = resolution.kind === 'selected' ? resolution.source : undefined;
   const unavailable = resolution.kind === 'unavailable-selection' ? resolution : undefined;
-  const configuredConversationHref = selectionSource === 'link' ? (window.location.pathname || '/') : undefined;
+  const configuredConversationHref = selectionSource === 'link' && !pinned ? (window.location.pathname || '/') : undefined;
 
   useEffect(() => {
     if (!selected) return;
@@ -42,10 +45,10 @@ export function HostPage({ defaultTarget, configurationError }: {
     const chat = <TightbeamChat sessionKey={selected.sessionKey} adapter={adapter}
       configuredConversationHref={configuredConversationHref}
       submitterAttributionEnabled={selected.restHumanSendEnabled === true}
-      personLinkBaseHref={window.location.href}
+      personLinkTarget={{ baseHref: `${window.location.origin}${window.location.pathname}`,
+        gateway: selected.gateway, sessionKey: selected.sessionKey }}
       scrollPinnedPrompts={selected.scrollPinnedPromptsEnabled === true}
       longPromptClamp={selected.longPromptClampEnabled === true} />;
-    const person = readBrowserChatPerson();
     // Names travel only with REST sends; say so rather than post under the owner silently.
     if (!person || selected.restHumanSendEnabled === true) return chat;
     return <div className="chat-person-frame">
@@ -64,13 +67,13 @@ export function HostPage({ defaultTarget, configurationError }: {
     {resolution.kind === 'invalid-selection' && <div role="alert">
       <p>{resolution.message}</p>
       {configurationError && <details><summary>Details</summary><p>{configurationError}</p></details>}
-      {resolution.canRecoverToConfigured &&
+      {!pinned && resolution.canRecoverToConfigured &&
         <a href={window.location.pathname || '/'}>Open the configured conversation</a>}
     </div>}
     {unavailable && <div role="alert">
       <p>{unavailable.message}</p>
       {configurationError && <details><summary>Details</summary><p>{configurationError}</p></details>}
-      {unavailable.canRecoverToConfigured &&
+      {!pinned && unavailable.canRecoverToConfigured &&
         <a href={window.location.pathname || '/'}>Open the configured conversation</a>}
     </div>}
     {selected && !adapter && !error && <p role="status">Connecting…</p>}
