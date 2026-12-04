@@ -179,7 +179,7 @@ try {
 
   // What the Gateway stored for each message, read through the same history route Chat uses.
   const stored = await owner.evaluate(async ({ sessionKey, gateway }) => {
-    const response = await fetch(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}/messages?gateway=${encodeURIComponent(gateway)}&limit=50`);
+    const response = await fetch(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}/messages?gateway=${encodeURIComponent(gateway)}&limit=50&tail=true`);
     const body = await response.json();
     return { status: response.status, rows: (body.items ?? []).filter(item => item.role === 'user')
       .map(item => ({ content: item.content, sender: item.sender, submitter: item.submitter ?? null })) };
