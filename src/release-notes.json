@@ -4,11 +4,11 @@
     "items": [
       {
         "title": "Share one conversation with a named person",
-        "description": "In Settings, choose Share with a person to create a link for someone by name. The link opens this conversation. People using it have the same access as the owner and can use it only if they can already reach this Chat. The link adds no security boundary and does not change network exposure. Their activity does not move the owner’s read position."
+        "description": "Once REST human send is enabled, choose Share with a person in Settings to create a link for someone by name. The link opens this conversation. Chat shows an error for invalid or incomplete links. People using it have the same access as the owner and can use it only if they can already reach this Chat. The link adds no security boundary and does not change network exposure. Their activity does not move the owner’s read position."
       },
       {
         "title": "Names on shared posts",
-        "description": "With REST human send enabled, everyone sees the sender’s name and the agent sees [from Name]. REST human send is currently off on the live Chat service. While it is off, Chat warns people that their posts will arrive without their names."
+        "description": "With REST human send enabled, everyone sees the sender’s name and the agent sees [from Name]. REST human send is currently off on the live Chat service. While it is off, Chat warns people opening an existing link that their posts will arrive without their names."
       },
       {
         "title": "Verification",
