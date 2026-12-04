@@ -150,9 +150,10 @@ try {
   // The owner mints a link for Alice in Settings.
   await owner.fill('textarea', '/settings');
   await owner.click('.tb-chat-send-button');
-  await owner.getByRole('textbox', { name: 'Share with a person' }).fill('Alice');
+  // A bracketed name must not be able to close the Gateway's [from <name>] prefix.
+  await owner.getByRole('textbox', { name: 'Share with a person' }).fill('Alice [guest]');
   await owner.getByRole('button', { name: 'Create link' }).click();
-  const link = await owner.getByRole('textbox', { name: 'Link for Alice' }).inputValue();
+  const link = await owner.getByRole('textbox', { name: 'Link for Alice [guest]' }).inputValue();
   results.push({ step: 'minted', link });
   await owner.getByRole('button', { name: /Close/ }).first().click();
 
@@ -176,6 +177,14 @@ try {
   await delay(2000);
   const aliceReloaded = await articles(alice);
   await alice.screenshot({ path: path.join(outDir, 'alice-reloaded.png') });
+  // Alice tries to move to another conversation through the address; she stays on hers.
+  const otherSession = 'agent:main:clawline:people-owner:main s_00000000';
+  const aliceHistoryRequests = [];
+  alice.on('request', request => { if (request.url().includes('/__chat/api/sessions/')) aliceHistoryRequests.push(request.url()); });
+  await alice.goto(`${CHAT}/?${new URLSearchParams([['gateway', GATEWAY], ['session', otherSession]])}`);
+  await ready(alice);
+  await delay(2000);
+  const aliceRetargeted = await articles(alice);
 
   // What the Gateway stored for each message, read through the same history route Chat uses.
   const stored = await owner.evaluate(async ({ sessionKey, gateway }) => {
@@ -189,24 +198,27 @@ try {
   const prompts = modelRequests.map(request => request.lastUser);
   const has = (view, ...texts) => texts.every(text => view.some(row => row.includes(text)));
   const checks = {
-    linkShape: /[?&]person=alice-[0-9a-f]{6}(&|$)/.test(link) && new URL(link).searchParams.get('name') === 'Alice',
+    linkShape: /[?&]person=alice-guest-[0-9a-f]{6}(&|$)/.test(link) && new URL(link).searchParams.get('name') === 'Alice (guest)' &&
+      new URL(link).searchParams.get('session') === sessionKey && new URL(link).searchParams.get('gateway') === GATEWAY,
     addressCleaned: !alice.url().includes('person='),
     postsAsOwnerPrincipal: posts.length === 3 && posts.every(item => item.asUser === USER),
     ownerSubmitter: posts.filter(item => item.person === 'owner')
       .every(item => item.params.submitter?.identity === 'owner@example.invalid' && item.params.submitter?.displayName === 'Fixture Owner'),
     aliceSubmitter: posts.filter(item => item.person === 'alice')
-      .every(item => /^chat-person:alice-[0-9a-f]{6}$/.test(item.params.submitter?.identity ?? '') && item.params.submitter?.displayName === 'Alice'),
-    modelAttribution: prompts.some(text => text.includes('[from Alice]') && text.includes('Hello from Alice')) &&
+      .every(item => /^chat-person:alice-guest-[0-9a-f]{6}$/.test(item.params.submitter?.identity ?? '') && item.params.submitter?.displayName === 'Alice (guest)'),
+    modelAttribution: prompts.some(text => text.startsWith('[from Alice (guest)]\n\nHello from Alice')) &&
       prompts.some(text => text.includes('[from Fixture Owner]') && text.includes('Hello from the owner')),
     storedAuthors: stored.rows.length === 3 &&
       stored.rows.find(row => row.content === 'Hello from Alice')?.submitter?.identity?.startsWith('chat-person:alice-') === true &&
       stored.rows.filter(row => row.content !== 'Hello from Alice').every(row => row.submitter?.identity === 'owner@example.invalid'),
-    ownerSeesBoth: has(ownerView, 'Alice', 'Hello from Alice') && has(ownerView, 'Fixture Owner', 'Hello from the owner'),
-    aliceSeesBoth: has(aliceView, 'Alice', 'Hello from Alice') && has(aliceView, 'Fixture Owner', 'Welcome, Alice'),
-    aliceSeesBothAfterReload: has(aliceReloaded, 'Alice', 'Hello from Alice') && has(aliceReloaded, 'Fixture Owner', 'Hello from the owner'),
+    ownerSeesBoth: has(ownerView, 'Alice (guest)', 'Hello from Alice') && has(ownerView, 'Fixture Owner', 'Hello from the owner'),
+    aliceSeesBoth: has(aliceView, 'Alice (guest)', 'Hello from Alice') && has(aliceView, 'Fixture Owner', 'Welcome, Alice'),
+    aliceSeesBothAfterReload: has(aliceReloaded, 'Alice (guest)', 'Hello from Alice') && has(aliceReloaded, 'Fixture Owner', 'Hello from the owner'),
+    aliceStaysOnHerConversation: has(aliceRetargeted, 'Hello from Alice') &&
+      aliceHistoryRequests.length > 0 && aliceHistoryRequests.every(url => !url.includes(encodeURIComponent(otherSession))),
     noReadMarkerWritesFromAlice: !traffic.some(entry => entry.person === 'alice' && /read-marker/.test(`${entry.url} ${entry.body ?? ''}`)),
   };
-  results.push({ checks, prompts, posts, ownerView, aliceView, aliceReloaded, stored });
+  results.push({ checks, prompts, posts, ownerView, aliceView, aliceReloaded, aliceRetargeted, aliceHistoryRequests, stored });
   process.stdout.write(`${JSON.stringify({ checks, prompts }, null, 2)}\n`);
   passed = Object.values(checks).every(Boolean);
 } catch (error) {
