@@ -98,19 +98,37 @@ describe('runtime-configured browser entry', () => {
     }
   });
 
-  it('reports a person link without a conversation as invalid and keeps the stored conversation', async () => {
+  it('rejects an incomplete person link visibly, keeps the saved pin and opens no conversation', async () => {
+    const { adoptBrowserPersonLink } = await import('../examples/browserPerson');
     const stored = { id: 'alice-7f3c01', displayName: 'Alice', gateway: target.gateway, sessionKey: target.sessionKey };
-    window.localStorage.setItem('tightbeam-chat.person', JSON.stringify(stored));
-    window.history.replaceState({}, '', '/?person=mallory-000001&name=Mallory');
-    try {
-      vi.stubGlobal('fetch', unavailableGatewayFetch(target));
+    const incomplete = [
+      [['person', 'mallory-000001'], ['name', 'Mallory']],
+      [['gateway', target.gateway], ['person', 'mallory-000001'], ['name', 'Mallory']],
+      [['session', 'agent:another'], ['person', 'mallory-000001'], ['name', 'Mallory']],
+      [['gateway', target.gateway], ['session', 'agent:another'], ['session', 'agent:third'], ['person', 'mallory-000001']],
+      [['gateway', target.gateway], ['gateway', 'https://other.example'], ['session', 'agent:another'], ['person', 'mallory-000001']],
+    ];
+    for (const params of incomplete) {
+      window.localStorage.setItem('tightbeam-chat.person', JSON.stringify(stored));
+      const search = `?${new URLSearchParams(params)}`;
+      window.history.replaceState({}, '', `/${search}`);
+      const fetchMock = unavailableGatewayFetch(target);
+      vi.stubGlobal('fetch', fetchMock);
       vi.stubGlobal('WebSocket', InertWebSocket);
-      render(<RuntimeEntry />);
-      expect(await screen.findByText('This Chat link is invalid. Its requested target was not selected.')).toBeTruthy();
-      expect(screen.getByRole('link', { name: 'Open your conversation' }).getAttribute('href')).toBe('/');
-      expect(JSON.parse(window.localStorage.getItem('tightbeam-chat.person')!)).toEqual(stored);
-    } finally {
-      window.localStorage.clear();
+      try {
+        adoptBrowserPersonLink();
+        expect(window.location.search).toBe(search);
+        expect(JSON.parse(window.localStorage.getItem('tightbeam-chat.person')!)).toEqual(stored);
+        const view = render(<RuntimeEntry />);
+        expect(await screen.findByText('This Chat link is invalid. Its requested target was not selected.')).toBeTruthy();
+        expect(screen.getByRole('link', { name: 'Open your conversation' }).getAttribute('href')).toBe('/');
+        expect(screen.queryByRole('textbox', { name: /message to/i })).toBeNull();
+        expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/__chat/api/sessions/'))).toBe(false);
+        expect(JSON.parse(window.localStorage.getItem('tightbeam-chat.person')!)).toEqual(stored);
+        view.unmount();
+      } finally {
+        window.localStorage.clear();
+      }
     }
   });
 
