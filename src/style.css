@@ -1309,7 +1309,7 @@ body {
   font: inherit;
   cursor: pointer;
 }
-.tb-chat-person-link-row button:disabled { cursor: default; opacity: .55; }
+.tb-chat-person-link-row button:disabled { cursor: default; color: var(--tb-chat-muted); }
 .tb-chat-release-entry {
   padding: .75rem;
   border: 1px solid var(--tb-chat-border);
