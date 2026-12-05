@@ -274,7 +274,7 @@ try {
     nonUserLinkSaysSo: /isn't a Tightbeam user yet/.test(carolText) && /carol-33cc44/.test(carolText) && carolHistory.length === 0 &&
       !traffic.some(entry => entry.person === 'carol' && entry.url === '/__chat/agent/dispatch'),
     refusedUserShownRefusal: !stored.rows.some(row => row.content === 'Hello from Bo') &&
-      !prompts.some(text => text.includes('Hello from Bo')) && /couldn.t|refused|not found|unavailable|failed|not sent/i.test(boText),
+      !prompts.some(text => text.includes('Hello from Bo')) && /Tightbeam answered “not found” when the user “bo” opened this conversation/.test(boText) && !/no longer exists/.test(boText),
   };
   const shown = { boPosted, boText: boText.slice(0, 1500), carolText: carolText.slice(0, 600), aliceMarker, ownerMarker };
   results.push({ checks, shown, prompts, posts, ownerView, aliceView, aliceReloaded, aliceRetargeted, aliceHistoryRequests, stored });
