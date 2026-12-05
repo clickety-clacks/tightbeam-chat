@@ -167,6 +167,20 @@ describe('runtime-configured browser entry', () => {
     }
   });
 
+  it('tells a person the Gateway answered not found for their user, rather than that the conversation is gone', async () => {
+    window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'bo', displayName: 'Bo',
+      gateway: target.gateway, sessionKey: target.sessionKey }));
+    try {
+      vi.stubGlobal('fetch', unavailableGatewayFetch({ ...target, restHumanSendEnabled: true } as typeof target, 404, ['bo']));
+      vi.stubGlobal('WebSocket', InertWebSocket);
+      render(<RuntimeEntry />);
+      expect(await screen.findByText(/Tightbeam answered “not found” when the user “bo” opened this conversation/)).toBeTruthy();
+      expect(screen.queryByText('This conversation no longer exists.')).toBeNull();
+    } finally {
+      window.localStorage.clear();
+    }
+  });
+
   it('tells a person whose link names no Tightbeam user to ask for one, and never opens the conversation as the owner', async () => {
     window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'carol-33cc44', displayName: 'Carol',
       gateway: target.gateway, sessionKey: target.sessionKey }));

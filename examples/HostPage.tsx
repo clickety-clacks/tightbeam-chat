@@ -70,12 +70,17 @@ export function HostPage({ defaultTarget, configurationError }: {
     (await listChatUsers(browserHost(selected))).filter(user => user !== selected.principalKey)),
   [selected?.gateway, selected?.principalKey, selected?.restHumanSendEnabled]);
 
+  // For a person acting as their own user, the Gateway's "not found" may mean the
+  // conversation isn't open to that user; say what Tightbeam answered, not that it is gone.
+  const actingUser = selected ? actingChatUser(selected) : undefined;
+
   if (selected && adapter) {
     const chat = <TightbeamChat sessionKey={selected.sessionKey} adapter={adapter}
       configuredConversationHref={configuredConversationHref}
       submitterAttributionEnabled={selected.restHumanSendEnabled === true}
       personLinkTarget={{ baseHref: `${window.location.origin}${window.location.pathname}`,
         gateway: selected.gateway, sessionKey: selected.sessionKey, listUsers }}
+      {...(actingUser ? { sessionNotFoundText: `Tightbeam answered “not found” when the user “${actingUser}” opened this conversation, so it may not be open to that user. Ask the person who shared this link.` } : {})}
       scrollPinnedPrompts={selected.scrollPinnedPromptsEnabled === true}
       longPromptClamp={selected.longPromptClampEnabled === true} />;
     // Names travel only with REST sends; say so rather than post under the owner silently.
