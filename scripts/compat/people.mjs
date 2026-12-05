@@ -1,9 +1,9 @@
 // Two people in one Chat conversation with one agent session, against one Tightbeam package on an isolated scratch
 // base, with headless browsers and a stand-in model. Users are added with the Tightbeam CLI only. The owner picks an
 // existing user in Settings and makes a link; that person opens it in a separate browser and acts as their own
-// Tightbeam user. Fails unless the model receives each post attributed to its sender, the Gateway stores each post
+// Tightbeam user, an ordinary (non-admin) one. Fails unless the model receives each post attributed to its sender, the Gateway stores each post
 // under its own user, both pages show both names, the person's read marker is their own, a link naming no Tightbeam
-// user says so without opening the conversation, and a user the Gateway refuses is shown the refusal.
+// user says so without opening the conversation, and a second ordinary user posts too.
 // No secrets and no network model.
 // Usage: node scripts/compat/people.mjs <tightbeam package dir> <chat app dir> <out dir> <chromium|webkit>
 import { execFile, spawn } from 'node:child_process';
@@ -137,8 +137,8 @@ try {
   const sessionKey = await until(async () => JSON.parse(await cli('spawn', '--display', 'Shared agent', '--name', 'test:people',
     '--archetype', 'default', '--host', os.hostname(), '--harness', 'pi', '--model', `fixture-local/${MODEL}`,
     '--effort', 'off', '--key', 'people-spawn')).sessionKey, 300_000, 'session');
-  // People are Tightbeam users made with the CLI; Chat only offers them. Alice is an admin, Bo is not.
-  await cli('add-user', 'alice', '--admin');
+  // People are Tightbeam users made with the CLI; Chat only offers them. Alice and Bo are ordinary users.
+  await cli('add-user', 'alice');
   await cli('add-user', 'bo');
   fs.writeFileSync(path.join(root, 'map.json'), JSON.stringify({ version: 1, gateways: [{ origin: GATEWAY, baseDir: base }] }));
   start(process.execPath, ['server/chat-server.mjs'], { cwd: chatDir, env: { HOME: chatHome, PATH: gatewayEnv.PATH,
@@ -152,6 +152,8 @@ try {
   await owner.goto(`${CHAT}/`);
   await ready(owner);
   await post(owner, 'Hello from the owner');
+  const usersAdded = await owner.evaluate(async gateway =>
+    (await (await fetch(`/__chat/api/users?gateway=${encodeURIComponent(gateway)}`)).json()).items, GATEWAY);
 
   // The owner picks Alice, an existing Tightbeam user, in Settings and makes her link, then Bo's.
   await owner.fill('textarea', '/settings');
@@ -221,17 +223,16 @@ try {
   }, 30_000, 'Carol told she is not a user').catch(async () => carol.evaluate(() => document.body.innerText));
   await carol.screenshot({ path: path.join(outDir, 'carol.png') });
 
-  // Bo is a user but not an admin and does not own the session: the Gateway decides, and Chat shows what it said.
+  // Bo, another ordinary user, joins through his own link and posts too.
   const bo = await personPage('bo', {});
   await bo.goto(boLink);
   let boPosted = false;
   try {
     await ready(bo);
-    await bo.fill('textarea', 'Hello from Bo');
-    await bo.click('.tb-chat-send-button');
+    await post(bo, 'Hello from Bo');
     boPosted = true;
-  } catch { /* refused before a composer appeared */ }
-  await delay(6000);
+  } catch (error) { consoleLines.push(`bo flow: ${error?.message ?? error}`); }
+  await delay(3000);
   const boText = await bo.evaluate(() => document.body.innerText);
   await bo.screenshot({ path: path.join(outDir, 'bo.png') });
 
@@ -273,10 +274,11 @@ try {
     ownerMarkerIsOwners: ownerMarker.status === 200 && ownerMarker.item?.userId === USER,
     nonUserLinkSaysSo: /isn't a Tightbeam user yet/.test(carolText) && /carol-33cc44/.test(carolText) && carolHistory.length === 0 &&
       !traffic.some(entry => entry.person === 'carol' && entry.url === '/__chat/agent/dispatch'),
-    refusedUserShownRefusal: !stored.rows.some(row => row.content === 'Hello from Bo') &&
-      !prompts.some(text => text.includes('Hello from Bo')) && /Tightbeam answered “not found” when the user “bo” opened this conversation/.test(boText) && !/no longer exists/.test(boText),
+    usersAreOrdinary: ['alice', 'bo'].every(id => usersAdded?.find(user => user.userId === id)?.isAdmin === false),
+    secondOrdinaryUserPosts: boPosted && stored.rows.find(row => row.content === 'Hello from Bo')?.sender === 'user:bo' &&
+      prompts.some(text => text.startsWith('[from Bo]\n\nHello from Bo')) && !/not found|no longer exists/.test(boText),
   };
-  const shown = { boPosted, boText: boText.slice(0, 1500), carolText: carolText.slice(0, 600), aliceMarker, ownerMarker };
+  const shown = { usersAdded, boPosted, boText: boText.slice(0, 1500), carolText: carolText.slice(0, 600), aliceMarker, ownerMarker };
   results.push({ checks, shown, prompts, posts, ownerView, aliceView, aliceReloaded, aliceRetargeted, aliceHistoryRequests, stored });
   process.stdout.write(`${JSON.stringify({ checks, shown, prompts }, null, 2)}\n`);
   passed = Object.values(checks).every(Boolean);

@@ -2,7 +2,7 @@ name: Two people in one Chat
 
 on:
   push:
-    branches: ['repro/person-links', 'repro/person-users']
+    branches: ['repro/person-links', 'repro/person-users', 'repro/ordinary-user']
 
 permissions:
   contents: read
@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
           path: chat-src
-          ref: 97b592087eafe5e352f65ab17b61364bc07e1546
+          ref: 040890ace7dcf4b2d0e8e4240d514f65335417f3
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
