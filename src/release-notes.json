@@ -19,7 +19,8 @@
     "breakingChanges": [
       "Person links created in v0.1.142 used generated IDs and stop opening after the upgrade. The conversation owner needs to create a new link for a user added through the Tightbeam CLI.",
       "When REST human send is unavailable, person links now refuse to open. Previously, they opened without attributing posts to the guest."
-    ]
+    ],
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "7fb79660b41124861756fc9096107f5224260af2", "result": "confirmed"}
   },
   {
     "version": "v0.1.142",
