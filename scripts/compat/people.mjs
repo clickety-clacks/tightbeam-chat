@@ -1,7 +1,9 @@
 // Two people in one Chat conversation with one agent session, against one Tightbeam package on an isolated scratch
-// base, with headless browsers and a stand-in model. The owner mints a per-person link in Settings; a second person
-// opens it in a separate browser; both post. Fails unless the model receives each post attributed to its sender,
-// the Gateway stores each sender, and both pages show both names in the same conversation.
+// base, with headless browsers and a stand-in model. Users are added with the Tightbeam CLI only. The owner picks an
+// existing user in Settings and makes a link; that person opens it in a separate browser and acts as their own
+// Tightbeam user. Fails unless the model receives each post attributed to its sender, the Gateway stores each post
+// under its own user, both pages show both names, the person's read marker is their own, a link naming no Tightbeam
+// user says so without opening the conversation, and a user the Gateway refuses is shown the refusal.
 // No secrets and no network model.
 // Usage: node scripts/compat/people.mjs <tightbeam package dir> <chat app dir> <out dir> <chromium|webkit>
 import { execFile, spawn } from 'node:child_process';
@@ -100,7 +102,8 @@ async function personPage(label, headers) {
     if (!request.url().includes('/__chat/') || request.method() === 'GET') return;
     const body = request.postData();
     traffic.push({ person: label, at: new Date().toISOString(), method: request.method(),
-      url: request.url().replace(CHAT, '').split('?')[0], body: body && body.length < 4000 ? body : undefined });
+      url: request.url().replace(CHAT, '').split('?')[0], chatUser: request.headers()['x-tightbeam-chat-user'] ?? null,
+      body: body && body.length < 4000 ? body : undefined });
   });
   return page;
 }
@@ -134,6 +137,9 @@ try {
   const sessionKey = await until(async () => JSON.parse(await cli('spawn', '--display', 'Shared agent', '--name', 'test:people',
     '--archetype', 'default', '--host', os.hostname(), '--harness', 'pi', '--model', `fixture-local/${MODEL}`,
     '--effort', 'off', '--key', 'people-spawn')).sessionKey, 300_000, 'session');
+  // People are Tightbeam users made with the CLI; Chat only offers them. Alice is an admin, Bo is not.
+  await cli('add-user', 'alice', '--admin');
+  await cli('add-user', 'bo');
   fs.writeFileSync(path.join(root, 'map.json'), JSON.stringify({ version: 1, gateways: [{ origin: GATEWAY, baseDir: base }] }));
   start(process.execPath, ['server/chat-server.mjs'], { cwd: chatDir, env: { HOME: chatHome, PATH: gatewayEnv.PATH,
     CHAT_PUBLIC_ORIGIN: CHAT, CHAT_GATEWAY_MAP_FILE: path.join(root, 'map.json'), CHAT_DEFAULT_GATEWAY_ORIGIN: GATEWAY,
@@ -147,14 +153,22 @@ try {
   await ready(owner);
   await post(owner, 'Hello from the owner');
 
-  // The owner mints a link for Alice in Settings.
+  // The owner picks Alice, an existing Tightbeam user, in Settings and makes her link, then Bo's.
   await owner.fill('textarea', '/settings');
   await owner.click('.tb-chat-send-button');
+  const picker = owner.getByRole('combobox', { name: 'Share with a person' });
+  await picker.waitFor({ timeout: 15_000 });
+  const offered = await picker.evaluate(select => [...select.options].map(option => option.value));
+  await picker.selectOption('alice');
   // A bracketed name must not be able to close the Gateway's [from <name>] prefix.
-  await owner.getByRole('textbox', { name: 'Share with a person' }).fill('Alice [guest]');
+  await owner.getByRole('textbox', { name: 'Name to show' }).fill('Alice [guest]');
   await owner.getByRole('button', { name: 'Create link' }).click();
   const link = await owner.getByRole('textbox', { name: 'Link for Alice [guest]' }).inputValue();
-  results.push({ step: 'minted', link });
+  await picker.selectOption('bo');
+  await owner.getByRole('textbox', { name: 'Name to show' }).fill('Bo');
+  await owner.getByRole('button', { name: 'Create link' }).click();
+  const boLink = await owner.getByRole('textbox', { name: 'Link for Bo' }).inputValue();
+  results.push({ step: 'links', offered, link, boLink });
   await owner.getByRole('button', { name: /Close/ }).first().click();
 
   // Alice opens it in her own browser. She is also behind the tailnet proxy, under another login: the link wins.
@@ -186,6 +200,41 @@ try {
   await delay(2000);
   const aliceRetargeted = await articles(alice);
 
+  // Alice's read marker, read as her and as the owner through Chat's marker route.
+  const markerScope = encodeURIComponent(`${sessionKey}:session-read-position`);
+  const markerAs = (page, user) => page.evaluate(async ({ scope, gateway, user }) => {
+    const response = await fetch(`/__chat/api/read-markers/${scope}?gateway=${encodeURIComponent(gateway)}`,
+      { headers: user ? { 'x-tightbeam-chat-user': encodeURIComponent(user) } : {} });
+    return { status: response.status, item: (await response.json()).item ?? null };
+  }, { scope: markerScope, gateway: GATEWAY, user });
+  const aliceMarker = await markerAs(alice, 'alice');
+  const ownerMarker = await markerAs(owner, undefined);
+
+  // A link naming someone who is not a Tightbeam user (as links made by v0.1.142 do) says so and opens nothing.
+  const carol = await personPage('carol', {});
+  const carolHistory = [];
+  carol.on('request', request => { if (request.url().includes('/__chat/api/sessions/')) carolHistory.push(request.url()); });
+  await carol.goto(`${CHAT}/?${new URLSearchParams([['gateway', GATEWAY], ['session', sessionKey], ['person', 'carol-33cc44'], ['name', 'Carol']])}`);
+  const carolText = await until(async () => {
+    const text = await carol.evaluate(() => document.body.innerText);
+    return /isn't a Tightbeam user yet/.test(text) ? text : undefined;
+  }, 30_000, 'Carol told she is not a user').catch(async () => carol.evaluate(() => document.body.innerText));
+  await carol.screenshot({ path: path.join(outDir, 'carol.png') });
+
+  // Bo is a user but not an admin and does not own the session: the Gateway decides, and Chat shows what it said.
+  const bo = await personPage('bo', {});
+  await bo.goto(boLink);
+  let boPosted = false;
+  try {
+    await ready(bo);
+    await bo.fill('textarea', 'Hello from Bo');
+    await bo.click('.tb-chat-send-button');
+    boPosted = true;
+  } catch { /* refused before a composer appeared */ }
+  await delay(6000);
+  const boText = await bo.evaluate(() => document.body.innerText);
+  await bo.screenshot({ path: path.join(outDir, 'bo.png') });
+
   // What the Gateway stored for each message, read through the same history route Chat uses.
   const stored = await owner.evaluate(async ({ sessionKey, gateway }) => {
     const response = await fetch(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}/messages?gateway=${encodeURIComponent(gateway)}&limit=50&tail=true`);
@@ -194,32 +243,42 @@ try {
       .map(item => ({ content: item.content, sender: item.sender, submitter: item.submitter ?? null })) };
   }, { sessionKey, gateway: GATEWAY });
   const posts = traffic.filter(entry => entry.url === '/__chat/agent/dispatch' && entry.body?.includes('"verb":"post"'))
-    .map(entry => ({ person: entry.person, ...JSON.parse(entry.body) }));
+    .map(entry => ({ person: entry.person, chatUser: entry.chatUser, ...JSON.parse(entry.body) }));
+  const posted = posts.filter(item => item.person === 'owner' || item.person === 'alice');
   const prompts = modelRequests.map(request => request.lastUser);
   const has = (view, ...texts) => texts.every(text => view.some(row => row.includes(text)));
   const checks = {
-    linkShape: /[?&]person=alice-guest-[0-9a-f]{6}(&|$)/.test(link) && new URL(link).searchParams.get('name') === 'Alice (guest)' &&
+    offersExistingUsers: offered.includes('alice') && offered.includes('bo') && !offered.includes(USER),
+    linkShape: new URL(link).searchParams.get('person') === 'alice' && new URL(link).searchParams.get('name') === 'Alice (guest)' &&
       new URL(link).searchParams.get('session') === sessionKey && new URL(link).searchParams.get('gateway') === GATEWAY,
     addressCleaned: !alice.url().includes('person='),
-    postsAsOwnerPrincipal: posts.length === 3 && posts.every(item => item.asUser === USER),
-    ownerSubmitter: posts.filter(item => item.person === 'owner')
+    eachActsAsOwnUser: posted.length === 3 && posted.filter(item => item.person === 'owner').every(item => item.chatUser === null) &&
+      posted.filter(item => item.person === 'alice').every(item => item.chatUser === 'alice'),
+    ownerSubmitter: posted.filter(item => item.person === 'owner')
       .every(item => item.params.submitter?.identity === 'owner@example.invalid' && item.params.submitter?.displayName === 'Fixture Owner'),
-    aliceSubmitter: posts.filter(item => item.person === 'alice')
-      .every(item => /^chat-person:alice-guest-[0-9a-f]{6}$/.test(item.params.submitter?.identity ?? '') && item.params.submitter?.displayName === 'Alice (guest)'),
+    aliceSubmitter: posted.filter(item => item.person === 'alice')
+      .every(item => item.params.submitter?.identity === 'user:alice' && item.params.submitter?.displayName === 'Alice (guest)'),
     modelAttribution: prompts.some(text => text.startsWith('[from Alice (guest)]\n\nHello from Alice')) &&
       prompts.some(text => text.includes('[from Fixture Owner]') && text.includes('Hello from the owner')),
-    storedAuthors: stored.rows.length === 3 &&
-      stored.rows.find(row => row.content === 'Hello from Alice')?.submitter?.identity?.startsWith('chat-person:alice-') === true &&
-      stored.rows.filter(row => row.content !== 'Hello from Alice').every(row => row.submitter?.identity === 'owner@example.invalid'),
+    storedSenders: stored.rows.find(row => row.content === 'Hello from Alice')?.sender === 'user:alice' &&
+      stored.rows.filter(row => row.content !== 'Hello from Alice' && row.content !== 'Hello from Bo').length === 2 &&
+      stored.rows.filter(row => row.content !== 'Hello from Alice' && row.content !== 'Hello from Bo').every(row => row.sender === `user:${USER}`),
     ownerSeesBoth: has(ownerView, 'Alice (guest)', 'Hello from Alice') && has(ownerView, 'Fixture Owner', 'Hello from the owner'),
     aliceSeesBoth: has(aliceView, 'Alice (guest)', 'Hello from Alice') && has(aliceView, 'Fixture Owner', 'Welcome, Alice'),
     aliceSeesBothAfterReload: has(aliceReloaded, 'Alice (guest)', 'Hello from Alice') && has(aliceReloaded, 'Fixture Owner', 'Hello from the owner'),
     aliceStaysOnHerConversation: has(aliceRetargeted, 'Hello from Alice') &&
       aliceHistoryRequests.length > 0 && aliceHistoryRequests.every(url => !url.includes(encodeURIComponent(otherSession))),
-    noReadMarkerWritesFromAlice: !traffic.some(entry => entry.person === 'alice' && /read-marker/.test(`${entry.url} ${entry.body ?? ''}`)),
+    aliceMarkerIsHers: aliceMarker.status === 200 && aliceMarker.item?.userId === 'alice' && aliceMarker.item?.marker != null &&
+      traffic.filter(entry => entry.person === 'alice' && /read-marker-set/.test(entry.body ?? '')).every(entry => entry.chatUser === 'alice'),
+    ownerMarkerIsOwners: ownerMarker.status === 200 && ownerMarker.item?.userId === USER,
+    nonUserLinkSaysSo: /isn't a Tightbeam user yet/.test(carolText) && /carol-33cc44/.test(carolText) && carolHistory.length === 0 &&
+      !traffic.some(entry => entry.person === 'carol' && entry.url === '/__chat/agent/dispatch'),
+    refusedUserShownRefusal: !stored.rows.some(row => row.content === 'Hello from Bo') &&
+      !prompts.some(text => text.includes('Hello from Bo')) && /couldn.t|refused|not found|unavailable|failed|not sent/i.test(boText),
   };
-  results.push({ checks, prompts, posts, ownerView, aliceView, aliceReloaded, aliceRetargeted, aliceHistoryRequests, stored });
-  process.stdout.write(`${JSON.stringify({ checks, prompts }, null, 2)}\n`);
+  const shown = { boPosted, boText: boText.slice(0, 1500), carolText: carolText.slice(0, 600), aliceMarker, ownerMarker };
+  results.push({ checks, shown, prompts, posts, ownerView, aliceView, aliceReloaded, aliceRetargeted, aliceHistoryRequests, stored });
+  process.stdout.write(`${JSON.stringify({ checks, shown, prompts }, null, 2)}\n`);
   passed = Object.values(checks).every(Boolean);
 } catch (error) {
   results.push({ fatal: String(error?.message ?? error) });
