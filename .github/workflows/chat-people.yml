@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
           path: chat-src
-          ref: aa1c37e205516f760b7b8c551232d08c329b1e2d
+          ref: 97b592087eafe5e352f65ab17b61364bc07e1546
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
