@@ -1,5 +1,28 @@
 [
   {
+    "version": "v0.1.143",
+    "items": [
+      {
+        "title": "Share a conversation with an existing Tightbeam user",
+        "description": "In Settings, Share with a person lists users already added through the Tightbeam CLI. Chat creates no users. Each link opens one conversation and works only for people who can already reach this Chat."
+      },
+      {
+        "title": "Activity belongs to the linked user",
+        "description": "Posts, uploads, reads and read position through the link are recorded as the linked Tightbeam user. Tightbeam uses that account’s settings to decide what to accept, and Chat shows any refusal. Chat rejects invalid or incomplete links. If the linked user has no Tightbeam account or REST human send is unavailable, the conversation does not open and Chat explains why. A link never acts as the owner."
+      },
+      {
+        "title": "Verification",
+        "description": "End-to-end verification used isolated WebKit and Chromium with REST human send enabled. Physical devices were not tested."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": [
+      "Person links created in v0.1.142 used generated IDs and stop opening after the upgrade. The conversation owner needs to create a new link for a user added through the Tightbeam CLI.",
+      "When REST human send is unavailable, person links now refuse to open. Previously, they opened without attributing posts to the guest."
+    ],
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "7fb79660b41124861756fc9096107f5224260af2", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.142",
     "items": [
       {
