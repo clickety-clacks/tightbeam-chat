@@ -31,21 +31,22 @@ afterEach(() => {
 });
 
 describe('per-person links', () => {
-  it('mints a distinct Tightbeam-user-shaped id per link for the conversation it was made from', () => {
-    const suffixes = ['7f3c01', '9a0b22'];
+  it('makes a link for an existing Tightbeam user and the conversation it was made from', () => {
     const target = { baseHref: 'https://chat.example/', gateway: 'https://g.example', sessionKey: 's' };
     const first = new URL(mintPersonLink({ ...target, baseHref: 'https://chat.example/?other=1#x' },
-      '  Zoë O’Brien  ', () => suffixes.shift()!)!);
-    expect(first.searchParams.get('person')).toBe('zoe-o-brien-7f3c01');
+      'zoe', '  Zoë O’Brien  ')!);
+    expect(first.searchParams.get('person')).toBe('zoe');
     expect(first.searchParams.get('name')).toBe('Zoë O’Brien');
     expect(first.searchParams.get('gateway')).toBe('https://g.example');
     expect(first.searchParams.get('session')).toBe('s');
     expect(first.hash).toBe('');
     expect(first.searchParams.has('other')).toBe(false);
-    const second = new URL(mintPersonLink(target, 'Zoë O’Brien', () => suffixes.shift()!)!);
-    expect(second.searchParams.get('person')).toBe('zoe-o-brien-9a0b22');
-    expect(new URL(mintPersonLink(target, '李雷')!).searchParams.get('person')).toMatch(/^person-[0-9a-f]{6}$/);
-    expect(mintPersonLink(target, '   ')).toBeUndefined();
+    // The name defaults to the user id, and any id Tightbeam has is carried as it is.
+    const plain = new URL(mintPersonLink(target, 'Bo.Smith@home')!);
+    expect(plain.searchParams.get('person')).toBe('Bo.Smith@home');
+    expect(plain.searchParams.get('name')).toBe('Bo.Smith@home');
+    expect(readPersonLink(plain.search).person).toMatchObject({ id: 'Bo.Smith@home', displayName: 'Bo.Smith@home' });
+    for (const id of ['', ' zoe', 'zo\ne']) expect(mintPersonLink(target, id, 'Zoe')).toBeUndefined();
   });
 
   it('separates person parameters from the target query and rejects malformed or targetless people', () => {
@@ -68,7 +69,7 @@ describe('per-person links', () => {
     expect(pinnedSearch(readPersonLink('?gateway=https%3A%2F%2Fg.example&session=s&person=alice-7f3c01&name=Alice').person))
       .toBe('?gateway=https%3A%2F%2Fg.example&session=s');
     expect(readPersonLink(`${pin}&person=alice-7f3c01`).person).toMatchObject({ id: 'alice-7f3c01', displayName: 'alice-7f3c01' });
-    for (const search of ['?person=Bad%20Id&name=A', '?person=a&person=b&name=A', '?name=Alice', '?person=-a&name=A']) {
+    for (const search of ['?person=%20bad&name=A', '?person=a&person=b&name=A', '?name=Alice', '?person=&name=A', '?person=a%0Ab&name=A']) {
       expect(readPersonLink(search)).toMatchObject({ present: true });
       expect(readPersonLink(search).person).toBeUndefined();
     }
@@ -86,13 +87,13 @@ describe('per-person links', () => {
     expect(Array.from(personSubmitter(person, long).displayName!)).toHaveLength(80);
     expect(personSubmitter(person, long).displayName).not.toMatch(/[\n\]]/);
     expect(new URL(mintPersonLink({ baseHref: 'https://chat.example/', gateway: 'https://g.example', sessionKey: 's' },
-      'Ann [admin]\n')!).searchParams.get('name')).toBe('Ann (admin)');
+      'ann', 'Ann [admin]\n')!).searchParams.get('name')).toBe('Ann (admin)');
   });
 
-  it('attributes a person with a prefixed identity and their chosen name', () => {
+  it('attributes a person with their Tightbeam user identity and their chosen name', () => {
     const person = normalizeChatPerson({ id: 'alice-7f3c01', displayName: 'Alice', ...conversation })!;
-    expect(personSubmitter(person)).toEqual({ identity: 'chat-person:alice-7f3c01', displayName: 'Alice' });
-    expect(personSubmitter(person, '  Alice B.  ')).toEqual({ identity: 'chat-person:alice-7f3c01', displayName: 'Alice B.' });
+    expect(personSubmitter(person)).toEqual({ identity: 'user:alice-7f3c01', displayName: 'Alice' });
+    expect(personSubmitter(person, '  Alice B.  ')).toEqual({ identity: 'user:alice-7f3c01', displayName: 'Alice B.' });
     expect(writeChatPerson(window.localStorage, person)).toBe(true);
     expect(readChatPerson(window.localStorage)).toEqual(person);
     window.localStorage.setItem(CHAT_PERSON_STORAGE_KEY, '{not json');
@@ -121,9 +122,9 @@ describe('per-person links', () => {
     expect(readChatPerson(window.localStorage)).toEqual({ id: 'bo-11aa22', displayName: 'Bo', ...conversation });
 
     // A malformed person stays in the address for the entry to report as an invalid link.
-    window.history.replaceState(null, '', '/?person=Not%20Valid&name=X');
+    window.history.replaceState(null, '', '/?person=%20bad&name=X');
     adoptBrowserPersonLink();
-    expect(window.location.search).toBe('?person=Not%20Valid&name=X');
+    expect(window.location.search).toBe('?person=%20bad&name=X');
     expect(resolveEntrySelection(window.location.search, configured).kind).toBe('invalid-selection');
     expect(readChatPerson(window.localStorage)?.id).toBe('bo-11aa22');
   });
@@ -137,12 +138,12 @@ describe('per-person links', () => {
     expect(window.localStorage.getItem(CHAT_PERSON_STORAGE_KEY)).toBeNull();
     const host = browserHost({ ...configured, restHumanSendEnabled: true, readMarkerRoute: 'gateway-configured-user',
       submitter: { identity: 'tailnet-login', displayName: 'Tailnet Name' } });
-    expect(host.currentIdentity()).toMatchObject({ principalKey: 'owner',
-      submitter: { identity: 'chat-person:alice-7f3c01', displayName: 'Alice' } });
-    expect(host.readMarkerRoute).toBeUndefined();
+    expect(host.currentIdentity()).toMatchObject({ principalKey: 'alice-7f3c01',
+      submitter: { identity: 'user:alice-7f3c01', displayName: 'Alice' } });
+    expect(host.readMarkerOperatorPrincipalKey).toBe('alice-7f3c01');
   });
 
-  it('posts as the configured principal with the link person as submitter, ahead of tailnet attribution', () => {
+  it('acts as the link person\'s own Tightbeam user with REST sends, ahead of tailnet attribution', () => {
     const target = { ...configured, restHumanSendEnabled: true, readMarkerRoute: 'gateway-configured-user' as const,
       submitter: { identity: 'tailnet-login', displayName: 'Tailnet Name' } };
     expect(browserHost(target).currentIdentity()).toMatchObject({ principalKey: 'owner',
@@ -151,19 +152,21 @@ describe('per-person links', () => {
 
     writeChatPerson(window.localStorage, { id: 'alice-7f3c01', displayName: 'Alice', ...conversation });
     const host = browserHost(target);
-    expect(host.currentIdentity()).toEqual({ principalKey: 'owner', deviceId: 'chat_abc123',
-      submitter: { identity: 'chat-person:alice-7f3c01', displayName: 'Alice' } });
+    expect(host.currentIdentity()).toEqual({ principalKey: 'alice-7f3c01', deviceId: 'chat_abc123',
+      submitter: { identity: 'user:alice-7f3c01', displayName: 'Alice' } });
     // The person renames themselves with the existing name setting.
     window.localStorage.setItem(REMEMBERED_SUBMITTER_DISPLAY_NAME_KEY, 'Alice B.');
-    expect(host.currentIdentity()).toMatchObject({ submitter: { identity: 'chat-person:alice-7f3c01', displayName: 'Alice B.' } });
+    expect(host.currentIdentity()).toMatchObject({ submitter: { identity: 'user:alice-7f3c01', displayName: 'Alice B.' } });
     // An edited name is kept to one line that cannot close the [from name] prefix.
     window.localStorage.setItem(REMEMBERED_SUBMITTER_DISPLAY_NAME_KEY, 'Alice]\n\n[from Mike');
     expect(host.currentIdentity()).toMatchObject({ submitter: { displayName: 'Alice) (from Mike' } });
-    // A person reads without moving the owner's shared read marker.
-    expect(host.readMarkerRoute).toBeUndefined();
-    expect(host.readMarkerOperatorPrincipalKey).toBeUndefined();
-    // Without REST, no submitter travels.
-    expect(browserHost({ ...configured }).currentIdentity()).toEqual({ principalKey: 'owner', deviceId: 'chat_abc123' });
+    // The person keeps their own read marker, never the owner's.
+    expect(host.readMarkerRoute).toBe('gateway-configured-user');
+    expect(host.readMarkerOperatorPrincipalKey).toBe('alice-7f3c01');
+    // Without REST the person cannot act as their user: no submitter travels and they keep no marker.
+    const withoutRest = browserHost({ ...configured, readMarkerRoute: 'gateway-configured-user' });
+    expect(withoutRest.currentIdentity()).toEqual({ principalKey: 'owner', deviceId: 'chat_abc123' });
+    expect(withoutRest.readMarkerRoute).toBeUndefined();
   });
 
   it('labels each person in the one shared conversation', () => {
@@ -172,41 +175,58 @@ describe('per-person links', () => {
       content: id, raw: Object.freeze({ id, submitter }) });
     const shared = projectMessages([
       row('owner', { identity: 'tailnet-login', displayName: 'Mike' }),
-      row('alice', { identity: 'chat-person:alice-7f3c01', displayName: 'Alice' }),
-      row('bo', { identity: 'chat-person:bo-11aa22', displayName: 'Bo' }),
-      row('alice-again', { identity: 'chat-person:alice-7f3c01', displayName: 'Alice' }),
+      row('alice', { identity: 'user:alice-7f3c01', displayName: 'Alice' }),
+      row('bo', { identity: 'user:bo-11aa22', displayName: 'Bo' }),
+      row('alice-again', { identity: 'user:alice-7f3c01', displayName: 'Alice' }),
     ], 'owner', 'owner', true);
     expect(shared.multipleSubmitters).toBe(true);
     expect(shared.messages.map(message => message.senderLabel)).toEqual(['Mike', 'Alice', 'Bo', 'Alice']);
   });
 
-  it('offers Share with a person in Settings only with attribution and a page address, and copies the link', async () => {
+  it('offers Share with a person in Settings for existing Tightbeam users only, and copies the link', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
     const settings = { kind: 'settings', page: 'home' } as const;
-    const renderSettings = (enabled: boolean, href?: string) => render(<ReleaseNotesDialog overlay={settings} entries={[]}
-      onClose={() => {}} onOpenReleaseNotes={() => {}} onBack={() => {}} submitterAttributionEnabled={enabled}
-      personLinkTarget={href ? { baseHref: href, gateway: 'https://g.example', sessionKey: 'agent:shared' } : undefined} />);
+    const renderSettings = (enabled: boolean, listUsers?: () => Promise<readonly string[]>) => render(
+      <ReleaseNotesDialog overlay={settings} entries={[]}
+        onClose={() => {}} onOpenReleaseNotes={() => {}} onBack={() => {}} submitterAttributionEnabled={enabled}
+        personLinkTarget={{ baseHref: 'https://chat.example/', gateway: 'https://g.example', sessionKey: 'agent:shared',
+          ...(listUsers ? { listUsers } : {}) }} />);
 
-    renderSettings(false, 'https://chat.example/').unmount();
-    expect(screen.queryByRole('textbox', { name: 'Share with a person' })).toBeNull();
+    const users = vi.fn().mockResolvedValue(['alice', 'bo']);
+    renderSettings(false, users).unmount();
     renderSettings(true).unmount();
-    expect(screen.queryByRole('textbox', { name: 'Share with a person' })).toBeNull();
+    expect(screen.queryByText('Share with a person')).toBeNull();
+    expect(users).not.toHaveBeenCalled();
 
-    renderSettings(true, 'https://chat.example/');
-    const create = screen.getByRole('button', { name: 'Create link' });
+    renderSettings(true, users);
+    const create = await screen.findByRole('button', { name: 'Create link' });
     expect(create).toHaveProperty('disabled', true);
-    fireEvent.change(screen.getByRole('textbox', { name: 'Share with a person' }), { target: { value: 'Alice' } });
+    // Chat offers only the users Tightbeam already has; it has no way to make one.
+    const picker = screen.getByRole('combobox', { name: 'Share with a person' }) as HTMLSelectElement;
+    expect([...picker.options].map(option => option.value)).toEqual(['', 'alice', 'bo']);
+    fireEvent.change(picker, { target: { value: 'alice' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name to show' }), { target: { value: 'Alice' } });
     fireEvent.click(create);
     const link = screen.getByRole('textbox', { name: 'Link for Alice' }) as HTMLInputElement;
     const url = new URL(link.value);
     expect(url.origin + url.pathname).toBe('https://chat.example/');
+    expect(url.searchParams.get('person')).toBe('alice');
     expect(url.searchParams.get('name')).toBe('Alice');
     expect(url.searchParams.get('gateway')).toBe('https://g.example');
     expect(url.searchParams.get('session')).toBe('agent:shared');
-    expect(url.searchParams.get('person')).toMatch(/^alice-[0-9a-f]{6}$/);
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
     await screen.findByRole('button', { name: 'Copied' });
     expect(writeText).toHaveBeenCalledWith(link.value);
+    cleanup();
+
+    renderSettings(true, () => Promise.resolve([]));
+    await screen.findByText(/no other Tightbeam users yet/);
+    expect(screen.queryByRole('button', { name: 'Create link' })).toBeNull();
+    cleanup();
+
+    renderSettings(true, () => Promise.reject(new Error("Couldn't load Tightbeam users (HTTP 502).")));
+    expect((await screen.findByRole('alert')).textContent).toContain('HTTP 502');
+    expect(screen.queryByRole('button', { name: 'Create link' })).toBeNull();
   });
 });

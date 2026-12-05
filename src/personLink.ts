@@ -3,8 +3,8 @@ import { MAX_REMEMBERED_SUBMITTER_DISPLAY_NAME_LENGTH, nonemptySubmitterText } f
 import { canonicalGateway } from './gatewayOrigin';
 
 /**
- * A person a Chat link names. The id is shaped like a Tightbeam user id so the
- * same person can later be registered as a user and given their own access.
+ * A person a Chat link names. The id is an existing Tightbeam user's id (Chat
+ * never makes users), and the person's requests act as that user.
  */
 export interface ChatPerson {
   readonly id: string;
@@ -19,14 +19,19 @@ export interface PersonLinkTarget {
   readonly baseHref: string;
   readonly gateway: string;
   readonly sessionKey: string;
+  /** The existing Tightbeam users a link can be made for. */
+  readonly listUsers?: () => Promise<readonly string[]>;
 }
 
 export const CHAT_PERSON_STORAGE_KEY = 'tightbeam-chat.person';
 export const PERSON_LINK_PARAMETERS = Object.freeze(['person', 'name']);
-/** Prefix that keeps link identities distinct from tailnet logins in submitter records. */
-export const CHAT_PERSON_IDENTITY_PREFIX = 'chat-person:';
+/** Prefix naming a Tightbeam user in submitter records, distinct from tailnet logins. */
+export const CHAT_PERSON_IDENTITY_PREFIX = 'user:';
 
-const personIdPattern = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+/** A Tightbeam user id as Chat carries it: Tightbeam decides what ids exist, Chat needs one nonblank line. */
+export function chatUserId(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' && value.trim() === value && !/\p{Cc}/u.test(value) ? value : undefined;
+}
 
 /**
  * Keeps a name to one line that cannot close the Gateway's `[from <name>]` prefix:
@@ -48,9 +53,9 @@ function cappedName(value: unknown): string | undefined {
 export function normalizeChatPerson(value: unknown): ChatPerson | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
-  const id = typeof record.id === 'string' ? record.id.trim().toLowerCase() : '';
+  const id = chatUserId(record.id);
   const displayName = cappedName(record.displayName);
-  if (!personIdPattern.test(id) || !displayName) return undefined;
+  if (!id || !displayName) return undefined;
   // The same checks the entry applies to a selected conversation, before anything is held or saved.
   const gateway = typeof record.gateway === 'string' ? canonicalGateway(record.gateway) : undefined;
   const sessionKey = typeof record.sessionKey === 'string' && record.sessionKey.trim() ? record.sessionKey : undefined;
@@ -131,31 +136,17 @@ export function readBrowserChatPerson(): ChatPerson | undefined {
   }
 }
 
-function slug(name: string): string {
-  const base = name.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '');
-  return base || 'person';
-}
-
-function randomSuffix(): string {
-  const bytes = new Uint8Array(3);
-  globalThis.crypto.getRandomValues(bytes);
-  return [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
-/**
- * Mints a link that opens one conversation as a newly named person. Each call
- * gives a new id, so two people with the same name stay distinct.
- */
-export function mintPersonLink(target: PersonLinkTarget, name: string, suffix: () => string = randomSuffix): string | undefined {
-  const displayName = cappedName(name);
-  if (!displayName) return undefined;
+/** Makes a link that opens one conversation as an existing Tightbeam user, shown with a name. */
+export function mintPersonLink(target: PersonLinkTarget, userId: string, name?: string): string | undefined {
+  const id = chatUserId(userId);
+  const displayName = cappedName(name) ?? cappedName(userId);
+  if (!id || !displayName) return undefined;
   const url = new URL(target.baseHref);
   url.hash = '';
   url.search = '';
   url.searchParams.set('gateway', target.gateway);
   url.searchParams.set('session', target.sessionKey);
-  url.searchParams.set('person', `${slug(displayName)}-${suffix()}`);
+  url.searchParams.set('person', id);
   url.searchParams.set('name', displayName);
   return url.toString();
 }

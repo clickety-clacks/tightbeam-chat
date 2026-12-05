@@ -239,6 +239,36 @@ function loadRuntimeConfig(environment) {
   };
 }
 
+/** Header and WebSocket query parameter naming the Tightbeam user a browser acts as. */
+export const CHAT_USER_HEADER = 'x-tightbeam-chat-user';
+export const CHAT_USER_PARAMETER = 'user';
+// Tightbeam user ids are whatever Tightbeam accepted; Chat only needs one nonblank line.
+function chatUserId(value) {
+  return typeof value === 'string' && value.trim() === value && value !== '' && !/[\p{Cc}]/u.test(value) ? value : undefined;
+}
+
+/** The user an HTTP request names; the browser percent-encodes it so any user id fits a header. */
+export function headerChatUser(value) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') return null;
+  try { return decodeURIComponent(value); } catch { return null; }
+}
+
+/**
+ * The service configuration a request acts under. A person from a per-person link
+ * names their own Tightbeam user, which then stands in for the configured principal
+ * in every Gateway request; the Gateway decides what that user may do. Without a
+ * named user nothing changes. A user can be named only where posts carry it (REST
+ * human send); a malformed or unusable name is refused rather than acting as the owner.
+ */
+export function actingRuntime(runtime, supplied) {
+  if (supplied === undefined) return runtime;
+  if (!chatUserId(supplied) || runtime.restHumanSendEnabled !== true) {
+    return undefined;
+  }
+  return { ...runtime, principalKey: supplied, operatorPrincipalKey: supplied, configuredPrincipalKey: runtime.principalKey };
+}
+
 function serviceReady(runtime) {
   return Boolean(runtime.gatewayMapValid && runtime.gatewayOrigin && runtime.gateways.has(runtime.gatewayOrigin) &&
     runtime.sessionKey.trim() && runtime.principalKey && runtime.deviceId);
@@ -548,6 +578,18 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
         kind: 'detail', gatewayOrigin,
         path: `/api/turns/${turn[1]}?asUser=${encodeURIComponent(runtime.principalKey)}`,
       };
+    }
+
+    // Existing Tightbeam users, read as the configured principal. Chat never makes users.
+    const configuredUser = runtime.configuredPrincipalKey ?? runtime.principalKey;
+    if (request.pathname === '/__chat/api/users' && routeParams.length === 0) {
+      return { kind: 'detail', gatewayOrigin, path: `/api/users?asUser=${encodeURIComponent(configuredUser)}` };
+    }
+    const user = /^\/__chat\/api\/users\/([^/]+)$/.exec(request.pathname);
+    const userId = user && decodeSessionPath(user[1]);
+    if (userId && routeParams.length === 0) {
+      return { kind: 'detail', gatewayOrigin,
+        path: `/api/users/${encodeURIComponent(userId)}?asUser=${encodeURIComponent(configuredUser)}` };
     }
 
     const role = /^\/__chat\/api\/roles\/([^/]+)$/.exec(request.pathname);
@@ -1287,7 +1329,12 @@ export function createChatServer({
         void serveSummaries(request, response, summaries);
         return;
       }
-      void serviceHttp(request, response, runtime);
+      const acting = actingRuntime(runtime, headerChatUser(request.headers[CHAT_USER_HEADER]));
+      if (!acting) {
+        jsonResponse(response, 400, { error: { code: 'invalid_chat_user' } });
+        return;
+      }
+      void serviceHttp(request, response, acting);
       return;
     }
     if (parsedRequest.pathname.startsWith('/gateway/')) {
@@ -1322,17 +1369,25 @@ export function createChatServer({
         socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
         return;
       }
-      const target = parseServiceWebSocketTarget(request.url ?? '', runtime);
+      // Browsers cannot set WebSocket headers, so a person's user travels as a query parameter.
+      const users = parsedRequest.searchParams.getAll(CHAT_USER_PARAMETER);
+      const acting = users.length > 1 ? undefined : actingRuntime(runtime, users[0]);
+      if (!acting) {
+        socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        return;
+      }
+      parsedRequest.searchParams.delete(CHAT_USER_PARAMETER);
+      const target = parseServiceWebSocketTarget(`${parsedRequest.pathname}${parsedRequest.search}`, acting);
       if (!target) {
         socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
         return;
       }
-      const gateway = runtime.gateways.get(target.gatewayOrigin);
+      const gateway = acting.gateways.get(target.gatewayOrigin);
       if (!gateway?.available) {
         socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
         return;
       }
-      proxyServiceWebSocket(request, socket, head, target, runtime, gateway);
+      proxyServiceWebSocket(request, socket, head, target, acting, gateway);
       return;
     }
     if (!parsedRequest.pathname.startsWith('/gateway/')) {

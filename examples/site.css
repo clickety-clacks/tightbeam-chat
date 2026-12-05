@@ -6,6 +6,3 @@ body { background: var(--tb-chat-background); color: var(--tb-chat-text); }
 #root { height: 100dvh; min-height: 0; }
 .chat-entry-state { display: grid; place-content: center; min-height: 100%; padding: 1.5rem; text-align: center; color: var(--tb-chat-muted); }
 .chat-entry-state a { color: var(--tb-chat-fjord); }
-.chat-person-frame { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.chat-person-note { margin: 0; padding: .55rem .9rem; border-bottom: 1px solid var(--tb-chat-border); color: var(--tb-chat-muted); font-size: .8125rem; line-height: 1.45; }
-.chat-person-chat { flex: 1; min-height: 0; }
