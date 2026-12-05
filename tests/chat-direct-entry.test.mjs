@@ -864,16 +864,15 @@ describe('private direct-entry Chat service bridge', () => {
     const gatewayPort = await listen(gateway);
     const gatewayOrigin = `http://127.0.0.1:${gatewayPort}`;
     const chatPort = await unusedPort();
-    const chatOrigin = `http://127.0.0.1:${chatPort}`;
     const { root, publicDir } = await temporaryDirectory();
     const gatewayBaseDir = await writeGatewayDescriptor(path.join(root, 'gateway-base'), gatewayOrigin, TOKEN);
-    const start = async (restHumanSend) => {
+    const start = async (restHumanSend, port, origin) => {
       const chat = createChatServer({
         rootDir: root,
         publicDir,
         releaseInfo: { tag: 'v0.1.2', sourceCommit: '1234567890abcdef1234567890abcdef12345678' },
         environment: {
-          CHAT_PUBLIC_ORIGIN: chatOrigin,
+          CHAT_PUBLIC_ORIGIN: origin,
           CHAT_DEFAULT_GATEWAY_ORIGIN: gatewayOrigin,
           CHAT_DEFAULT_SESSION_KEY: SESSION,
           CHAT_DEFAULT_PRINCIPAL_KEY: OPERATOR_PRINCIPAL,
@@ -881,16 +880,17 @@ describe('private direct-entry Chat service bridge', () => {
           TIGHTBEAM_BASE_DIR: gatewayBaseDir,
         },
       });
-      await listen(chat, chatPort);
+      await listen(chat, port);
       return chat;
     };
+    let chatOrigin = `http://127.0.0.1:${chatPort}`;
     const asUser = (name) => ({ origin: chatOrigin, 'x-tightbeam-chat-user': encodeURIComponent(name) });
     const post = (headers, clientMessageId) => fetch(`${chatOrigin}/__chat/agent/dispatch`, {
       method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
       body: JSON.stringify({ verb: 'post', sessionKey: SESSION, asUser: 'client-supplied',
         params: { clientMessageId, deviceId: 'chat_fixture', content: 'hello', attachments: [] } }) });
 
-    let chat = await start(true);
+    await start(true, chatPort, chatOrigin);
     // Users are read as the configured principal, whoever the browser acts as.
     const users = await fetch(`${chatOrigin}/__chat/api/users`, { headers: asUser('Alice Smith') });
     expect(users.status).toBe(200);
@@ -931,10 +931,11 @@ describe('private direct-entry Chat service bridge', () => {
       expect((await response.json()).error.code).toBe('invalid_chat_user');
     }
     expect(seen.filter((entry) => entry.url === '/agent/dispatch')).toEqual([]);
-    await closeServer(chat);
 
     // Without REST human send a person cannot act as their user, so naming one is refused.
-    chat = await start(false);
+    const withoutRestPort = await unusedPort();
+    chatOrigin = `http://127.0.0.1:${withoutRestPort}`;
+    await start(false, withoutRestPort, chatOrigin);
     const withoutRest = await post(asUser('Alice Smith'), 'c_norest');
     expect(withoutRest.status).toBe(400);
     expect((await withoutRest.json()).error.code).toBe('invalid_chat_user');
