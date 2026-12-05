@@ -9,7 +9,7 @@ import { ReleaseNotesDialog } from '../src/ReleaseNotesDialog';
 import { projectMessages } from '../src/messageVisibility';
 import type { CanonicalMessage } from '../src/types';
 import { adoptBrowserPersonLink } from '../examples/browserPerson';
-import { browserHost } from '../examples/browserHost';
+import { browserHost, shareChatSession } from '../examples/browserHost';
 import { resolveEntrySelection } from '../examples/entry';
 
 const conversation = { gateway: 'https://default.example:8443', sessionKey: 'agent:default/chat' };
@@ -228,5 +228,61 @@ describe('per-person links', () => {
     renderSettings(true, () => Promise.reject(new Error("Couldn't load Tightbeam users (HTTP 502).")));
     expect((await screen.findByRole('alert')).textContent).toContain('HTTP 502');
     expect(screen.queryByRole('button', { name: 'Create link' })).toBeNull();
+  });
+  it('shares the conversation with the picked user in Tightbeam before offering the link', async () => {
+    const settings = { kind: 'settings', page: 'home' } as const;
+    const renderSettings = (shareWith: (userId: string) => Promise<'shared' | 'unsupported'>) => render(
+      <ReleaseNotesDialog overlay={settings} entries={[]} onClose={() => {}} onOpenReleaseNotes={() => {}} onBack={() => {}}
+        submitterAttributionEnabled personLinkTarget={{ baseHref: 'https://chat.example/', gateway: 'https://g.example',
+          sessionKey: 'agent:shared', listUsers: () => Promise.resolve(['guest']), shareWith }} />);
+    const make = async () => {
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Share with a person' }), { target: { value: 'guest' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create link' }));
+    };
+
+    let resolveShare!: (outcome: 'shared') => void;
+    const shared = vi.fn(() => new Promise<'shared'>(resolve => { resolveShare = resolve; }));
+    renderSettings(shared);
+    await make();
+    expect(shared).toHaveBeenCalledWith('guest');
+    // The link is offered only once Tightbeam has recorded the share.
+    expect(screen.queryByRole('textbox', { name: 'Link for guest' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Create link' })).toHaveProperty('disabled', true);
+    resolveShare('shared');
+    expect(new URL((await screen.findByRole('textbox', { name: 'Link for guest' }) as HTMLInputElement).value)
+      .searchParams.get('person')).toBe('guest');
+    expect(screen.queryByRole('note')).toBeNull();
+    cleanup();
+
+    // An older Tightbeam can't record shares: the link is still made, and it says plainly who it works for.
+    renderSettings(() => Promise.resolve('unsupported'));
+    await make();
+    await screen.findByRole('textbox', { name: 'Link for guest' });
+    expect(screen.getByRole('note').textContent).toBe(
+      "This Tightbeam can't share conversations yet, so the link works only if “guest” is a Tightbeam admin.");
+    cleanup();
+
+    // Any other refusal is shown as Tightbeam gave it, and no link is made.
+    renderSettings(() => Promise.reject(new Error('Tightbeam didn’t share this conversation with “guest” (forbidden).')));
+    await make();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Tightbeam didn’t share this conversation with “guest” (forbidden). No link was made.');
+    expect(screen.queryByRole('textbox', { name: 'Link for guest' })).toBeNull();
+  });
+
+  it('records a share through the Chat service and recognises a Tightbeam that predates sharing', async () => {
+    const reply = (status: number, body: unknown) => ({ ok: status < 300, status, json: async () => body }) as Response;
+    const fetch = vi.fn();
+    const host = { fetch } as unknown as Parameters<typeof shareChatSession>[0];
+    fetch.mockResolvedValueOnce(reply(200, { result: { sessionKey: 'agent:shared', userId: 'guest', changed: true } }));
+    await expect(shareChatSession(host, 'agent:shared', 'guest')).resolves.toBe('shared');
+    expect(fetch.mock.calls[0][0]).toBe('/__chat/agent/dispatch');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ verb: 'session-share', sessionKey: 'agent:shared', params: { userId: 'guest' } });
+    fetch.mockResolvedValueOnce(reply(400, { error: { code: 'invalid_message', message: 'verb not allowed: session-share' } }));
+    await expect(shareChatSession(host, 'agent:shared', 'guest')).resolves.toBe('unsupported');
+    fetch.mockResolvedValueOnce(reply(404, { error: { code: 'not_found', message: 'user not found' } }));
+    await expect(shareChatSession(host, 'agent:shared', 'guest')).rejects.toThrow('(not_found: user not found)');
+    fetch.mockResolvedValueOnce(reply(400, { error: { code: 'invalid_message', message: 'userId is required' } }));
+    await expect(shareChatSession(host, 'agent:shared', 'guest')).rejects.toThrow('(invalid_message: userId is required)');
   });
 });

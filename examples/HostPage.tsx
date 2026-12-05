@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { TightbeamChat, createPublic019Transport, createTightbeamAdapter, type TightbeamAdapter } from '../src';
 import { createActivitySummaryTransport } from '../src/activitySummaries';
-import { actingChatUser, browserHost, chatUserExists, listChatUsers } from './browserHost';
+import { actingChatUser, browserHost, chatUserExists, listChatUsers, shareChatSession } from './browserHost';
 import { resolveEntrySelection, type ConfiguredChatTarget } from './entry';
 import { pinnedSearch, readBrowserChatPerson, readPersonLink } from '../src/personLink';
 
@@ -72,6 +72,8 @@ export function HostPage({ defaultTarget, configurationError }: {
   const listUsers = useMemo(() => selected && (async () =>
     (await listChatUsers(browserHost(selected))).filter(user => user !== selected.principalKey)),
   [selected?.gateway, selected?.principalKey, selected?.restHumanSendEnabled]);
+  const shareWith = useMemo(() => selected && ((userId: string) => shareChatSession(browserHost(selected), selected.sessionKey, userId)),
+    [selected?.gateway, selected?.sessionKey, selected?.principalKey, selected?.restHumanSendEnabled]);
 
   // For a person acting as their own user, the Gateway's "not found" may mean the
   // conversation isn't open to that user; say what Tightbeam answered, not that it is gone.
@@ -83,7 +85,7 @@ export function HostPage({ defaultTarget, configurationError }: {
       configuredConversationHref={configuredConversationHref}
       submitterAttributionEnabled={selected.restHumanSendEnabled === true}
       personLinkTarget={{ baseHref: `${window.location.origin}${window.location.pathname}`,
-        gateway: selected.gateway, sessionKey: selected.sessionKey, listUsers }}
+        gateway: selected.gateway, sessionKey: selected.sessionKey, listUsers, shareWith }}
       {...(actingUser ? { sessionNotFoundText: `Tightbeam answered “not found” when the user “${actingUser}” opened this conversation, so it may not be open to that user. Ask the person who shared this link.` } : {})}
       scrollPinnedPrompts={selected.scrollPinnedPromptsEnabled === true}
       longPromptClamp={selected.longPromptClampEnabled === true} />;

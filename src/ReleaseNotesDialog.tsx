@@ -25,6 +25,10 @@ export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNot
   const [personUser, setPersonUser] = useState('');
   const [users, setUsers] = useState<readonly string[]>();
   const [usersError, setUsersError] = useState<string>();
+  const [sharing, setSharing] = useState(false);
+  const [shareNote, setShareNote] = useState<string>();
+  const [shareError, setShareError] = useState<string>();
+  const shareAttempt = useRef(0);
   const [rememberedDisplayName, setRememberedDisplayName] = useState(
     () => submitterAttributionEnabled ? readBrowserRememberedSubmitterDisplayName() ?? '' : '');
   const title = overlay.kind === 'whats-new' ? "What's new"
@@ -85,18 +89,41 @@ export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNot
           {showPersonLinks && personLinkTarget && <form className="tb-chat-person-link-setting"
             onSubmit={event => {
               event.preventDefault();
-              setPersonLink(mintPersonLink(personLinkTarget, personUser, personName));
+              const link = mintPersonLink(personLinkTarget, personUser, personName);
+              const user = personUser;
+              const attempt = ++shareAttempt.current;
+              setPersonLink(undefined);
               setPersonLinkCopied(false);
+              setShareNote(undefined);
+              setShareError(undefined);
+              if (!link) return;
+              if (!personLinkTarget.shareWith) { setPersonLink(link); return; }
+              // The conversation is shared with the user in Tightbeam first, so an ordinary user can use the link.
+              setSharing(true);
+              personLinkTarget.shareWith(user).then(outcome => {
+                if (attempt !== shareAttempt.current) return;
+                setPersonLink(link);
+                if (outcome === 'unsupported') {
+                  setShareNote(`This Tightbeam can't share conversations yet, so the link works only if “${user}” is a Tightbeam admin.`);
+                }
+              }, (failure: unknown) => {
+                if (attempt !== shareAttempt.current) return;
+                setShareError(`${failure instanceof Error ? failure.message : String(failure)} No link was made.`);
+              }).finally(() => { if (attempt === shareAttempt.current) setSharing(false); });
             }}>
             <label htmlFor={personUserId}>Share with a person</label>
-            <p>Pick their Tightbeam user. The link opens this conversation as that user, and what they post is shown with their name. People are added as users with the Tightbeam CLI.</p>
+            <p>Pick their Tightbeam user. Making the link shares this conversation with them in Tightbeam; the link opens it as that user, and what they post is shown with their name. People are added as users with the Tightbeam CLI.</p>
             {usersError && <p role="alert">{usersError}</p>}
             {!usersError && users === undefined && <p>Loading Tightbeam users…</p>}
             {users !== undefined && users.length === 0 && <p>There are no other Tightbeam users yet. Add one with the Tightbeam CLI, then reopen Settings.</p>}
             {users !== undefined && users.length > 0 && <>
               <div className="tb-chat-person-link-row">
                 <select id={personUserId} value={personUser}
-                  onChange={event => { setPersonUser(event.currentTarget.value); setPersonLink(undefined); }}>
+                  onChange={event => {
+                    shareAttempt.current += 1;
+                    setPersonUser(event.currentTarget.value); setPersonLink(undefined); setSharing(false);
+                    setShareNote(undefined); setShareError(undefined);
+                  }}>
                   <option value="">Choose a user</option>
                   {users.map(user => <option key={user} value={user}>{user}</option>)}
                 </select>
@@ -105,9 +132,12 @@ export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNot
                 <input id={personNameId} type="text" autoComplete="off" placeholder="Name to show (optional)" value={personName}
                   aria-label="Name to show"
                   onChange={event => { setPersonName(event.currentTarget.value); setPersonLink(undefined); }} />
-                <button type="submit" disabled={!personUser}>Create link</button>
+                <button type="submit" disabled={!personUser || sharing}>Create link</button>
               </div>
             </>}
+            {sharing && <p role="status">Sharing this conversation in Tightbeam…</p>}
+            {shareError && <p role="alert">{shareError}</p>}
+            {shareNote && <p role="note">{shareNote}</p>}
             {personLink && <div className="tb-chat-person-link-row">
               <input id={personLinkId} type="text" readOnly value={personLink} aria-label={`Link for ${personName.trim() || personUser}`}
                 onFocus={event => event.currentTarget.select()} />

@@ -916,6 +916,15 @@ describe('private direct-entry Chat service bridge', () => {
     expect(refused.status).toBe(404);
     expect(seen.filter((entry) => entry.url === '/agent/dispatch').map((entry) => JSON.parse(entry.body).asUser)).toEqual(['not-admin']);
 
+    // Sharing the conversation with an existing user goes to Tightbeam as the caller, which decides.
+    seen.length = 0;
+    const share = await fetch(`${chatOrigin}/__chat/agent/dispatch`, {
+      method: 'POST', headers: { origin: chatOrigin, 'content-type': 'application/json' },
+      body: JSON.stringify({ verb: 'session-share', sessionKey: SESSION, asUser: 'client-supplied', params: { userId: 'Alice Smith' } }) });
+    expect(share.status).toBe(200);
+    expect(seen.filter((entry) => entry.url === '/agent/dispatch').map((entry) => JSON.parse(entry.body))).toEqual([
+      { verb: 'session-share', sessionKey: SESSION, asUser: OPERATOR_PRINCIPAL, params: { userId: 'Alice Smith' } }]);
+
     // Chat has no way to make a user.
     seen.length = 0;
     const addUser = await fetch(`${chatOrigin}/__chat/agent/dispatch`, {

@@ -21,6 +21,11 @@ export interface PersonLinkTarget {
   readonly sessionKey: string;
   /** The existing Tightbeam users a link can be made for. */
   readonly listUsers?: () => Promise<readonly string[]>;
+  /**
+   * Records in Tightbeam that the conversation is shared with a user, so an ordinary user can
+   * read and post in it. Resolves 'unsupported' when this Tightbeam can't record shares yet.
+   */
+  readonly shareWith?: (userId: string) => Promise<'shared' | 'unsupported'>;
 }
 
 export const CHAT_PERSON_STORAGE_KEY = 'tightbeam-chat.person';
