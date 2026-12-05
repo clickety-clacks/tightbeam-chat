@@ -270,19 +270,33 @@ describe('per-person links', () => {
     expect(screen.queryByRole('textbox', { name: 'Link for guest' })).toBeNull();
   });
 
-  it('records a share through the Chat service and recognises a Tightbeam that predates sharing', async () => {
+  it('records a share through the Chat service only when the Gateway lists the sharing feature', async () => {
     const reply = (status: number, body: unknown) => ({ ok: status < 300, status, json: async () => body }) as Response;
     const fetch = vi.fn();
     const host = { fetch } as unknown as Parameters<typeof shareChatSession>[0];
-    fetch.mockResolvedValueOnce(reply(200, { result: { sessionKey: 'agent:shared', userId: 'guest', changed: true } }));
-    await expect(shareChatSession(host, 'agent:shared', 'guest')).resolves.toBe('shared');
-    expect(fetch.mock.calls[0][0]).toBe('/__chat/agent/dispatch');
-    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ verb: 'session-share', sessionKey: 'agent:shared', params: { userId: 'guest' } });
-    fetch.mockResolvedValueOnce(reply(400, { error: { code: 'invalid_message', message: 'verb not allowed: session-share' } }));
-    await expect(shareChatSession(host, 'agent:shared', 'guest')).resolves.toBe('unsupported');
-    fetch.mockResolvedValueOnce(reply(404, { error: { code: 'not_found', message: 'user not found' } }));
-    await expect(shareChatSession(host, 'agent:shared', 'guest')).rejects.toThrow('(not_found: user not found)');
-    fetch.mockResolvedValueOnce(reply(400, { error: { code: 'invalid_message', message: 'userId is required' } }));
-    await expect(shareChatSession(host, 'agent:shared', 'guest')).rejects.toThrow('(invalid_message: userId is required)');
+    const version = (features?: unknown) => reply(200, { version: '0.1.18', ...(features ? { features } : {}) });
+
+    fetch.mockResolvedValueOnce(version(['transcript-filters-v1', 'session-shares-v1']))
+      .mockResolvedValueOnce(reply(200, { ok: true, share: { sessionKey: 'agent:shared x', userId: 'guest', createdAt: 1 } }));
+    await expect(shareChatSession(host, 'agent:shared x', 'guest')).resolves.toBe('shared');
+    expect(fetch.mock.calls[0][0]).toBe('/__chat/gateway/version');
+    expect(fetch.mock.calls[1][0]).toBe(`/__chat/api/sessions/${encodeURIComponent('agent:shared x')}/shares`);
+    expect(fetch.mock.calls[1][1]).toMatchObject({ method: 'POST' });
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ userId: 'guest' });
+
+    // A Gateway without the feature is never asked to share.
+    for (const older of [version(['transcript-filters-v1']), version()]) {
+      fetch.mockReset().mockResolvedValueOnce(older);
+      await expect(shareChatSession(host, 'agent:shared', 'guest')).resolves.toBe('unsupported');
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+
+    fetch.mockReset().mockResolvedValueOnce(version(['session-shares-v1']))
+      .mockResolvedValueOnce(reply(404, { error: { code: 'user_not_found', message: 'no such user' } }));
+    await expect(shareChatSession(host, 'agent:shared', 'guest')).rejects.toThrow('(user_not_found: no such user)');
+    fetch.mockReset().mockResolvedValueOnce(version(['session-shares-v1'])).mockResolvedValueOnce(reply(403, {}));
+    await expect(shareChatSession(host, 'agent:shared', 'guest')).rejects.toThrow('(HTTP 403)');
+    fetch.mockReset().mockResolvedValueOnce(reply(503, {}));
+    await expect(shareChatSession(host, 'agent:shared', 'guest')).rejects.toThrow("Couldn't check whether this Tightbeam can share conversations (HTTP 503).");
   });
 });

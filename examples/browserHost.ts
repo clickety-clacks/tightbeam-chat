@@ -187,22 +187,29 @@ export async function chatUserExists(host: Pick<Public019Host, 'fetch'>, userId:
 /** What recording a conversation share in Tightbeam came to. */
 export type ChatShareOutcome = 'shared' | 'unsupported';
 
+/** The Gateway feature that says it can record conversation shares. */
+export const SESSION_SHARES_FEATURE = 'session-shares-v1';
+
+function gatewayError(body: unknown): { code?: string; message?: string } {
+  const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
+  if (!error || typeof error !== 'object') return {};
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return { ...(typeof code === 'string' ? { code } : {}), ...(typeof message === 'string' ? { message } : {}) };
+}
+
 /**
  * Records in Tightbeam that a conversation is shared with an existing user, so they can
- * read and post in it as themselves. Tightbeam decides who may share; a Gateway that
- * predates sharing answers that it doesn't know the verb, which is reported as unsupported.
+ * read and post in it as themselves. Tightbeam decides who may share. A Gateway whose
+ * version doesn't list the sharing feature is reported as unsupported, without asking it.
  */
 export async function shareChatSession(host: Pick<Public019Host, 'fetch'>, sessionKey: string, userId: string): Promise<ChatShareOutcome> {
-  const response = await host.fetch('/__chat/agent/dispatch', { method: 'POST', cache: 'no-store',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ verb: 'session-share', sessionKey, params: { userId } }) });
+  const version = await host.fetch('/__chat/gateway/version', { cache: 'no-store' });
+  if (!version.ok) throw new Error(`Couldn't check whether this Tightbeam can share conversations (HTTP ${version.status}).`);
+  const features: unknown = ((await version.json().catch(() => undefined)) as { features?: unknown } | undefined)?.features;
+  if (!Array.isArray(features) || !features.includes(SESSION_SHARES_FEATURE)) return 'unsupported';
+  const response = await host.fetch(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}/shares`, { method: 'POST',
+    cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId }) });
   if (response.ok) return 'shared';
-  const body: unknown = await response.json().catch(() => undefined);
-  const error = body && typeof body === 'object' && (body as { error?: unknown }).error;
-  const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: string }).code : undefined;
-  const message = error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string'
-    ? (error as { message: string }).message : undefined;
-  if (response.status === 400 && code === 'invalid_message' && /verb not allowed/.test(message ?? '')) return 'unsupported';
+  const { code, message } = gatewayError(await response.json().catch(() => undefined));
   throw new Error(`Tightbeam didn't share this conversation with “${userId}” (${code ?? `HTTP ${response.status}`}${message ? `: ${message}` : ''}).`);
 }

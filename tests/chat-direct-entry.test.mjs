@@ -849,6 +849,11 @@ describe('private direct-entry Chat service bridge', () => {
           item: { userId: url.searchParams.get('asUser'), scopeKey: SESSION, marker: null } }));
         return;
       }
+      if (request.method === 'POST' && url.pathname.endsWith('/shares')) {
+        response.writeHead(201).end(JSON.stringify({ ok: true, share: { sessionKey: SESSION,
+          userId: JSON.parse(body).userId, createdAt: 3 } }));
+        return;
+      }
       if (request.method === 'POST' && url.pathname === '/agent/dispatch') {
         const value = JSON.parse(body);
         if (value.verb === 'post' && value.asUser === 'not-admin') {
@@ -918,12 +923,18 @@ describe('private direct-entry Chat service bridge', () => {
 
     // Sharing the conversation with an existing user goes to Tightbeam as the caller, which decides.
     seen.length = 0;
-    const share = await fetch(`${chatOrigin}/__chat/agent/dispatch`, {
+    const share = await fetch(`${chatOrigin}/__chat/api/sessions/${encodeURIComponent(SESSION)}/shares`, {
       method: 'POST', headers: { origin: chatOrigin, 'content-type': 'application/json' },
-      body: JSON.stringify({ verb: 'session-share', sessionKey: SESSION, asUser: 'client-supplied', params: { userId: 'Alice Smith' } }) });
-    expect(share.status).toBe(200);
-    expect(seen.filter((entry) => entry.url === '/agent/dispatch').map((entry) => JSON.parse(entry.body))).toEqual([
-      { verb: 'session-share', sessionKey: SESSION, asUser: OPERATOR_PRINCIPAL, params: { userId: 'Alice Smith' } }]);
+      body: JSON.stringify({ userId: 'Alice Smith', asUser: 'client-supplied' }) });
+    expect(share.status).toBe(201);
+    expect(await share.json()).toEqual({ ok: true, share: { sessionKey: SESSION, userId: 'Alice Smith', createdAt: 3 } });
+    expect(seen.map((entry) => ({ method: entry.method, url: entry.url, body: entry.body }))
+      .filter((entry) => entry.url.includes('/shares'))).toEqual([{ method: 'POST',
+      url: `/api/sessions/${encodeURIComponent(SESSION)}/shares?asUser=${OPERATOR_PRINCIPAL}`, body: JSON.stringify({ userId: 'Alice Smith' }) }]);
+    expect((await fetch(`${chatOrigin}/__chat/api/sessions/${encodeURIComponent(SESSION)}/shares`, {
+      method: 'POST', headers: { origin: chatOrigin, 'content-type': 'application/json' }, body: '{}' })).status).toBe(400);
+    expect((await fetch(`${chatOrigin}/__chat/api/sessions/${encodeURIComponent(SESSION)}/shares`,
+      { headers: { origin: chatOrigin } })).status).toBe(405);
 
     // Chat has no way to make a user.
     seen.length = 0;

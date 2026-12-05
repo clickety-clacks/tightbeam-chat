@@ -601,6 +601,14 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
       };
     }
 
+    // Sharing a conversation with an existing user, as the caller; Tightbeam decides who may.
+    const shares = /^\/__chat\/api\/sessions\/([^/]+)\/shares$/.exec(request.pathname);
+    const sharedSession = shares && decodeSessionPath(shares[1]);
+    if (sharedSession && routeParams.length === 0) {
+      return { kind: 'share', gatewayOrigin,
+        path: `/api/sessions/${encodeURIComponent(sharedSession)}/shares?asUser=${encodeURIComponent(runtime.principalKey)}` };
+    }
+
     const recordEvents = /^\/__chat\/api\/sessions\/([^/]+)\/record-events$/.exec(request.pathname);
     if (recordEvents) {
       const selected = decodeSessionPath(recordEvents[1]);
@@ -880,7 +888,7 @@ async function serviceHttp(request, response, runtime) {
     jsonResponse(response, 404, { error: { code: 'not_found' } });
     return;
   }
-  const method = target.kind === 'upload' ? 'POST' : 'GET';
+  const method = target.kind === 'upload' || target.kind === 'share' ? 'POST' : 'GET';
   if (request.method !== method) {
     response.writeHead(405, { allow: method, 'cache-control': 'no-store' }).end();
     return;
@@ -888,6 +896,30 @@ async function serviceHttp(request, response, runtime) {
   const gateway = runtime.gateways.get(target.gatewayOrigin);
   if (!gateway?.available) {
     jsonResponse(response, 503, { error: { code: 'chat_gateway_unavailable' } });
+    return;
+  }
+
+  if (target.kind === 'share') {
+    const chunks = [];
+    try {
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    } catch {
+      jsonResponse(response, 400, { error: { code: 'invalid_request' } });
+      return;
+    }
+    let userId;
+    try { userId = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.userId; } catch { /* refused below */ }
+    if (typeof userId !== 'string') {
+      jsonResponse(response, 400, { error: { code: 'invalid_request' } });
+      return;
+    }
+    const body = Buffer.from(JSON.stringify({ userId }));
+    try {
+      writeGatewayReply(response, await gatewayRequest(gateway, target.path, { method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': String(body.length) }, body }));
+    } catch {
+      jsonResponse(response, 502, { error: { code: 'gateway_unavailable' } });
+    }
     return;
   }
 
@@ -984,7 +1016,7 @@ async function serviceAgentDispatch(request, response, runtime) {
     return;
   }
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      !['post', 'read-marker-set', 'assess_attachments', 'session-share'].includes(value.verb)) {
+      !['post', 'read-marker-set', 'assess_attachments'].includes(value.verb)) {
     jsonResponse(response, 404, { error: { code: 'not_found' } });
     return;
   }
