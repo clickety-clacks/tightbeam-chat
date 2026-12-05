@@ -150,7 +150,7 @@ export function browserHost(target: ChatTarget): Public019Host {
       url.searchParams.set('gateway', target.gateway);
       const headers = new Headers(init?.headers);
       headers.delete('authorization');
-      if (user) headers.set(CHAT_USER_HEADER, user);
+      if (user) headers.set(CHAT_USER_HEADER, encodeURIComponent(user));
       return fetch(url, {
         ...init,
         headers,
@@ -165,19 +165,21 @@ export function browserHost(target: ChatTarget): Public019Host {
   };
 }
 
-/**
- * Makes sure a per-person link's Tightbeam user exists. The Chat service creates it
- * as the configured principal; a user that already exists is used as it is.
- */
-export async function ensureChatUser(host: Pick<Public019Host, 'fetch'>, userId: string): Promise<void> {
-  const response = await host.fetch('/__chat/agent/dispatch', { method: 'POST', cache: 'no-store',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ verb: 'add-user', params: { userId } }) });
-  let body: unknown;
-  try { body = await response.json(); } catch { body = undefined; }
-  const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
-  const error = record.error && typeof record.error === 'object' ? record.error as Record<string, unknown> : record;
-  const code = typeof error.code === 'string' ? error.code : undefined;
-  if (code === 'user_exists') return;
-  if (!response.ok || code) throw new Error(`Couldn't create this person in Tightbeam (${code ?? `HTTP ${response.status}`}).`);
+/** The existing Tightbeam users, as the Gateway lists them. Chat never makes users. */
+export async function listChatUsers(host: Pick<Public019Host, 'fetch'>): Promise<string[]> {
+  const response = await host.fetch('/__chat/api/users', { cache: 'no-store' });
+  if (!response.ok) throw new Error(`Couldn't load Tightbeam users (HTTP ${response.status}).`);
+  const body: unknown = await response.json().catch(() => undefined);
+  const items = body && typeof body === 'object' ? (body as { items?: unknown }).items : undefined;
+  if (!Array.isArray(items)) throw new Error("Couldn't load Tightbeam users (unreadable reply).");
+  return items.flatMap(item => item && typeof item === 'object' && typeof (item as { userId?: unknown }).userId === 'string'
+    ? [(item as { userId: string }).userId] : []);
+}
+
+/** Whether a Tightbeam user exists; a failure other than "not found" is thrown. */
+export async function chatUserExists(host: Pick<Public019Host, 'fetch'>, userId: string): Promise<boolean> {
+  const response = await host.fetch(`/__chat/api/users/${encodeURIComponent(userId)}`, { cache: 'no-store' });
+  if (response.status === 404) return false;
+  if (!response.ok) throw new Error(`Couldn't check this person's Tightbeam user (HTTP ${response.status}).`);
+  return true;
 }

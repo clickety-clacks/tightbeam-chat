@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { TightbeamChat, createPublic019Transport, createTightbeamAdapter, type TightbeamAdapter } from '../src';
 import { createActivitySummaryTransport } from '../src/activitySummaries';
-import { actingChatUser, browserHost, ensureChatUser } from './browserHost';
+import { actingChatUser, browserHost, chatUserExists, listChatUsers } from './browserHost';
 import { resolveEntrySelection, type ConfiguredChatTarget } from './entry';
 import { pinnedSearch, readBrowserChatPerson, readPersonLink } from '../src/personLink';
 
@@ -11,6 +11,8 @@ export function HostPage({ defaultTarget, configurationError }: {
 }) {
   const [adapter, setAdapter] = useState<TightbeamAdapter>();
   const [error, setError] = useState('');
+  // The acting user a link names when Tightbeam has no such user; Chat never makes one.
+  const [missingUser, setMissingUser] = useState<string>();
   // A person from a per-person link stays on the conversation their link was made for.
   const person = readBrowserChatPerson();
   const pinned = pinnedSearch(person);
@@ -31,6 +33,7 @@ export function HostPage({ defaultTarget, configurationError }: {
     let current = true;
     setAdapter(undefined);
     setError('');
+    setMissingUser(undefined);
     const fail = (failure: unknown) => {
       if (current) setError(failure instanceof Error ? failure.message : 'The configured Chat service is unavailable.');
     };
@@ -48,10 +51,13 @@ export function HostPage({ defaultTarget, configurationError }: {
         setAdapter({ ...createTightbeamAdapter(transport, profile),
           activitySummaries: createActivitySummaryTransport(host.fetch, `${origin}/__chat`) });
       };
-      // A person acts as their own Tightbeam user, so it must exist first. This also
-      // brings links made before users existed onto their user.
+      // A person acts as their own Tightbeam user. Only an existing user can act;
+      // otherwise the person is told, and the conversation never opens as its owner.
       const user = actingChatUser(selected);
-      if (user) void ensureChatUser(host, user).then(open, fail);
+      if (user) void chatUserExists(host, user).then(exists => {
+        if (exists) open();
+        else if (current) setMissingUser(user);
+      }, fail);
       else open();
     } catch (failure) {
       fail(failure);
@@ -60,13 +66,16 @@ export function HostPage({ defaultTarget, configurationError }: {
   }, [selected?.gateway, selected?.sessionKey, selected?.principalKey, selected?.deviceId,
     selected?.restHumanSendEnabled, selected?.workItemPillsEnabled, selected?.submitter?.identity, selected?.submitter?.displayName]);
 
+  const listUsers = useMemo(() => selected && (async () =>
+    (await listChatUsers(browserHost(selected))).filter(user => user !== selected.principalKey)),
+  [selected?.gateway, selected?.principalKey, selected?.restHumanSendEnabled]);
+
   if (selected && adapter) {
     const chat = <TightbeamChat sessionKey={selected.sessionKey} adapter={adapter}
       configuredConversationHref={configuredConversationHref}
       submitterAttributionEnabled={selected.restHumanSendEnabled === true}
       personLinkTarget={{ baseHref: `${window.location.origin}${window.location.pathname}`,
-        gateway: selected.gateway, sessionKey: selected.sessionKey,
-        createUser: userId => ensureChatUser(browserHost(selected), userId) }}
+        gateway: selected.gateway, sessionKey: selected.sessionKey, listUsers }}
       scrollPinnedPrompts={selected.scrollPinnedPromptsEnabled === true}
       longPromptClamp={selected.longPromptClampEnabled === true} />;
     // Names travel only with REST sends; say so rather than post under the owner silently.
@@ -97,7 +106,11 @@ export function HostPage({ defaultTarget, configurationError }: {
       {!pinned && unavailable.canRecoverToConfigured &&
         <a href={window.location.pathname || '/'}>Open the configured conversation</a>}
     </div>}
-    {selected && !adapter && !error && <p role="status">Connecting…</p>}
+    {missingUser && <div role="alert" className="chat-person-missing-user">
+      <p>{person?.displayName ?? missingUser} isn't a Tightbeam user yet, so this link can't open the conversation.</p>
+      <p>Ask the person who shared it to add the user “{missingUser}” in Tightbeam, then reload this page.</p>
+    </div>}
+    {selected && !adapter && !error && !missingUser && <p role="status">Connecting…</p>}
     {error && <div role="alert">
       <p>Couldn't open the conversation.</p>
       <details><summary>Details</summary><p>{error}</p></details>

@@ -19,10 +19,16 @@ const target = {
   deviceId: 'chat_abc123',
 };
 
-function unavailableGatewayFetch(configuration: typeof target, status = 500) {
+function unavailableGatewayFetch(configuration: typeof target, status = 500, users = ['alice-7f3c01']) {
   return vi.fn<typeof fetch>(async (input) => {
     const url = new URL(String(input), window.location.href);
     if (url.pathname === '/chat-config.json') return jsonResponse(configuration);
+    const user = /^\/__chat\/api\/users\/([^/]+)$/.exec(url.pathname);
+    if (user) {
+      const userId = decodeURIComponent(user[1]);
+      return users.includes(userId) ? jsonResponse({ item: { userId, isAdmin: true } })
+        : jsonResponse({ error: { code: 'not_found' } }, false, 404);
+    }
     const body = status === 503 ? { error: { code: 'chat_gateway_unavailable' } } : {};
     return jsonResponse(body, false, status);
   });
@@ -152,9 +158,32 @@ describe('runtime-configured browser entry', () => {
       expect(screen.queryByText(/This Chat link is invalid/)).toBeNull();
       await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => new URL(String(input), window.location.href).pathname ===
         `/__chat/api/sessions/${encodeURIComponent(target.sessionKey)}`)).toBe(true));
-      expect(fetchMock.mock.calls.some(([input]) => String(input).includes('read-markers'))).toBe(false);
+      // Every Chat request names the person's own Tightbeam user.
+      const chatCalls = fetchMock.mock.calls.filter(([input]) => String(input).includes('/__chat/'));
+      expect(chatCalls.length).toBeGreaterThan(0);
+      for (const [, init] of chatCalls) expect(new Headers(init?.headers).get('x-tightbeam-chat-user')).toBe('alice-7f3c01');
     } finally {
       holdTabChatPerson(undefined);
+    }
+  });
+
+  it('tells a person whose link names no Tightbeam user to ask for one, and never opens the conversation as the owner', async () => {
+    window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'carol-33cc44', displayName: 'Carol',
+      gateway: target.gateway, sessionKey: target.sessionKey }));
+    try {
+      const fetchMock = unavailableGatewayFetch({ ...target, restHumanSendEnabled: true } as typeof target);
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('WebSocket', InertWebSocket);
+      render(<RuntimeEntry />);
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain("Carol isn't a Tightbeam user yet");
+      expect(alert.textContent).toContain('add the user “carol-33cc44” in Tightbeam');
+      expect(screen.queryByRole('textbox', { name: /message to/i })).toBeNull();
+      expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/__chat/api/sessions/'))).toBe(false);
+      // Chat only reads users; it never asks the Gateway to make one.
+      expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/agent/dispatch'))).toBe(false);
+    } finally {
+      window.localStorage.clear();
     }
   });
 

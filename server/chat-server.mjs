@@ -242,7 +242,17 @@ function loadRuntimeConfig(environment) {
 /** Header and WebSocket query parameter naming the Tightbeam user a browser acts as. */
 export const CHAT_USER_HEADER = 'x-tightbeam-chat-user';
 export const CHAT_USER_PARAMETER = 'user';
-const chatUserPattern = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+// Tightbeam user ids are whatever Tightbeam accepted; Chat only needs one nonblank line.
+function chatUserId(value) {
+  return typeof value === 'string' && value.trim() === value && value !== '' && !/[\p{Cc}]/u.test(value) ? value : undefined;
+}
+
+/** The user an HTTP request names; the browser percent-encodes it so any user id fits a header. */
+export function headerChatUser(value) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') return null;
+  try { return decodeURIComponent(value); } catch { return null; }
+}
 
 /**
  * The service configuration a request acts under. A person from a per-person link
@@ -253,7 +263,7 @@ const chatUserPattern = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
  */
 export function actingRuntime(runtime, supplied) {
   if (supplied === undefined) return runtime;
-  if (typeof supplied !== 'string' || !chatUserPattern.test(supplied) || runtime.restHumanSendEnabled !== true) {
+  if (!chatUserId(supplied) || runtime.restHumanSendEnabled !== true) {
     return undefined;
   }
   return { ...runtime, principalKey: supplied, operatorPrincipalKey: supplied, configuredPrincipalKey: runtime.principalKey };
@@ -568,6 +578,18 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
         kind: 'detail', gatewayOrigin,
         path: `/api/turns/${turn[1]}?asUser=${encodeURIComponent(runtime.principalKey)}`,
       };
+    }
+
+    // Existing Tightbeam users, read as the configured principal. Chat never makes users.
+    const configuredUser = runtime.configuredPrincipalKey ?? runtime.principalKey;
+    if (request.pathname === '/__chat/api/users' && routeParams.length === 0) {
+      return { kind: 'detail', gatewayOrigin, path: `/api/users?asUser=${encodeURIComponent(configuredUser)}` };
+    }
+    const user = /^\/__chat\/api\/users\/([^/]+)$/.exec(request.pathname);
+    const userId = user && decodeSessionPath(user[1]);
+    if (userId && routeParams.length === 0) {
+      return { kind: 'detail', gatewayOrigin,
+        path: `/api/users/${encodeURIComponent(userId)}?asUser=${encodeURIComponent(configuredUser)}` };
     }
 
     const role = /^\/__chat\/api\/roles\/([^/]+)$/.exec(request.pathname);
@@ -962,26 +984,8 @@ async function serviceAgentDispatch(request, response, runtime) {
     return;
   }
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      !['post', 'read-marker-set', 'assess_attachments', 'add-user'].includes(value.verb)) {
+      !['post', 'read-marker-set', 'assess_attachments'].includes(value.verb)) {
     jsonResponse(response, 404, { error: { code: 'not_found' } });
-    return;
-  }
-  if (value.verb === 'add-user') {
-    // A per-person link's user is created by the Chat service as the configured
-    // principal, as an admin user so it has the same access as that principal.
-    const userId = value.params?.userId;
-    if (runtime.restHumanSendEnabled !== true || typeof userId !== 'string' || !chatUserPattern.test(userId)) {
-      jsonResponse(response, 404, { error: { code: 'not_found' } });
-      return;
-    }
-    const addUser = Buffer.from(JSON.stringify({ verb: 'add-user',
-      asUser: runtime.configuredPrincipalKey ?? runtime.principalKey, params: { userId, isAdmin: true } }));
-    try {
-      writeGatewayReply(response, await gatewayRequest(gateway, target.path, { method: 'POST',
-        headers: { 'content-type': 'application/json', 'content-length': String(addUser.length) }, body: addUser }));
-    } catch {
-      jsonResponse(response, 502, { error: { code: 'gateway_unavailable' } });
-    }
     return;
   }
   const useDeviceMarkerCredential = value.verb === 'read-marker-set' && !runtime.restHumanSendEnabled;
@@ -1325,7 +1329,7 @@ export function createChatServer({
         void serveSummaries(request, response, summaries);
         return;
       }
-      const acting = actingRuntime(runtime, request.headers[CHAT_USER_HEADER]);
+      const acting = actingRuntime(runtime, headerChatUser(request.headers[CHAT_USER_HEADER]));
       if (!acting) {
         jsonResponse(response, 400, { error: { code: 'invalid_chat_user' } });
         return;

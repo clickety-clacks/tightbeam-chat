@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReleaseNotesEntry } from './releaseNotes';
 import { readBrowserRememberedSubmitterDisplayName, writeBrowserRememberedSubmitterDisplayName } from './submitterAttribution';
-import { mintPersonLink, personLinkUserId, type PersonLinkTarget } from './personLink';
+import { mintPersonLink, type PersonLinkTarget } from './personLink';
 
 export type ChatOverlay =
   | { readonly kind: 'whats-new'; readonly entries: readonly ReleaseNotesEntry[] }
@@ -17,12 +17,14 @@ export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNot
   const displayNameId = useId();
   const displayNameHelpId = useId();
   const personNameId = useId();
+  const personUserId = useId();
   const personLinkId = useId();
   const [personName, setPersonName] = useState('');
   const [personLink, setPersonLink] = useState<string>();
   const [personLinkCopied, setPersonLinkCopied] = useState(false);
-  const [personLinkCreating, setPersonLinkCreating] = useState(false);
-  const [personLinkError, setPersonLinkError] = useState<string>();
+  const [personUser, setPersonUser] = useState('');
+  const [users, setUsers] = useState<readonly string[]>();
+  const [usersError, setUsersError] = useState<string>();
   const [rememberedDisplayName, setRememberedDisplayName] = useState(
     () => submitterAttributionEnabled ? readBrowserRememberedSubmitterDisplayName() ?? '' : '');
   const title = overlay.kind === 'whats-new' ? "What's new"
@@ -32,6 +34,20 @@ export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNot
   useLayoutEffect(() => {
     closeButton.current?.focus({ preventScroll: true });
   }, [overlay.kind, overlay.kind === 'settings' ? overlay.page : undefined]);
+
+  const showPersonLinks = overlay.kind === 'settings' && overlay.page === 'home' &&
+    submitterAttributionEnabled === true && Boolean(personLinkTarget?.listUsers);
+  useEffect(() => {
+    // Links are for people who are already Tightbeam users; Chat lists them and never makes one.
+    if (!showPersonLinks || !personLinkTarget?.listUsers) return;
+    let current = true;
+    setUsers(undefined);
+    setUsersError(undefined);
+    personLinkTarget.listUsers().then(
+      listed => { if (current) setUsers(listed); },
+      (failure: unknown) => { if (current) setUsersError(failure instanceof Error ? failure.message : String(failure)); });
+    return () => { current = false; };
+  }, [showPersonLinks, personLinkTarget?.listUsers]);
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -66,32 +82,34 @@ export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNot
               }} />
             <p id={displayNameHelpId}>Saved on this device and used when the service does not provide a display name. It does not affect access.</p>
           </div>}
-          {submitterAttributionEnabled && personLinkTarget && <form className="tb-chat-person-link-setting"
+          {showPersonLinks && personLinkTarget && <form className="tb-chat-person-link-setting"
             onSubmit={event => {
               event.preventDefault();
-              const link = mintPersonLink(personLinkTarget, personName);
-              const userId = link && personLinkUserId(link);
-              setPersonLink(undefined);
+              setPersonLink(mintPersonLink(personLinkTarget, personUser, personName));
               setPersonLinkCopied(false);
-              setPersonLinkError(undefined);
-              if (!link || !userId) return;
-              // The link names a Tightbeam user; it is shown only once that user exists.
-              setPersonLinkCreating(true);
-              void (personLinkTarget.createUser?.(userId) ?? Promise.resolve()).then(
-                () => setPersonLink(link),
-                (failure: unknown) => setPersonLinkError(failure instanceof Error ? failure.message : String(failure)),
-              ).finally(() => setPersonLinkCreating(false));
             }}>
-            <label htmlFor={personNameId}>Share with a person</label>
-            <p>The link opens this conversation for them, and what they post is shown with their name. It works for anyone who can already open this Chat.</p>
-            <div className="tb-chat-person-link-row">
-              <input id={personNameId} type="text" autoComplete="off" placeholder="Their name" value={personName}
-                onChange={event => { setPersonName(event.currentTarget.value); setPersonLink(undefined); setPersonLinkError(undefined); }} />
-              <button type="submit" disabled={!personName.trim() || personLinkCreating}>Create link</button>
-            </div>
-            {personLinkError && <p role="alert">{personLinkError} No link was made.</p>}
+            <label htmlFor={personUserId}>Share with a person</label>
+            <p>Pick their Tightbeam user. The link opens this conversation as that user, and what they post is shown with their name. People are added as users with the Tightbeam CLI.</p>
+            {usersError && <p role="alert">{usersError}</p>}
+            {!usersError && users === undefined && <p>Loading Tightbeam users…</p>}
+            {users !== undefined && users.length === 0 && <p>There are no other Tightbeam users yet. Add one with the Tightbeam CLI, then reopen Settings.</p>}
+            {users !== undefined && users.length > 0 && <>
+              <div className="tb-chat-person-link-row">
+                <select id={personUserId} value={personUser}
+                  onChange={event => { setPersonUser(event.currentTarget.value); setPersonLink(undefined); }}>
+                  <option value="">Choose a user</option>
+                  {users.map(user => <option key={user} value={user}>{user}</option>)}
+                </select>
+              </div>
+              <div className="tb-chat-person-link-row">
+                <input id={personNameId} type="text" autoComplete="off" placeholder="Name to show (optional)" value={personName}
+                  aria-label="Name to show"
+                  onChange={event => { setPersonName(event.currentTarget.value); setPersonLink(undefined); }} />
+                <button type="submit" disabled={!personUser}>Create link</button>
+              </div>
+            </>}
             {personLink && <div className="tb-chat-person-link-row">
-              <input id={personLinkId} type="text" readOnly value={personLink} aria-label={`Link for ${personName.trim()}`}
+              <input id={personLinkId} type="text" readOnly value={personLink} aria-label={`Link for ${personName.trim() || personUser}`}
                 onFocus={event => event.currentTarget.select()} />
               <button type="button" onClick={() => {
                 void navigator.clipboard?.writeText(personLink).then(() => setPersonLinkCopied(true), () => {});
