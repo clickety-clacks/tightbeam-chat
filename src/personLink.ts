@@ -3,8 +3,8 @@ import { MAX_REMEMBERED_SUBMITTER_DISPLAY_NAME_LENGTH, nonemptySubmitterText } f
 import { canonicalGateway } from './gatewayOrigin';
 
 /**
- * A person a Chat link names. The id is shaped like a Tightbeam user id so the
- * same person can later be registered as a user and given their own access.
+ * A person a Chat link names. The id is their Tightbeam user id: Chat creates
+ * that user, and the person's requests act as it.
  */
 export interface ChatPerson {
   readonly id: string;
@@ -19,12 +19,14 @@ export interface PersonLinkTarget {
   readonly baseHref: string;
   readonly gateway: string;
   readonly sessionKey: string;
+  /** Creates the Tightbeam user a new link names; a link is offered only after it succeeds. */
+  readonly createUser?: (userId: string) => Promise<void>;
 }
 
 export const CHAT_PERSON_STORAGE_KEY = 'tightbeam-chat.person';
 export const PERSON_LINK_PARAMETERS = Object.freeze(['person', 'name']);
-/** Prefix that keeps link identities distinct from tailnet logins in submitter records. */
-export const CHAT_PERSON_IDENTITY_PREFIX = 'chat-person:';
+/** Prefix naming a Tightbeam user in submitter records, distinct from tailnet logins. */
+export const CHAT_PERSON_IDENTITY_PREFIX = 'user:';
 
 const personIdPattern = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 
@@ -158,4 +160,9 @@ export function mintPersonLink(target: PersonLinkTarget, name: string, suffix: (
   url.searchParams.set('person', `${slug(displayName)}-${suffix()}`);
   url.searchParams.set('name', displayName);
   return url.toString();
+}
+
+/** The user id a minted link names. */
+export function personLinkUserId(link: string): string | undefined {
+  try { return new URL(link).searchParams.get('person') ?? undefined; } catch { return undefined; }
 }

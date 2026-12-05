@@ -239,6 +239,26 @@ function loadRuntimeConfig(environment) {
   };
 }
 
+/** Header and WebSocket query parameter naming the Tightbeam user a browser acts as. */
+export const CHAT_USER_HEADER = 'x-tightbeam-chat-user';
+export const CHAT_USER_PARAMETER = 'user';
+const chatUserPattern = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+
+/**
+ * The service configuration a request acts under. A person from a per-person link
+ * names their own Tightbeam user, which then stands in for the configured principal
+ * in every Gateway request; the Gateway decides what that user may do. Without a
+ * named user nothing changes. A user can be named only where posts carry it (REST
+ * human send); a malformed or unusable name is refused rather than acting as the owner.
+ */
+export function actingRuntime(runtime, supplied) {
+  if (supplied === undefined) return runtime;
+  if (typeof supplied !== 'string' || !chatUserPattern.test(supplied) || runtime.restHumanSendEnabled !== true) {
+    return undefined;
+  }
+  return { ...runtime, principalKey: supplied, operatorPrincipalKey: supplied, configuredPrincipalKey: runtime.principalKey };
+}
+
 function serviceReady(runtime) {
   return Boolean(runtime.gatewayMapValid && runtime.gatewayOrigin && runtime.gateways.has(runtime.gatewayOrigin) &&
     runtime.sessionKey.trim() && runtime.principalKey && runtime.deviceId);
@@ -942,8 +962,26 @@ async function serviceAgentDispatch(request, response, runtime) {
     return;
   }
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      !['post', 'read-marker-set', 'assess_attachments'].includes(value.verb)) {
+      !['post', 'read-marker-set', 'assess_attachments', 'add-user'].includes(value.verb)) {
     jsonResponse(response, 404, { error: { code: 'not_found' } });
+    return;
+  }
+  if (value.verb === 'add-user') {
+    // A per-person link's user is created by the Chat service as the configured
+    // principal, as an admin user so it has the same access as that principal.
+    const userId = value.params?.userId;
+    if (runtime.restHumanSendEnabled !== true || typeof userId !== 'string' || !chatUserPattern.test(userId)) {
+      jsonResponse(response, 404, { error: { code: 'not_found' } });
+      return;
+    }
+    const addUser = Buffer.from(JSON.stringify({ verb: 'add-user',
+      asUser: runtime.configuredPrincipalKey ?? runtime.principalKey, params: { userId, isAdmin: true } }));
+    try {
+      writeGatewayReply(response, await gatewayRequest(gateway, target.path, { method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': String(addUser.length) }, body: addUser }));
+    } catch {
+      jsonResponse(response, 502, { error: { code: 'gateway_unavailable' } });
+    }
     return;
   }
   const useDeviceMarkerCredential = value.verb === 'read-marker-set' && !runtime.restHumanSendEnabled;
@@ -1287,7 +1325,12 @@ export function createChatServer({
         void serveSummaries(request, response, summaries);
         return;
       }
-      void serviceHttp(request, response, runtime);
+      const acting = actingRuntime(runtime, request.headers[CHAT_USER_HEADER]);
+      if (!acting) {
+        jsonResponse(response, 400, { error: { code: 'invalid_chat_user' } });
+        return;
+      }
+      void serviceHttp(request, response, acting);
       return;
     }
     if (parsedRequest.pathname.startsWith('/gateway/')) {
@@ -1322,17 +1365,25 @@ export function createChatServer({
         socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
         return;
       }
-      const target = parseServiceWebSocketTarget(request.url ?? '', runtime);
+      // Browsers cannot set WebSocket headers, so a person's user travels as a query parameter.
+      const users = parsedRequest.searchParams.getAll(CHAT_USER_PARAMETER);
+      const acting = users.length > 1 ? undefined : actingRuntime(runtime, users[0]);
+      if (!acting) {
+        socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        return;
+      }
+      parsedRequest.searchParams.delete(CHAT_USER_PARAMETER);
+      const target = parseServiceWebSocketTarget(`${parsedRequest.pathname}${parsedRequest.search}`, acting);
       if (!target) {
         socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
         return;
       }
-      const gateway = runtime.gateways.get(target.gatewayOrigin);
+      const gateway = acting.gateways.get(target.gatewayOrigin);
       if (!gateway?.available) {
         socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
         return;
       }
-      proxyServiceWebSocket(request, socket, head, target, runtime, gateway);
+      proxyServiceWebSocket(request, socket, head, target, acting, gateway);
       return;
     }
     if (!parsedRequest.pathname.startsWith('/gateway/')) {

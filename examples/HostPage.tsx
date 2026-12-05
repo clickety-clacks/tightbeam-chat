@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { TightbeamChat, createPublic019Transport, createTightbeamAdapter, type TightbeamAdapter } from '../src';
 import { createActivitySummaryTransport } from '../src/activitySummaries';
-import { browserHost } from './browserHost';
+import { actingChatUser, browserHost, ensureChatUser } from './browserHost';
 import { resolveEntrySelection, type ConfiguredChatTarget } from './entry';
 import { pinnedSearch, readBrowserChatPerson, readPersonLink } from '../src/personLink';
 
@@ -28,22 +28,35 @@ export function HostPage({ defaultTarget, configurationError }: {
 
   useEffect(() => {
     if (!selected) return;
+    let current = true;
     setAdapter(undefined);
     setError('');
+    const fail = (failure: unknown) => {
+      if (current) setError(failure instanceof Error ? failure.message : 'The configured Chat service is unavailable.');
+    };
     try {
       const host = browserHost(selected);
       const origin = window.location.origin;
-      const { transport, profile } = createPublic019Transport({
-        baseUrl: `${origin}/__chat`,
-        targetGateway: selected.gateway,
-        restHumanSendEnabled: selected.restHumanSendEnabled,
-        host,
-      });
-      setAdapter({ ...createTightbeamAdapter(transport, profile),
-        activitySummaries: createActivitySummaryTransport(host.fetch, `${origin}/__chat`) });
+      const open = () => {
+        if (!current) return;
+        const { transport, profile } = createPublic019Transport({
+          baseUrl: `${origin}/__chat`,
+          targetGateway: selected.gateway,
+          restHumanSendEnabled: selected.restHumanSendEnabled,
+          host,
+        });
+        setAdapter({ ...createTightbeamAdapter(transport, profile),
+          activitySummaries: createActivitySummaryTransport(host.fetch, `${origin}/__chat`) });
+      };
+      // A person acts as their own Tightbeam user, so it must exist first. This also
+      // brings links made before users existed onto their user.
+      const user = actingChatUser(selected);
+      if (user) void ensureChatUser(host, user).then(open, fail);
+      else open();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'The configured Chat service is unavailable.');
+      fail(failure);
     }
+    return () => { current = false; };
   }, [selected?.gateway, selected?.sessionKey, selected?.principalKey, selected?.deviceId,
     selected?.restHumanSendEnabled, selected?.workItemPillsEnabled, selected?.submitter?.identity, selected?.submitter?.displayName]);
 
@@ -52,7 +65,8 @@ export function HostPage({ defaultTarget, configurationError }: {
       configuredConversationHref={configuredConversationHref}
       submitterAttributionEnabled={selected.restHumanSendEnabled === true}
       personLinkTarget={{ baseHref: `${window.location.origin}${window.location.pathname}`,
-        gateway: selected.gateway, sessionKey: selected.sessionKey }}
+        gateway: selected.gateway, sessionKey: selected.sessionKey,
+        createUser: userId => ensureChatUser(browserHost(selected), userId) }}
       scrollPinnedPrompts={selected.scrollPinnedPromptsEnabled === true}
       longPromptClamp={selected.longPromptClampEnabled === true} />;
     // Names travel only with REST sends; say so rather than post under the owner silently.

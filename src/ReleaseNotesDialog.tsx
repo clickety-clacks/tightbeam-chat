@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReleaseNotesEntry } from './releaseNotes';
 import { readBrowserRememberedSubmitterDisplayName, writeBrowserRememberedSubmitterDisplayName } from './submitterAttribution';
-import { mintPersonLink, type PersonLinkTarget } from './personLink';
+import { mintPersonLink, personLinkUserId, type PersonLinkTarget } from './personLink';
 
 export type ChatOverlay =
   | { readonly kind: 'whats-new'; readonly entries: readonly ReleaseNotesEntry[] }
@@ -21,6 +21,8 @@ export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNot
   const [personName, setPersonName] = useState('');
   const [personLink, setPersonLink] = useState<string>();
   const [personLinkCopied, setPersonLinkCopied] = useState(false);
+  const [personLinkCreating, setPersonLinkCreating] = useState(false);
+  const [personLinkError, setPersonLinkError] = useState<string>();
   const [rememberedDisplayName, setRememberedDisplayName] = useState(
     () => submitterAttributionEnabled ? readBrowserRememberedSubmitterDisplayName() ?? '' : '');
   const title = overlay.kind === 'whats-new' ? "What's new"
@@ -67,16 +69,27 @@ export function ReleaseNotesDialog({ overlay, entries, onClose, onOpenReleaseNot
           {submitterAttributionEnabled && personLinkTarget && <form className="tb-chat-person-link-setting"
             onSubmit={event => {
               event.preventDefault();
-              setPersonLink(mintPersonLink(personLinkTarget, personName));
+              const link = mintPersonLink(personLinkTarget, personName);
+              const userId = link && personLinkUserId(link);
+              setPersonLink(undefined);
               setPersonLinkCopied(false);
+              setPersonLinkError(undefined);
+              if (!link || !userId) return;
+              // The link names a Tightbeam user; it is shown only once that user exists.
+              setPersonLinkCreating(true);
+              void (personLinkTarget.createUser?.(userId) ?? Promise.resolve()).then(
+                () => setPersonLink(link),
+                (failure: unknown) => setPersonLinkError(failure instanceof Error ? failure.message : String(failure)),
+              ).finally(() => setPersonLinkCreating(false));
             }}>
             <label htmlFor={personNameId}>Share with a person</label>
             <p>The link opens this conversation for them, and what they post is shown with their name. It works for anyone who can already open this Chat.</p>
             <div className="tb-chat-person-link-row">
               <input id={personNameId} type="text" autoComplete="off" placeholder="Their name" value={personName}
-                onChange={event => { setPersonName(event.currentTarget.value); setPersonLink(undefined); }} />
-              <button type="submit" disabled={!personName.trim()}>Create link</button>
+                onChange={event => { setPersonName(event.currentTarget.value); setPersonLink(undefined); setPersonLinkError(undefined); }} />
+              <button type="submit" disabled={!personName.trim() || personLinkCreating}>Create link</button>
             </div>
+            {personLinkError && <p role="alert">{personLinkError} No link was made.</p>}
             {personLink && <div className="tb-chat-person-link-row">
               <input id={personLinkId} type="text" readOnly value={personLink} aria-label={`Link for ${personName.trim()}`}
                 onFocus={event => event.currentTarget.select()} />
