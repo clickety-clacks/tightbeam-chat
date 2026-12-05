@@ -89,6 +89,8 @@ const { chromium, webkit, devices } = await import(path.join(process.env.COMPAT_
 let browser;
 const consoleLines = [];
 const traffic = [];
+const refused = [];
+const pages = [];
 // Each person has their own browser context: separate storage, as separate devices are.
 async function personPage(label, headers) {
   const context = await browser.newContext({
@@ -96,8 +98,20 @@ async function personPage(label, headers) {
     extraHTTPHeaders: headers,
   });
   const page = await context.newPage();
+  pages.push([label, page]);
   page.on('console', message => consoleLines.push(`${label} ${message.type()}: ${message.text()}`.slice(0, 600)));
   page.on('pageerror', error => consoleLines.push(`${label} exception: ${error.message}`.slice(0, 600)));
+  page.on('response', response => {
+    if (response.status() < 400 || !response.url().includes('/__chat/')) return;
+    refused.push({ person: label, status: response.status(), method: response.request().method(),
+      url: response.url().replace(CHAT, '').replace(/[?&]gateway=[^&]*/, '') });
+  });
+  page.on('websocket', socket => {
+    socket.on('framereceived', frame => {
+      const text = String(frame.payload);
+      if (/"(error|auth_result)"/.test(text)) refused.push({ person: label, socket: socket.url().replace(CHAT, '').split('?')[0], frame: text.slice(0, 400) });
+    });
+  });
   page.on('request', request => {
     if (!request.url().includes('/__chat/') || request.method() === 'GET') return;
     const body = request.postData();
@@ -286,7 +300,10 @@ try {
   results.push({ fatal: String(error?.message ?? error) });
   process.stderr.write(`${error?.stack ?? error}\n`);
 } finally {
-  results.push({ passed, traffic, console: consoleLines.slice(-80) });
+  for (const [label, page] of pages) {
+    try { await page.screenshot({ path: path.join(outDir, `final-${label}.png`) }); } catch { /* closed */ }
+  }
+  results.push({ passed, refused, traffic, console: consoleLines.slice(-80) });
   fs.writeFileSync(path.join(outDir, 'result.json'), `${JSON.stringify(results, null, 2)}\n`);
   try { await browser?.close(); } catch { /* gone */ }
   try { await run(gatewayBin, ['stop'], { env: gatewayEnv, timeout: 60_000 }); } catch { /* already stopped */ }
