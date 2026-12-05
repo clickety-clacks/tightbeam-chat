@@ -37,6 +37,9 @@ export function HostPage({ defaultTarget, configurationError }: {
     const fail = (failure: unknown) => {
       if (current) setError(failure instanceof Error ? failure.message : 'The configured Chat service is unavailable.');
     };
+    // A browser holding a person link opens only as that person's own user. When that
+    // can't be honoured, nothing opens: never the owner's conversation in their place.
+    if (readBrowserChatPerson() && !actingChatUser(selected)) return () => { current = false; };
     try {
       const host = browserHost(selected);
       const origin = window.location.origin;
@@ -73,6 +76,7 @@ export function HostPage({ defaultTarget, configurationError }: {
   // For a person acting as their own user, the Gateway's "not found" may mean the
   // conversation isn't open to that user; say what Tightbeam answered, not that it is gone.
   const actingUser = selected ? actingChatUser(selected) : undefined;
+  const personUnhonoured = Boolean(selected && person && !actingUser);
 
   if (selected && adapter) {
     const chat = <TightbeamChat sessionKey={selected.sessionKey} adapter={adapter}
@@ -83,14 +87,7 @@ export function HostPage({ defaultTarget, configurationError }: {
       {...(actingUser ? { sessionNotFoundText: `Tightbeam answered “not found” when the user “${actingUser}” opened this conversation, so it may not be open to that user. Ask the person who shared this link.` } : {})}
       scrollPinnedPrompts={selected.scrollPinnedPromptsEnabled === true}
       longPromptClamp={selected.longPromptClampEnabled === true} />;
-    // Names travel only with REST sends; say so rather than post under the owner silently.
-    if (!person || selected.restHumanSendEnabled === true) return chat;
-    return <div className="chat-person-frame">
-      <p className="chat-person-note" role="note">
-        This Chat can't attach your name yet, so what you send, {person.displayName}, is shown as sent by the conversation's owner.
-      </p>
-      <div className="chat-person-chat">{chat}</div>
-    </div>;
+    return chat;
   }
   if (resolution.kind === 'configuration-error') return <main className="chat-entry-state">
     <p className="tb-chat-empty">No conversation is available.</p>
@@ -111,11 +108,15 @@ export function HostPage({ defaultTarget, configurationError }: {
       {!pinned && unavailable.canRecoverToConfigured &&
         <a href={window.location.pathname || '/'}>Open the configured conversation</a>}
     </div>}
+    {personUnhonoured && person && <div role="alert" className="chat-person-unavailable">
+      <p>This link opens the conversation as {person.displayName}'s own Tightbeam user, and this Chat can't do that yet, so it won't open the conversation.</p>
+      <p>Ask the person who shared it.</p>
+    </div>}
     {missingUser && <div role="alert" className="chat-person-missing-user">
       <p>{person?.displayName ?? missingUser} isn't a Tightbeam user yet, so this link can't open the conversation.</p>
       <p>Ask the person who shared it to add the user “{missingUser}” in Tightbeam, then reload this page.</p>
     </div>}
-    {selected && !adapter && !error && !missingUser && <p role="status">Connecting…</p>}
+    {selected && !adapter && !error && !missingUser && !personUnhonoured && <p role="status">Connecting…</p>}
     {error && <div role="alert">
       <p>Couldn't open the conversation.</p>
       <details><summary>Details</summary><p>{error}</p></details>
