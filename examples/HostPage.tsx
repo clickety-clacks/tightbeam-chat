@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { TightbeamChat, createPublic019Transport, createTightbeamAdapter, type TightbeamAdapter } from '../src';
+import { TightbeamChat, createPublic019Transport, createSessionModelChoiceTransport, createTightbeamAdapter,
+  type TightbeamAdapter } from '../src';
 import { createActivitySummaryTransport } from '../src/activitySummaries';
 import { actingChatUser, browserHost, chatUserExists, listChatUsers } from './browserHost';
 import { resolveEntrySelection, type ConfiguredChatTarget } from './entry';
@@ -52,7 +53,9 @@ export function HostPage({ defaultTarget, configurationError }: {
           host,
         });
         setAdapter({ ...createTightbeamAdapter(transport, profile),
-          activitySummaries: createActivitySummaryTransport(host.fetch, `${origin}/__chat`) });
+          activitySummaries: createActivitySummaryTransport(host.fetch, `${origin}/__chat`),
+          // Status reads and model changes go as the signed-in person; the Gateway decides what they may do.
+          sessionModelChoice: createSessionModelChoiceTransport(host.fetch, `${origin}/__chat`) });
       };
       // A person acts as their own Tightbeam user. Only an existing user can act;
       // otherwise the person is told, and the conversation never opens as its owner.

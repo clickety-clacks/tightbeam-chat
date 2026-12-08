@@ -607,6 +607,40 @@ body {
 .tb-chat-send-timeout { margin: .35rem 0 0; color: var(--tb-chat-danger); font-size: .82rem; }
 .tb-chat-persisted-failure { margin: .5rem 0 0; color: var(--tb-chat-danger); font-size: .82rem; }
 .tb-chat-persisted-failure-reason { margin-top: .2rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tb-chat-model-choice { margin: .4rem 0; color: var(--tb-chat-text); }
+.tb-chat-model-choice-refusal { margin: 0 0 .4rem; color: var(--tb-chat-danger); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tb-chat-model-choice-label { margin: 0 0 .2rem; font-weight: 600; }
+.tb-chat-model-choice-empty { margin: 0 0 .3rem; color: var(--tb-chat-muted); }
+.tb-chat-model-choice-list { margin: 0 0 .4rem; padding-inline-start: 1.4rem; }
+.tb-chat-model-choice-list li { margin: .15rem 0; }
+.tb-chat-model-choice-list button,
+.tb-chat-model-choice-typed button {
+  font: inherit;
+  color: var(--tb-chat-text);
+  background: transparent;
+  border: 1px solid var(--tb-chat-border);
+  border-radius: .4rem;
+  padding: .15rem .5rem;
+  cursor: pointer;
+  text-align: start;
+}
+.tb-chat-model-choice-list button:disabled,
+.tb-chat-model-choice-typed button:disabled { color: var(--tb-chat-muted); cursor: default; }
+.tb-chat-model-choice-model { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.tb-chat-model-choice-detail { margin-inline-start: .4rem; color: var(--tb-chat-muted); }
+.tb-chat-model-choice-typed { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin: 0; }
+.tb-chat-model-choice-typed input {
+  font: inherit;
+  min-width: 10rem;
+  flex: 1 1 10rem;
+  color: var(--tb-chat-text);
+  background: transparent;
+  border: 1px solid var(--tb-chat-border);
+  border-radius: .4rem;
+  padding: .15rem .4rem;
+}
+.tb-chat-model-choice-status { margin: .3rem 0 0; color: var(--tb-chat-muted); }
+.tb-chat-model-choice-unavailable { margin: .3rem 0 0; color: var(--tb-chat-muted); }
 .tb-chat-send-spinner {
   display: inline-block;
   width: .78rem;

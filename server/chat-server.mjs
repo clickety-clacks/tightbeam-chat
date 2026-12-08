@@ -510,6 +510,14 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
       };
     }
 
+    // The session's status as the signed-in person, reduced to what the first-model refusal choice reads.
+    const sessionStatus = /^\/__chat\/api\/session-status\/([^/]+)$/.exec(request.pathname);
+    const statusSession = sessionStatus && decodeSessionPath(sessionStatus[1]);
+    if (statusSession && routeParams.length === 0) {
+      const query = new URLSearchParams([['sessionKey', statusSession], ['asUser', runtime.principalKey]]);
+      return { kind: 'session-status', gatewayOrigin, sessionKey: statusSession, path: `/api/session-status?${query}` };
+    }
+
     const toolDetail = /^\/__chat\/api\/sessions\/([^/]+)\/tool-calls\/([^/]+)$/.exec(request.pathname);
     const toolSession = toolDetail && decodeSessionPath(toolDetail[1]);
     const toolId = toolDetail && decodeSessionPath(toolDetail[2]);
@@ -832,6 +840,7 @@ async function gatewayRequest(
   });
 
   // Callers fix the dispatched verb: serviceAgentDispatch's post, read-marker-set or assess_attachments, or one pill read.
+  // The model choice's tune passes retriedAfterVersionRefresh so that it is sent only once.
   if (!retriedAfterVersionRefresh && authorize && path === '/agent/dispatch' &&
       isIncompatibleCliReply(reply)) {
     if (gateway.cliVersion === cliVersion) gateway.cliVersion = undefined;
@@ -926,6 +935,19 @@ async function serviceHttp(request, response, runtime) {
       writeGatewayReply(response, filedWorkItemsReply(await gatewayRequest(gateway, target.path)));
       return;
     }
+    if (target.kind === 'session-status') {
+      const reply = await gatewayRequest(gateway, target.path);
+      if (reply.status !== 200) {
+        writeGatewayReply(response, reply);
+        return;
+      }
+      let projected;
+      try { projected = projectSessionStatus(JSON.parse(reply.body.toString('utf8'))); }
+      catch { /* Answered below as unusable Gateway data. */ }
+      if (projected) jsonResponse(response, 200, projected);
+      else jsonResponse(response, 502, { error: { code: 'gateway_unusable' } });
+      return;
+    }
     if (target.kind === 'version' || target.kind === 'detail' || target.kind === 'transcript' || target.kind === 'read-marker') {
       writeGatewayReply(response, await gatewayRequest(gateway, target.path, {
         authorize: target.kind !== 'version',
@@ -951,6 +973,110 @@ function parseServiceAgentDispatchTarget(rawUrl, runtime) {
   } catch {
     return undefined;
   }
+}
+
+const plainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const nonEmptyText = (value) => typeof value === 'string' && value.trim() !== '';
+
+/**
+ * The Gateway's session status reduced to what the first-model refusal choice reads. Role choices
+ * keep their order and literal strings; the array is omitted when the Gateway sent none.
+ */
+export function projectSessionStatus(value) {
+  if (!plainObject(value)) return undefined;
+  const display = plainObject(value.display) ? value.display : {};
+  const text = (field) => nonEmptyText(value[field]) ? value[field] : nonEmptyText(display[field]) ? display[field] : null;
+  const roleModelChoices = Array.isArray(value.roleModelChoices)
+    ? value.roleModelChoices.flatMap((entry) => {
+      if (!plainObject(entry) || !nonEmptyText(entry.model)) return [];
+      const declared = ['harness', 'context', 'effort'].filter((field) => typeof entry[field] === 'string' && entry[field] !== '');
+      return [{ model: entry.model, ...Object.fromEntries(declared.map((field) => [field, entry[field]])) }];
+    })
+    : undefined;
+  return {
+    lastTurnError: typeof value.lastTurnError === 'string' ? value.lastTurnError : null,
+    harness: text('harness'),
+    model: text('model'),
+    ...(roleModelChoices ? { roleModelChoices } : {}),
+  };
+}
+
+const MODEL_CHOICE_FIELDS = Object.freeze({
+  set_model: ['action', 'model', 'context', 'effort'],
+  set_harness: ['action', 'harness', 'model', 'context', 'effort'],
+});
+
+/**
+ * The browser's one explicit model choice as the Gateway `tune` dispatch, made as the person on the
+ * page's session, exactly as `post` targets it. Answers `{ error }` for any other shape.
+ */
+export function modelChoiceDispatch(value, asUser) {
+  if (Object.keys(value).some((key) => !['verb', 'sessionKey', 'params'].includes(key))) {
+    return { error: 'unexpected_field' };
+  }
+  if (!nonEmptyText(value.sessionKey)) return { error: 'invalid_session' };
+  const params = value.params;
+  if (!plainObject(params)) return { error: 'invalid_request' };
+  const allowed = typeof params.action === 'string' && Object.hasOwn(MODEL_CHOICE_FIELDS, params.action)
+    ? MODEL_CHOICE_FIELDS[params.action] : undefined;
+  if (!allowed) return { error: 'unsupported_action' };
+  if (Object.keys(params).some((key) => !allowed.includes(key))) return { error: 'unexpected_field' };
+  if (!nonEmptyText(params.model)) return { error: 'invalid_model' };
+  if (params.action === 'set_harness' && !nonEmptyText(params.harness)) return { error: 'invalid_harness' };
+  for (const field of ['context', 'effort']) {
+    if (field in params && !nonEmptyText(params[field])) return { error: `invalid_${field}` };
+  }
+  return {
+    dispatch: {
+      verb: 'tune',
+      asUser,
+      sessionKey: value.sessionKey,
+      params: {
+        setting: params.action,
+        model: params.model,
+        ...('context' in params ? { context: params.context } : {}),
+        ...('effort' in params ? { effort: params.effort } : {}),
+        ...(params.action === 'set_harness' ? { harness: params.harness } : {}),
+      },
+    },
+  };
+}
+
+/**
+ * A Gateway answer to the model choice, reduced to `{ ok, code?, message? }`. It is ok only when the
+ * Gateway says `ok: true`, at the top level or inside the dispatch envelope's `result`.
+ */
+export function modelChoiceReply(status, bodyText) {
+  let body;
+  try { body = JSON.parse(bodyText); } catch { body = undefined; }
+  const top = plainObject(body) ? body : {};
+  const nested = plainObject(top.result) && 'ok' in top.result ? top.result : undefined;
+  const source = nested ?? top;
+  if (status >= 200 && status < 300 && source.ok === true) return { ok: true };
+  const error = plainObject(source.error) ? source.error : plainObject(top.error) ? top.error : source;
+  const code = nonEmptyText(error.code) ? error.code : `http-${status}`;
+  const message = nonEmptyText(error.message) ? error.message : undefined;
+  return { ok: false, code, ...(message ? { message } : {}) };
+}
+
+async function serviceModelChoice(response, gateway, path, value, runtime) {
+  const choice = modelChoiceDispatch(value, runtime.principalKey);
+  if (choice.error) {
+    jsonResponse(response, 400, { error: { code: choice.error } });
+    return;
+  }
+  const body = Buffer.from(JSON.stringify(choice.dispatch));
+  let reply;
+  try {
+    // Sent once: no retry, not even after a CLI version refresh.
+    reply = await gatewayRequest(gateway, path, { method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': String(body.length) }, body }, true);
+  } catch {
+    jsonResponse(response, 502, { ok: false, code: 'gateway_unavailable' });
+    return;
+  }
+  const result = modelChoiceReply(reply.status, reply.body.toString('utf8'));
+  jsonResponse(response, result.ok ? 200 : reply.status >= 400 ? reply.status : 502, result);
 }
 
 async function serviceAgentDispatch(request, response, runtime) {
@@ -984,8 +1110,12 @@ async function serviceAgentDispatch(request, response, runtime) {
     return;
   }
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      !['post', 'read-marker-set', 'assess_attachments'].includes(value.verb)) {
+      !['post', 'read-marker-set', 'assess_attachments', 'set_model_choice'].includes(value.verb)) {
     jsonResponse(response, 404, { error: { code: 'not_found' } });
+    return;
+  }
+  if (value.verb === 'set_model_choice') {
+    await serviceModelChoice(response, gateway, target.path, value, runtime);
     return;
   }
   const useDeviceMarkerCredential = value.verb === 'read-marker-set' && !runtime.restHumanSendEnabled;
