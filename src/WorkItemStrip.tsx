@@ -7,6 +7,7 @@ import {
 } from './workItemChain';
 import { workItemBaseState, type WorkItemPill, type WorkItemPills, type WorkItemPillState } from './workItemPills';
 import { isWorkItemId } from './workItemId';
+import { orderByMention } from './workItemMentions';
 import type { WorkItemCloseReason, WorkItemSummary } from './types';
 import { agoText, clockText, untilText } from './workItemTime';
 import { WorkItemSheetLive, type WorkItemSheetLiveReads, type WorkItemSheetLiveView } from './workItemSheetLive';
@@ -87,9 +88,13 @@ export function writeHidden(hidden: boolean): void {
   } catch { /* Storage may be unavailable. */ }
 }
 
+const NO_MENTIONS: readonly string[] = [];
+
 /** The strip above the message box. It is absent while there is nothing to show. */
-export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown }: {
+export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, mentioned = NO_MENTIONS }: {
   readonly pills: WorkItemPills;
+  /** Work items the loaded messages mention, most recent first; their pills lead the strip. */
+  readonly mentioned?: readonly string[];
   readonly fetchFailed?: boolean;
   /** Too little conversation is left to spend a row on pills. */
   readonly folded: boolean;
@@ -97,6 +102,7 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown }: {
   readonly onShown: (shown: boolean) => void;
 }) {
   const snapshot = useSyncExternalStore(pills.subscribe, pills.getSnapshot, pills.getSnapshot);
+  const ordered = useMemo(() => orderByMention(snapshot, mentioned), [snapshot, mentioned]);
   const [hidden, setHidden] = useState(readHidden);
   const [expandedWhileFolded, setExpandedWhileFolded] = useState(false);
   const closed = hidden || (folded && !expandedWhileFolded);
@@ -168,7 +174,7 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown }: {
       {closed && running && <span className="tb-chat-work-toggle-running" aria-hidden="true" />}
     </button>}
     {shown && !closed && <div ref={scroller} className="tb-chat-work-scroller" role="group" aria-label="Work items, newest first">
-      {snapshot.map((pill) => <Pill key={pill.id} pill={pill} onOpen={onOpen} register={register} />)}
+      {ordered.map((pill) => <Pill key={pill.id} pill={pill} onOpen={onOpen} register={register} />)}
     </div>}
   </div>;
 }
@@ -525,8 +531,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
 }
 
 /** Strip and sheet together, for one opened conversation. */
-export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, onOpen, onClose, onInsert }: {
+export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, onOpen, onClose, onInsert, mentioned }: {
   readonly pills: WorkItemPills;
+  readonly mentioned?: readonly string[];
   readonly transport: SheetReads;
   readonly folded: boolean;
   readonly onShown: (shown: boolean) => void;
@@ -538,7 +545,7 @@ export function WorkItems({ pills, transport, folded, fetchFailed, onShown, open
 }) {
   const names = useMemo(() => new AgentNames(), [pills]);
   return <>
-    <WorkItemStrip pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} />
+    <WorkItemStrip pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} mentioned={mentioned} />
     {openId !== undefined && <WorkItemSheet key={openId} id={openId} pills={pills} transport={transport}
       names={names} onClose={onClose} onInsert={onInsert} />}
   </>;

@@ -23,6 +23,7 @@ import { getHostComposerSnapshot, HostComposerBridge, subscribeHostComposer } fr
 import { ReleaseNotesDialog, type ChatOverlay } from './ReleaseNotesDialog';
 import { WorkItems } from './WorkItemStrip';
 import { appendWorkItemId, isWorkItemId } from './workItemId';
+import { mentionedWorkItems } from './workItemMentions';
 import { CHAT_RELEASE_VERSION, RELEASE_NOTES, recordSeenReleaseVersion, releaseNotesForBuild, unseenReleaseNotes } from './releaseNotes';
 import { MarkdownImagePreview, MessageAttachments } from './MessageAttachments';
 import { isSettingsCommand } from './settingsCommand';
@@ -2973,6 +2974,18 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   }, [timeline]);
   reading.setMessageRows(messageRows);
   const promptCandidates = useMemo(() => userPrompts(timeline), [timeline]);
+  // Pills for work items the loaded messages mention lead the strip. This follows the
+  // loaded messages only (new ones, older pages), never scrolling, and reads nothing.
+  const mentionCache = useRef<readonly string[]>([]);
+  const mentionedWorkItemIds = useMemo(() => {
+    const next = mentionedWorkItems(timeline.flatMap((item) =>
+      item.kind === 'bubble' ? [item.bubble.displayContent ?? item.bubble.record.content]
+        : item.kind === 'local' ? [item.send.content] : []));
+    const previous = mentionCache.current;
+    if (next.length === previous.length && next.every((id, index) => id === previous[index])) return previous;
+    mentionCache.current = next;
+    return next;
+  }, [timeline]);
   const promptsByIdentity = useMemo(() => new Map(promptCandidates.map(prompt => [prompt.identity, prompt])), [promptCandidates]);
   const [stickyPromptIdentity, setStickyPromptIdentity] = useState<string | undefined>(undefined);
   const promptSelectionHysteresis = useRef<{ identity: string; crossingLine: number } | null>(null);
@@ -3940,6 +3953,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     {runtime.workItemPills && <WorkItems pills={runtime.workItemPills.pills} transport={runtime.workItemPills.transport}
       folded={workItemsFolded} fetchFailed={!showOutageNotice && state.workItemPillsFetchFailed} onShown={setWorkItemsShown}
       openId={workItemOpen ? openedWorkItem.id : undefined} onOpen={openWorkItem} onClose={closeWorkItem}
+      mentioned={mentionedWorkItemIds}
       onInsert={!host.composerHidden || (host.draftInsertRequested && host.ready) ? insertWorkItemId : undefined} />}
     {overlay && <ReleaseNotesDialog overlay={overlay} entries={bundledNotes} onClose={closeOverlay}
       onOpenReleaseNotes={openReleaseNotes} onBack={backToSettings}

@@ -29,7 +29,7 @@ class Visible {
 
 function chat(items: readonly WorkItemSummary[], options: {
   pills?: boolean; failSession?: boolean; failList?: boolean | 'network'; partialList?: number; message?: string;
-  emptyList?: boolean; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean; idleOnTap?: boolean; questionOnTap?: boolean;
+  emptyList?: boolean; messages?: Readonly<Record<number, string>>; holdOlder?: () => Promise<void>; missingOnTap?: boolean; waitReason?: string; waitOnItem?: string; runningOnTap?: boolean; idleOnTap?: boolean; questionOnTap?: boolean;
   waitOnNotice?: boolean; turnJobRef?: null; waitMissing?: boolean; assignmentMissing?: boolean; agentQuestion?: boolean; parallelWaits?: boolean;
   turnAnswer?: 'no status' | 'no row' | 'other item';
   holdList?: () => Promise<void>; readTools?: () => Promise<[]>;
@@ -100,6 +100,7 @@ function chat(items: readonly WorkItemSummary[], options: {
     const page = await result;
     return { ...page, records: page.records.map(record => ({
       ...record, sessionKey, ...(record.kind === 'message' && record.seq === 124 && options.message ? { content: options.message } : {}),
+      ...(record.kind === 'message' && options.messages?.[record.seq] !== undefined ? { content: options.messages[record.seq] } : {}),
     })) };
   };
   const transport = Object.assign(fixture, { targetGateway: 'https://gateway.example',
@@ -112,7 +113,10 @@ function chat(items: readonly WorkItemSummary[], options: {
       return fixtureReadSession(key);
     },
     readTail: (key: string) => forSession(key, readTail()),
-    readOlder: (key: string, before: string) => forSession(key, readOlder(key, before)),
+    readOlder: async (key: string, before: string) => {
+      await options.holdOlder?.();
+      return forSession(key, readOlder(key, before));
+    },
     readRecordEvents: async (sessionKey: string) => ({ items: items.map((item) => filed(item, sessionKey)), oldestCursor: null, hasOlder: false }),
     readFiledWorkItems: async (sessionKey: string) => {
       count('page');
@@ -146,7 +150,7 @@ function chat(items: readonly WorkItemSummary[], options: {
     (items as WorkItemSummary[]).push(item);
     notices!.onNotice({ operation: 'record-event', event: filed(item, 'fixture-session') });
   });
-  return { view, counts, order, file, send, switchSession, wakeDueAt,
+  return { view, counts, order, file, send, switchSession, wakeDueAt, fixture,
     finish: (seq: number) => { endedTurns.add(seq); },
     lose: () => act(async () => { lose(); }),
     emit: (change: WorkItemChange) => act(async () => {
@@ -955,6 +959,50 @@ describe('the sheet', () => {
       await waitFor(() => expect(events.filter((event) => event.event === 'overlay').map((event) => event.open)).toEqual([true, false]));
       run.view.unmount();
     } finally { delete (window as unknown as Record<string, unknown>).__TIGHTBEAM_CHAT_HOST__; }
+  });
+});
+
+describe('pills for mentioned work items', () => {
+  const four = () => [summary(1), summary(2), summary(3), summary(4)];
+  const order = async () => (await pills()).map((pill) => Number(pill.dataset.workItem!.slice(-12)));
+
+  it('moves a mentioned pill to the start, keeps the rest in order, and does not move on scroll', async () => {
+    const run = chat(four(), { messages: { 120: `Please look at ${uuid(3)} next.` } });
+    await waitFor(async () => expect(await order()).toEqual([3, 1, 2, 4]));
+    fireEvent.scroll(screen.getByRole('log'));
+    expect(await order()).toEqual([3, 1, 2, 4]);
+    expect(run.counts).toEqual({ page: 1 });
+  });
+
+  it('puts the most recently mentioned first, in written order within one message', async () => {
+    const run = chat(four(), { messages: {
+      110: `Started ${uuid(4)}.`, 118: `${uuid(2)} waits on ${uuid(3)}.`, 122: `Back to ${uuid(4)}.` } });
+    await waitFor(async () => expect(await order()).toEqual([4, 2, 3, 1]));
+    expect(run.counts).toEqual({ page: 1 });
+  });
+
+  it('leaves the order alone for a mention of an item with no pill', async () => {
+    const run = chat(four(), { messages: { 120: `Unrelated ${uuid(9)} and wi_short.` } });
+    await waitFor(async () => expect(await order()).toEqual([1, 2, 3, 4]));
+    expect(run.counts).toEqual({ page: 1 });
+  });
+
+  it('adds mentions from an older page when it loads, behind newer ones', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const run = chat(four(), { messages: { 90: `Earlier: ${uuid(4)}.`, 120: `Now ${uuid(2)}.` }, holdOlder: () => held });
+    await waitFor(async () => expect(await order()).toEqual([2, 1, 3, 4]));
+    await act(async () => { release(); });
+    await waitFor(async () => expect(await order()).toEqual([2, 4, 1, 3]));
+    expect(run.counts).toEqual({ page: 1 });
+  });
+
+  it('moves a pill when a new message mentions it', async () => {
+    const run = chat(four(), { messages: { 120: `See ${uuid(2)}.` } });
+    await waitFor(async () => expect(await order()).toEqual([2, 1, 3, 4]));
+    await act(async () => { run.fixture.appendAssistant(`Now working on ${uuid(4)}.`); });
+    await waitFor(async () => expect(await order()).toEqual([4, 2, 1, 3]));
+    expect(run.counts).toEqual({ page: 1 });
   });
 });
 
