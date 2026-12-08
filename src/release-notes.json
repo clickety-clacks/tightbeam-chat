@@ -12,7 +12,7 @@
       },
       {
         "title": "Open work item dialog updates as work changes",
-        "description": "Where Tightbeam reports work item changes as live events, an open work item dialog updates from them instead of re-reading every 30 seconds. With older Tightbeam versions it refreshes as before. The dialog looks the same."
+        "description": "Where Tightbeam reports work item changes as live events, an open work item dialog updates as soon as a change is reported instead of waiting for its 30-second refresh, and that refresh skips records the events already updated. With older Tightbeam versions it refreshes as before. The dialog looks the same."
       },
       {
         "title": "Verification",
