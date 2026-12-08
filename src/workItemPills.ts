@@ -154,11 +154,21 @@ export interface WorkItemPillsOptions {
 
 const finished: Readonly<Record<string, WorkItemPillState>> = { closed: 'done', failed: 'failed', iceboxed: 'shelved' };
 
-export function workItemBaseState(summary: WorkItemSummary): WorkItemPillState {
+/**
+ * A read's running is the turns it lists in activeTurnSeqs when it lists any: once every
+ * one of them is known to have ended, the read no longer says something is running.
+ */
+function stillRunning(summary: WorkItemSummary, ended?: ReadonlySet<number>): boolean {
+  if (summary.running !== true) return false;
+  const seqs = summary.activeTurnSeqs;
+  return !seqs?.length || !ended || seqs.some((seq) => !ended.has(seq));
+}
+
+export function workItemBaseState(summary: WorkItemSummary, ended?: ReadonlySet<number>): WorkItemPillState {
   const end = finished[summary.state];
   if (end) return end;
   // Waiting means nothing is running on it; a running turn outranks any wait.
-  const waiting = summary.state === 'open' && summary.running !== true ? summary.waiting : undefined;
+  const waiting = summary.state === 'open' && !stillRunning(summary, ended) ? summary.waiting : undefined;
   if (waiting?.you) return 'you';
   if (waiting && (waiting.agent || waiting.event || waiting.time)) return 'waiting';
   if (summary.holders.length) return 'held';
@@ -936,7 +946,7 @@ export class WorkItemPills {
           entry.lapsedTurns = lapsed.length ? Object.freeze(new Set(lapsed)) : undefined;
         }
         return Object.freeze({ id: entry.summary.id, title: entry.summary.title, summary: entry.summary,
-          batchActive, endedTurns: entry.endedTurns, lapsedTurns: entry.lapsedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary),
+          batchActive, endedTurns: entry.endedTurns, lapsedTurns: entry.lapsedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary, entry.endedTurns),
           // A confirmed running turn is the newest thing known, so the ring stands.
           stale: entry.stale && !ringing });
       });

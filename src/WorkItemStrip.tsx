@@ -459,7 +459,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   useLayoutEffect(() => {
     if (tap && !data) setState({ status: 'updated' });
   }, [tap, data]);
-  const base = item && item !== summary ? workItemBaseState(item) : pill?.state ?? 'held';
+  const base = item && item !== summary ? workItemBaseState(item, pill?.endedTurns) : pill?.state ?? 'held';
   const found = data && foundState({ ...data, groups: currentGroups });
   // A turn the strip confirmed running outranks a wait the dialog read earlier.
   const shown: ShownState = (live && found !== 'you' && item?.state === 'open' && pill?.state === 'working' ? 'working' : found) ??

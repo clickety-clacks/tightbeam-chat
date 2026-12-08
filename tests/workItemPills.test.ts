@@ -790,7 +790,7 @@ describe('waiting from the one read', () => {
 
   it('lets a running turn outrank any wait, and a finished item keep its ending', async () => {
     const gateway = new FakeGateway([
-      summary(1, { running: false, activeTurnSeqs: [11], waiting: waits({ you: true }) }),
+      summary(1, { running: true, activeTurnSeqs: [11], waiting: waits({ you: true }) }),
       summary(2, { running: true, waiting: waits({ agent: true, you: true }) }),
       summary(3, { state: 'closed', running: false, waiting: waits({ you: true }) }),
       summary(4, { state: 'iceboxed', running: false, waiting: waits({ time: true }) }),
@@ -803,6 +803,30 @@ describe('waiting from the one read', () => {
     gateway.turn(11, 1, 'delivered');
     await settle();
     expect(gateway.pill(1).state).toBe('you');
+    expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
+  });
+
+  it.each([true, false])('shows the wait as soon as every turn a running read listed has ended (in view: %s)', async (inView) => {
+    const gateway = await strip(1, { running: true, activeTurnSeqs: [11, 12], waiting: waits({ agent: true }) });
+    if (inView) gateway.see(1);
+    expect(gateway.pill(1).state).toBe('working');
+    gateway.items.set('wi_1', summary(1, { running: false, activeTurnSeqs: [], waiting: waits({ agent: true }) }));
+    gateway.turn(11, 1, 'delivered');
+    await settle();
+    expect(gateway.pill(1).state).toBe('working');
+    gateway.turn(12, 1, 'delivered');
+    await settle();
+    // The wait shows from the ends alone, before any read answers them.
+    expect([gateway.pill(1).state, gateway.pageReads, gateway.liveReads]).toEqual(['waiting', 1, 0]);
+    if (!inView) gateway.see(1);
+    await pass(60_000);
+    expect(gateway.pill(1).state).toBe('waiting');
+    expect(gateway.pageReads).toBe(1);
+  });
+
+  it('keeps a running read without listed turns from showing a wait', async () => {
+    const gateway = await strip(1, { running: true, activeTurnSeqs: [], waiting: waits({ you: true }) });
+    expect(gateway.pill(1).state).toBe('held');
     expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
   });
 
