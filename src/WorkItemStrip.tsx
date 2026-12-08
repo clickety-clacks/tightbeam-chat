@@ -3,7 +3,8 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { formatVisibleIds } from './activityPresentation';
 import { stripProvenanceMarkup } from './displayText';
 import {
-  AgentNames, foundState, readWorkItemSheet, type ChainStep, type WaitTarget, type WorkItemSheetData, type WorkItemSheetTransport,
+  AgentNames, foundState, readWorkItemSheet, type ChainStep, type WaitTarget, type WorkItemBreathing, type WorkItemCards,
+  type WorkItemSheetData, type WorkItemSheetTransport, type WorkItemWait,
 } from './workItemChain';
 import { workItemBaseState, type WorkItemPill, type WorkItemPills, type WorkItemPillState } from './workItemPills';
 import { isWorkItemId } from './workItemId';
@@ -266,18 +267,42 @@ const pageShown = () => typeof document === 'undefined' || document.visibilitySt
  */
 function viaLive(transport: WorkItemSheetTransport, live: WorkItemSheetLive) {
   let failed = false;
+  let reusedCovered = false;
+  let cards: WorkItemCards | undefined;
+  const covered = new Map<string, WorkItemBreathing | WorkItemWait>();
   const watch = <T,>(read: Promise<T>): Promise<T> => read.catch((error: unknown) => { failed = true; throw error; });
   const reads: WorkItemSheetTransport = {
-    readCards: (id, signal) => watch(transport.readCards(id, signal)),
+    readCards: async (id, signal) => {
+      const cached = live.reuse<WorkItemCards>(`cards ${id}`);
+      if (cached) reusedCovered = true;
+      const result = await (cached ?? watch(transport.readCards(id, signal)));
+      cards = result && !cached ? live.currentCards(result) : result;
+      return cards;
+    },
     readItem: (id, signal) => live.reuse<WorkItemSummary | undefined>(`item ${id}`) ?? watch(transport.readItem(id, signal)),
-    readBreathing: (kind, id, signal) => watch(transport.readBreathing(kind, id, signal)),
-    readWait: (id, signal) => live.reuse<Awaited<ReturnType<WorkItemSheetTransport['readWait']>>>(`wake ${id}`) ??
-      watch(transport.readWait(id, signal)),
+    readBreathing: async (kind, id, signal) => {
+      const key = `breathing ${id}`;
+      const assignment = kind === 'assignment' && cards?.cards.some(card => card.open && card.id === id);
+      const cached = assignment && live.reuse<WorkItemBreathing>(key);
+      if (cached) reusedCovered = true;
+      const row = await (cached || watch(transport.readBreathing(kind, id, signal)));
+      if (assignment && row) covered.set(key, row);
+      return row;
+    },
+    readWait: async (id, signal) => {
+      const key = `wake ${id}`;
+      const row = await (live.reuse<WorkItemWait | undefined>(key) ?? watch(transport.readWait(id, signal)));
+      if (row && cards && (row.workItemId ? row.workItemId === cards.item.id :
+        row.assignmentId && cards.cards.some(card => card.open && card.id === row.assignmentId))) {
+        covered.set(key, row);
+      }
+      return row;
+    },
     readMyQuestions: (signal) => watch(transport.readMyQuestions(signal)),
     readAgentQuestions: (raisers, signal) => watch(transport.readAgentQuestions(raisers, signal)),
     readAgentName: (key, signal) => watch(transport.readAgentName(key, signal)),
   };
-  return { reads, failed: () => failed };
+  return { reads, covered, failed: () => failed, reusedCovered: () => reusedCovered };
 }
 
 /** Everything here is read only because the reader tapped this one pill, or because a notice named a record it shows. */
@@ -313,7 +338,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     const reads = liveReads(transport);
     let sheetLive: WorkItemSheetLive | undefined;
     let handle: ReturnType<WorkItemPills['openSheet']> | undefined;
-    /** The bounded opening read; while open and shown, the same read every 30 seconds and once after a reconnect. */
+    let stopSessions: (() => void) | undefined;
+    /** The bounded opening and recovery read. A visible cycle reuses facts covered by notices. */
     const readSheet = (again: boolean, stop?: AbortSignal) => {
       const seen = pills.changesSeen(id);
       const generation = nextWorkItemActivityGeneration();
@@ -337,9 +363,10 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
         if (data) {
           const running = data.groups.flatMap(({ steps: [step] }) =>
             step?.kind === 'running' && step.tied && step.turnSeq !== undefined ? [step.turnSeq] : []);
-          pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation, data.holderActivity, data.assignmentTurns);
-          sheetLive?.setBase(data, startedIn);
-          handle?.setSessions(sheetLive?.sessions() ?? []);
+          if (tracked?.reusedCovered()) pills.acceptItem(data.item, seen);
+          else pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation, data.holderActivity, data.assignmentTurns);
+          sheetLive?.setBase(data, startedIn, tracked?.covered);
+          if (sheetLive) handle?.setSessions(sheetLive.sessions());
         } else {
           // The item is gone for this reader; there is nothing more to keep current.
           handle?.close();
@@ -361,6 +388,13 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
         itemTitle: (other) => pills.getSnapshot().find(pill => pill.id === other)?.title });
       sheetLive.setActive(pageShown());
       handle = pills.openSheet(id, sheetLive);
+      let sessions: readonly string[] = [];
+      stopSessions = sheetLive.subscribe(() => {
+        const next = sheetLive?.sessions() ?? [];
+        if (next.length === sessions.length && next.every((key, at) => key === sessions[at])) return;
+        sessions = next;
+        handle?.setSessions(next);
+      });
     }
     setLive(sheetLive);
     // With live updates, the opening read also makes no read while the page is
@@ -386,6 +420,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     return () => {
       controller.abort();
       document.removeEventListener('visibilitychange', visibility);
+      stopSessions?.();
       handle?.close();
       sheetLive?.dispose();
     };

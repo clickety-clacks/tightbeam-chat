@@ -318,6 +318,7 @@ const WORK_ITEM_PILL_PROJECTIONS = {
     return item && Array.isArray(body.result.assignments) ? { item,
       cards: body.result.assignments.filter((card) => card && typeof card.id === 'string').map((card) => ({
         id: card.id, state: textOrNull(card.state), holderKey: textOrNull(card.holderKey),
+        ...(Number.isSafeInteger(card.rowVersion) ? { rowVersion: card.rowVersion } : {}),
       })) } : undefined;
   },
   breathing: (body) => {
