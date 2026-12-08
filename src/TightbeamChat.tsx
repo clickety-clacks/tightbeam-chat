@@ -10,6 +10,8 @@ import remarkGfm from 'remark-gfm';
 import { AttachmentPreparationError } from './types';
 import { highlightRecognizedCode } from './markdownHighlight';
 import type { AttachmentInput, AttachmentReference, ChatRuntime, CanonicalMessage, CanonicalTransition, ToolCallRecord, ToolCallIndex, ConversationRecord, LocalSend, RuntimeState, TightbeamAdapter, TurnProvenance } from './types';
+import type { RoleModelChoice, SessionControlRequest, SessionControlResult, SessionModelChoiceStatus,
+  SessionModelChoiceTransport } from './types';
 import { projectMessages, type HumanMember } from './messageVisibility';
 import { ActivitySummaryProvider, useActivitySummary } from './ActivitySummaryView';
 import { ScrollPinnedPrompts, type ScrollPinnedPrompt, type ScrollPinnedPromptsHandle } from './ScrollPinnedPrompts';
@@ -1136,7 +1138,7 @@ function StatusIcon({ state }: { state: RuntimeState }) {
 
 const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, registerRow, readAttachment, preservePosition,
   reconcileLayout, onRetryRender, onRestoreFailedMessage, canEditResend, scrollKey: scrollKeyOverride, promptTargetPrefix,
-  longPromptClamp }: {
+  longPromptClamp, modelChoice }: {
   bubble: Bubble;
   renderMessage?: TightbeamChatProps['renderMessage'];
   agentName: string;
@@ -1150,6 +1152,8 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
   longPromptClamp?: boolean;
   scrollKey?: string;
   promptTargetPrefix: string;
+  /** Present only on a person's failed first prompt when the host offers the model choice. */
+  modelChoice?: ModelChoiceContext;
 }) {
   const { record } = bubble;
   const scrollKey = scrollKeyOverride ?? (bubble.derived ? bubble.key : record.id);
@@ -1204,6 +1208,8 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     {failureReason && <div className="tb-chat-persisted-failure" role="alert">
       <strong>Message failed.</strong>
       <ErrorDetails detail={failureReason} className="tb-chat-persisted-failure-reason" />
+      {modelChoice && <FirstModelRefusalChoice choice={modelChoice} recordKey={bubble.key}
+        sessionKey={record.sessionKey} refusal={failureReason} prompt={record.content} onLayoutChange={reconcileLayout} />}
       {bubble.side === 'human' && bubble.ownerScoped && canEditResend && <button type="button" className="tb-chat-send-retry"
         onClick={() => onRestoreFailedMessage(bubble)}>Edit and resend</button>}
     </div>}
@@ -1230,8 +1236,157 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     previous.promptTargetPrefix === next.promptTargetPrefix && previous.longPromptClamp === next.longPromptClamp &&
     previous.agentName === next.agentName && previous.registerRow === next.registerRow &&
     previous.preservePosition === next.preservePosition && previous.reconcileLayout === next.reconcileLayout &&
-    previous.scrollKey === next.scrollKey;
+    previous.scrollKey === next.scrollKey && previous.modelChoice === next.modelChoice;
 });
+
+/** The chooser's progress, kept per failed prompt so a remounted row cannot offer a sent choice again. */
+type ModelChoicePhase =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'changing' }
+  | { readonly kind: 'sending' }
+  | { readonly kind: 'send-failed' }
+  | { readonly kind: 'not-changed'; readonly code?: string; readonly message?: string };
+
+interface ModelChoiceMemory {
+  status?: SessionModelChoiceStatus | null;
+  phase: ModelChoicePhase;
+}
+
+interface ModelChoiceContext {
+  readonly transport: SessionModelChoiceTransport;
+  /** The harness the session reported, used only when its status names none. */
+  readonly sessionHarness?: string;
+  /** Posts the retained prompt once through the composer's ordinary send; answers its new send ID. */
+  readonly resend: (content: string) => string | null;
+  readonly memory: Map<string, ModelChoiceMemory>;
+}
+
+/**
+ * The request for one listed entry: its literal model and declared fields. A declared harness
+ * other than the session's changes harness; the harness is never guessed from a model name.
+ */
+function roleModelChoiceRequest(sessionKey: string, entry: RoleModelChoice,
+  currentHarness: string | undefined): SessionControlRequest {
+  const selection = { model: entry.model,
+    ...(entry.context !== undefined ? { context: entry.context } : {}),
+    ...(entry.effort !== undefined ? { effort: entry.effort } : {}) };
+  return entry.harness !== undefined && entry.harness !== currentHarness
+    ? { sessionKey, action: 'set_harness', harness: entry.harness, ...selection }
+    : { sessionKey, action: 'set_model', ...selection };
+}
+
+function modelChoiceLabel(entry: RoleModelChoice): string {
+  return [entry.harness !== undefined ? `harness ${entry.harness}` : '',
+    entry.context !== undefined ? `context ${entry.context}` : '',
+    entry.effort !== undefined ? `effort ${entry.effort}` : ''].filter(Boolean).join(' · ');
+}
+
+function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, prompt, onLayoutChange }: {
+  readonly choice: ModelChoiceContext;
+  readonly recordKey: string;
+  readonly sessionKey: string;
+  readonly refusal: string;
+  readonly prompt: string;
+  readonly onLayoutChange: () => void;
+}) {
+  const memoryKey = JSON.stringify([sessionKey, recordKey]);
+  const remembered = choice.memory.get(memoryKey);
+  const [status, setStatus] = useState<SessionModelChoiceStatus | null | undefined>(remembered?.status);
+  const [phase, setPhase] = useState<ModelChoicePhase>(remembered?.phase ?? { kind: 'idle' });
+  const [typed, setTyped] = useState('');
+  const inFlight = useRef(false);
+  const labelId = useId();
+  const inputId = useId();
+  const remember = (next: Partial<ModelChoiceMemory>) => {
+    const current = choice.memory.get(memoryKey) ?? { phase: { kind: 'idle' } };
+    choice.memory.set(memoryKey, { ...current, ...next });
+  };
+  // Reading the status is the only request made by showing the failure.
+  useEffect(() => {
+    if (status !== undefined) return;
+    const controller = new AbortController();
+    choice.transport.readSessionStatus(sessionKey, controller.signal).then(value => {
+      if (controller.signal.aborted) return;
+      remember({ status: value });
+      setStatus(value);
+    }, () => {
+      if (controller.signal.aborted) return;
+      remember({ status: null });
+      setStatus(null);
+    });
+    return () => controller.abort();
+  }, [choice.transport, sessionKey, memoryKey]);
+  const choices = status?.roleModelChoices;
+  useEffect(() => { onLayoutChange(); }, [choices, phase, onLayoutChange]);
+  if (!choices) return null;
+
+  const update = (next: ModelChoicePhase) => {
+    remember({ phase: next });
+    setPhase(next);
+  };
+  const locked = phase.kind === 'changing' || phase.kind === 'sending' || phase.kind === 'send-failed';
+  // One explicit request per choice; a refused change is shown and nothing else is tried.
+  const choose = async (request: SessionControlRequest) => {
+    if (inFlight.current || locked) return;
+    inFlight.current = true;
+    update({ kind: 'changing' });
+    let result: SessionControlResult;
+    try {
+      result = await choice.transport.controlSession(request);
+    } catch (error) {
+      inFlight.current = false;
+      update({ kind: 'not-changed', code: 'request_failed', message: errorReason(error) });
+      return;
+    }
+    if (!result.ok) {
+      inFlight.current = false;
+      update({ kind: 'not-changed', ...(result.code ? { code: result.code } : {}),
+        ...(result.message ? { message: result.message } : {}) });
+      return;
+    }
+    update({ kind: 'sending' });
+    let sent: string | null = null;
+    try { sent = choice.resend(prompt); } catch { sent = null; }
+    if (!sent) update({ kind: 'send-failed' });
+  };
+  const currentHarness = status?.harness ?? choice.sessionHarness;
+  const statusText = phase.kind === 'changing' ? 'Changing model…'
+    : phase.kind === 'sending' ? 'Model changed. Sending your message…'
+      : phase.kind === 'send-failed' ? 'Model changed, but your message could not be sent. Use Edit and resend.'
+        : phase.kind === 'not-changed'
+          ? `Model not changed${phase.code ? ` (${phase.code})` : ''}${phase.message ? `: ${phase.message}` : '.'}`
+          : '';
+  return <div className="tb-chat-model-choice" data-model-choice="first-model-refusal">
+    <p className="tb-chat-model-choice-refusal">{refusal}</p>
+    <p className="tb-chat-model-choice-label" id={labelId}>Other models listed by this role</p>
+    {choices.length > 0
+      ? <ol className="tb-chat-model-choice-list" aria-labelledby={labelId}>
+        {choices.map((entry, index) => {
+          const detail = modelChoiceLabel(entry);
+          return <li key={index}>
+            <button type="button" disabled={locked} onClick={() => {
+              void choose(roleModelChoiceRequest(sessionKey, entry, currentHarness));
+            }}>
+              <span className="tb-chat-model-choice-model">{entry.model}</span>
+              {detail && <span className="tb-chat-model-choice-detail">{detail}</span>}
+            </button>
+          </li>;
+        })}
+      </ol>
+      : <p className="tb-chat-model-choice-empty">This role lists no other models.</p>}
+    <form className="tb-chat-model-choice-typed" onSubmit={event => {
+      event.preventDefault();
+      if (!typed.trim()) return;
+      void choose({ sessionKey, action: 'set_model', model: typed });
+    }}>
+      <label htmlFor={inputId}>Type a model name</label>
+      <input id={inputId} type="text" value={typed} disabled={locked} autoComplete="off" autoCorrect="off"
+        autoCapitalize="off" spellCheck={false} onChange={event => setTyped(event.target.value)} />
+      <button type="submit" disabled={locked || !typed.trim()}>Use this model</button>
+    </form>
+    <p className="tb-chat-model-choice-status" role="status" aria-live="polite">{statusText}</p>
+  </div>;
+}
 
 type ComposerAttachmentInput = AttachmentInput;
 
@@ -2459,8 +2614,9 @@ const KEYBOARD_SETTLE_MS = 1000;
 
 function ChatBody({ runtime, renderMessage, className, hostBridge, configuredConversationHref, activitySummaries,
   submitterAttributionEnabled, personLinkTarget, sessionNotFoundText = SESSION_NOT_FOUND_TEXT, scrollPinnedPrompts, longPromptClamp,
-  recoverySnapshot }: {
+  recoverySnapshot, sessionModelChoice }: {
   activitySummaries?: ActivitySummaryTransport;
+  sessionModelChoice?: SessionModelChoiceTransport;
   runtime: ChatRuntime;
   renderMessage?: TightbeamChatProps['renderMessage'];
   className?: string;
@@ -2801,6 +2957,21 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     composer.current?.restore(bubble.record.content, send?.attachmentItems ?? []);
     composer.current?.focusAtEnd();
   }, [hostBridge]);
+  // A person's refused first model: offered only on the session's first prompt while it is the
+  // latest failed one, and only when the host turned the choice on. The status read decides the rest.
+  const modelChoiceKey = useMemo(() => {
+    if (!sessionModelChoice || state.hasOlder) return undefined;
+    const first = bubbles.find(bubble => bubble.side === 'human' && bubble.record.sessionKey === state.sessionKey);
+    if (!first || first.derived || !first.ownerScoped || !first.failureReason) return undefined;
+    const latestFailed = [...bubbles].reverse().find(bubble => bubble.failureReason);
+    return latestFailed === first ? first.key : undefined;
+  }, [sessionModelChoice, state.hasOlder, state.sessionKey, bubbles]);
+  const modelChoiceMemory = useRef(new Map<string, ModelChoiceMemory>());
+  const sessionHarness = state.session?.harness;
+  const modelChoice = useMemo<ModelChoiceContext | undefined>(() => sessionModelChoice ? {
+    transport: sessionModelChoice, sessionHarness, memory: modelChoiceMemory.current,
+    resend: content => runtime.send(content),
+  } : undefined, [sessionModelChoice, sessionHarness, runtime]);
   const canonicalSends = useMemo(() => {
     const records = new Map<string, CanonicalMessage>();
     for (const record of state.records) {
@@ -3748,7 +3919,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             readAttachment={runtime.readAttachment}
             preservePosition={preserveReadingPosition} reconcileLayout={reading.reconcileViewportLayout}
             onRetryRender={retryTranscript} onRestoreFailedMessage={restoreFailedMessage} canEditResend={canEditResend}
-            promptTargetPrefix={promptTargetPrefix} longPromptClamp={clampOwnPrompts} />;
+            promptTargetPrefix={promptTargetPrefix} longPromptClamp={clampOwnPrompts}
+            {...(modelChoice && bubble.key === modelChoiceKey ? { modelChoice } : {})} />;
         }
         const { send } = item;
         const time = localTimestamp(send.submittedAt);
@@ -3841,7 +4013,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     reading.reconcileViewportLayout, preserveReadingPosition, expandRun,
     renderMessage, agentName, state.status, runtime, retryTranscript, restoreFailedMessage,
     pendingSendClock, promptTargetPrefix, sendsByIdentity, clampOwnPrompts, host.composerHidden, host.restoreRequested, host.ready,
-    state.sessionKey, projection.compactionsDuringFailedTurn]);
+    state.sessionKey, projection.compactionsDuringFailedTurn, modelChoice, modelChoiceKey]);
 
   return <ActivitySummaryProvider transport={activitySummaries}
     connected={state.liveConnectionState ? state.liveConnectionState === 'connected' : state.status === 'ready'}
@@ -4008,6 +4180,7 @@ export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage,
       {...(sessionNotFoundText ? { sessionNotFoundText } : {})}
       scrollPinnedPrompts={scrollPinnedPrompts === true}
       longPromptClamp={longPromptClamp === true}
-      activitySummaries={adapter.activitySummaries} recoverySnapshot={recoverySnapshot.current} />
+      activitySummaries={adapter.activitySummaries} recoverySnapshot={recoverySnapshot.current}
+      sessionModelChoice={adapter.sessionModelChoice} />
   </TranscriptRenderBoundary>;
 }

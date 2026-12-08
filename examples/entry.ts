@@ -12,6 +12,8 @@ export interface ChatTarget {
   readonly workItemPillsEnabled?: boolean;
   readonly scrollPinnedPromptsEnabled?: boolean;
   readonly longPromptClampEnabled?: boolean;
+  /** The service can read the configured session's status and send its explicit model choice. */
+  readonly sessionModelChoiceEnabled?: boolean;
   readonly submitter?: SubmitterAttribution;
 }
 
@@ -30,6 +32,8 @@ export interface ConfiguredChatTarget {
   readonly workItemPillsEnabled?: boolean;
   readonly scrollPinnedPromptsEnabled?: boolean;
   readonly longPromptClampEnabled?: boolean;
+  /** The service can read the configured session's status and send its explicit model choice. */
+  readonly sessionModelChoiceEnabled?: boolean;
   readonly submitter?: SubmitterAttribution;
 }
 
@@ -74,6 +78,7 @@ export async function loadConfiguredChatTarget(
     config.workItemPillsEnabled === true,
     config.scrollPinnedPromptsEnabled === true,
     config.longPromptClampEnabled === true,
+    config.sessionModelChoiceEnabled === true,
   );
   if (!target) throw new Error('The Chat server returned an invalid default target.');
   return target;
@@ -101,6 +106,7 @@ function targetFrom(
   workItemPillsEnabled = false,
   scrollPinnedPromptsEnabled = false,
   longPromptClampEnabled = false,
+  sessionModelChoiceEnabled = false,
 ): ChatTarget | undefined {
   const normalizedGateway = canonicalGateway(gateway);
   if (!normalizedGateway || !sessionKey?.trim() || !principalKey?.trim() || !deviceId?.trim()) return undefined;
@@ -115,6 +121,7 @@ function targetFrom(
     ...(workItemPillsEnabled ? { workItemPillsEnabled: true } : {}),
     ...(scrollPinnedPromptsEnabled ? { scrollPinnedPromptsEnabled: true } : {}),
     ...(longPromptClampEnabled ? { longPromptClampEnabled: true } : {}),
+    ...(sessionModelChoiceEnabled ? { sessionModelChoiceEnabled: true } : {}),
   };
 }
 
@@ -122,7 +129,8 @@ function configuredTarget(value: ConfiguredChatTarget | undefined): ChatTarget |
   return targetFrom(value?.gateway, value?.sessionKey, value?.principalKey, value?.deviceId,
     value?.readMarkerRoute, value?.restHumanSendEnabled === true,
     normalizeSubmitterAttribution(value?.submitter), value?.workItemPillsEnabled === true,
-    value?.scrollPinnedPromptsEnabled === true, value?.longPromptClampEnabled === true);
+    value?.scrollPinnedPromptsEnabled === true, value?.longPromptClampEnabled === true,
+    value?.sessionModelChoiceEnabled === true);
 }
 
 function wellFormedQuery(search: string): boolean {
@@ -172,7 +180,7 @@ export function resolveEntrySelection(
     };
   }
   const { readMarkerRoute, restHumanSendEnabled, workItemPillsEnabled, scrollPinnedPromptsEnabled, longPromptClampEnabled, submitter,
-    ...configuredIdentity } = fallback;
+    sessionModelChoiceEnabled, ...configuredIdentity } = fallback;
   const target: ChatTarget = {
     ...configuredIdentity,
     gateway,
@@ -183,6 +191,9 @@ export function resolveEntrySelection(
     // A display setting of this Chat service, so it applies to any selected conversation.
     ...(scrollPinnedPromptsEnabled ? { scrollPinnedPromptsEnabled: true } : {}),
     ...(longPromptClampEnabled ? { longPromptClampEnabled: true } : {}),
+    // The service offers the model choice only for its configured conversation.
+    ...(gateway === fallback.gateway && sessionKey === fallback.sessionKey && sessionModelChoiceEnabled
+      ? { sessionModelChoiceEnabled: true } : {}),
     // Attribution travels only with the REST transport, and only for the configured Gateway.
     ...(gateway === fallback.gateway && restHumanSendEnabled && submitter ? { submitter } : {}),
   };

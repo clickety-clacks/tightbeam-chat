@@ -626,8 +626,45 @@ export interface ChatRuntime {
   dispose(): void;
 }
 
+/** One other model a role lists, with only the fields its entry declares, as written in the role. */
+export interface RoleModelChoice {
+  readonly model: string;
+  readonly harness?: string;
+  readonly context?: string;
+  readonly effort?: string;
+}
+
+/** The few session status fields the first-model refusal choice needs. */
+export interface SessionModelChoiceStatus {
+  readonly lastTurnError: string | null;
+  readonly harness?: string;
+  readonly model?: string;
+  /** Present, possibly empty, only when the latest failed turn was a person's refused first model. */
+  readonly roleModelChoices?: readonly RoleModelChoice[];
+}
+
+export type SessionControlRequest =
+  | { readonly sessionKey: string; readonly action: 'set_model'; readonly model: string;
+      readonly context?: string; readonly effort?: string }
+  | { readonly sessionKey: string; readonly action: 'set_harness'; readonly harness: string; readonly model: string;
+      readonly context?: string; readonly effort?: string };
+
+export interface SessionControlResult {
+  readonly ok: boolean;
+  readonly code?: string;
+  readonly message?: string;
+}
+
+/** Status reads and one explicit model choice for the configured session; absent unless the host turns it on. */
+export interface SessionModelChoiceTransport {
+  readSessionStatus(sessionKey: string, signal: AbortSignal): Promise<SessionModelChoiceStatus>;
+  controlSession(request: SessionControlRequest): Promise<SessionControlResult>;
+}
+
 export interface TightbeamAdapter {
   readonly activitySummaries?: ActivitySummaryTransport;
+  /** Offers a choice of model when a person's first turn was refused its role's first model. */
+  readonly sessionModelChoice?: SessionModelChoiceTransport;
   open(sessionKey: string): ChatRuntime;
 }
 

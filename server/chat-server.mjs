@@ -194,6 +194,15 @@ function loadRuntimeConfig(environment) {
       markerDeviceToken = fs.readFileSync(environment.CHAT_READ_MARKER_DEVICE_CREDENTIAL_FILE, 'utf8').trim();
     } catch {}
   }
+  // A dedicated device credential of the configured owner, used only to read the configured session's
+  // status and to send its explicit model choice. Without it the model choice is off.
+  let sessionControlDeviceToken = '';
+  if (typeof environment.CHAT_SESSION_CONTROL_DEVICE_CREDENTIAL_FILE === 'string' &&
+      environment.CHAT_SESSION_CONTROL_DEVICE_CREDENTIAL_FILE) {
+    try {
+      sessionControlDeviceToken = fs.readFileSync(environment.CHAT_SESSION_CONTROL_DEVICE_CREDENTIAL_FILE, 'utf8').trim();
+    } catch {}
+  }
   const gatewayOrigin = gatewayMap.valid && configuredGateway && gatewayMap.gateways.has(configuredGateway)
     ? configuredGateway
     : undefined;
@@ -220,6 +229,7 @@ function loadRuntimeConfig(environment) {
       ...(workItemPillsEnabled && principalKey ? { workItemPillsEnabled: true } : {}),
       ...(scrollPinnedPromptsEnabled ? { scrollPinnedPromptsEnabled: true } : {}),
       ...(longPromptClampEnabled ? { longPromptClampEnabled: true } : {}),
+      ...(sessionControlDeviceToken && principalKey ? { sessionModelChoiceEnabled: true } : {}),
     }
     : {};
 
@@ -233,6 +243,7 @@ function loadRuntimeConfig(environment) {
     restHumanSendEnabled,
     workItemPillsEnabled,
     markerDeviceToken,
+    sessionControlDeviceToken,
     sessionKey,
     principalKey,
     deviceId,
@@ -871,6 +882,11 @@ async function serviceHttp(request, response, runtime) {
     await serviceAgentDispatch(request, response, runtime);
     return;
   }
+  const sessionModelChoice = sessionModelChoiceRoute(request.url ?? '');
+  if (sessionModelChoice) {
+    await serviceSessionModelChoice(request, response, runtime, sessionModelChoice);
+    return;
+  }
   if (!serviceReady(runtime)) {
     jsonResponse(response, 503, { error: { code: 'chat_service_unconfigured' } });
     return;
@@ -1011,6 +1027,211 @@ async function serviceAgentDispatch(request, response, runtime) {
   } catch {
     jsonResponse(response, 502, { error: { code: 'gateway_unavailable' } });
   }
+}
+
+// The session's model choice after a refused first model: a status read and one explicit
+// set_model or set_harness, both for the configured session only, under the owner's device credential.
+const SESSION_STATUS_ROUTE = /^\/__chat\/api\/session-status\/([^/]+)$/;
+const SESSION_CONTROL_PATH = '/__chat/api/session-control';
+const SESSION_CONTROL_BODY_LIMIT = 16 * 1024;
+const SESSION_CONTROL_FIELDS = {
+  set_model: new Set(['sessionKey', 'action', 'model', 'context', 'effort']),
+  set_harness: new Set(['sessionKey', 'action', 'harness', 'model', 'context', 'effort']),
+};
+
+function sessionModelChoiceRoute(rawUrl) {
+  try {
+    const pathname = new URL(rawUrl, 'http://chat-service.invalid').pathname;
+    const status = SESSION_STATUS_ROUTE.exec(pathname);
+    if (status) return { kind: 'session-status', encodedSessionKey: status[1] };
+    if (pathname === SESSION_CONTROL_PATH) return { kind: 'session-control' };
+  } catch {}
+  return undefined;
+}
+
+function sessionModelChoiceGateway(rawUrl, runtime) {
+  try {
+    const request = new URL(rawUrl, 'http://chat-service.invalid');
+    if ([...request.searchParams.keys()].some((name) => name !== 'gateway')) return undefined;
+    const gatewayOrigin = selectedGatewayOrigin(request.searchParams, runtime.gatewayOrigin);
+    if (!gatewayOrigin) return undefined;
+    const gateway = runtime.gateways.get(gatewayOrigin);
+    return gateway && gateway === runtime.gateways.get(runtime.gatewayOrigin) ? gateway : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Only the fields the chooser needs; the role's choices keep their order and literal values. */
+export function sessionModelChoiceStatus(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const status = value.lastTurnError === undefined && value.status && typeof value.status === 'object' &&
+    !Array.isArray(value.status) ? value.status : value;
+  const projected = { lastTurnError: typeof status.lastTurnError === 'string' ? status.lastTurnError : null };
+  if (typeof status.harness === 'string' && status.harness) projected.harness = status.harness;
+  if (typeof status.model === 'string' && status.model) projected.model = status.model;
+  if (Array.isArray(status.roleModelChoices)) {
+    projected.roleModelChoices = status.roleModelChoices.flatMap((entry) => {
+      if (!entry || typeof entry !== 'object' || typeof entry.model !== 'string' || !entry.model) return [];
+      const choice = { model: entry.model };
+      for (const field of ['harness', 'context', 'effort']) {
+        if (typeof entry[field] === 'string' && entry[field]) choice[field] = entry[field];
+      }
+      return [choice];
+    });
+  }
+  return projected;
+}
+
+/** Checks a browser's session-control body; answers the exact fields to forward or a refusal code. */
+export function validateSessionControlBody(value, sessionKey) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { status: 400, code: 'invalid_request' };
+  if (typeof value.action !== 'string' || !Object.hasOwn(SESSION_CONTROL_FIELDS, value.action)) {
+    return { status: 400, code: 'unsupported_action' };
+  }
+  const allowed = SESSION_CONTROL_FIELDS[value.action];
+  if (Object.keys(value).some((name) => !allowed.has(name))) return { status: 400, code: 'unexpected_field' };
+  if (value.sessionKey !== sessionKey) return { status: 403, code: 'session_not_configured' };
+  if (typeof value.model !== 'string' || !value.model.trim()) return { status: 400, code: 'invalid_model' };
+  if (value.action === 'set_harness' && (typeof value.harness !== 'string' || !value.harness.trim())) {
+    return { status: 400, code: 'invalid_harness' };
+  }
+  for (const field of ['context', 'effort']) {
+    if (value[field] !== undefined && (typeof value[field] !== 'string' || !value[field].trim())) {
+      return { status: 400, code: `invalid_${field}` };
+    }
+  }
+  return { body: {
+    sessionKey: value.sessionKey,
+    action: value.action,
+    ...(value.action === 'set_harness' ? { harness: value.harness } : {}),
+    model: value.model,
+    ...(value.context !== undefined ? { context: value.context } : {}),
+    ...(value.effort !== undefined ? { effort: value.effort } : {}),
+  } };
+}
+
+function gatewayErrorFields(value) {
+  const error = value && typeof value === 'object' && value.error && typeof value.error === 'object' ? value.error : value;
+  return {
+    ...(typeof error?.code === 'string' && error.code ? { code: error.code } : {}),
+    ...(typeof error?.message === 'string' && error.message ? { message: error.message } : {}),
+  };
+}
+
+function parsedJson(reply) {
+  try { return JSON.parse(reply.body.toString('utf8')); }
+  catch { return undefined; }
+}
+
+async function serviceSessionModelChoice(request, response, runtime, route) {
+  // Off unless the dedicated credential is provisioned: answered as an unknown route.
+  if (!runtime.sessionControlDeviceToken) {
+    jsonResponse(response, 404, { error: { code: 'not_found' } });
+    return;
+  }
+  if (!serviceReady(runtime)) {
+    jsonResponse(response, 503, { error: { code: 'chat_service_unconfigured' } });
+    return;
+  }
+  // The credential belongs to the configured owner; a person acting as another user may not use it.
+  if (runtime.configuredPrincipalKey !== undefined && runtime.principalKey !== runtime.configuredPrincipalKey) {
+    jsonResponse(response, 403, { error: { code: 'session_control_forbidden' } });
+    return;
+  }
+  const method = route.kind === 'session-status' ? 'GET' : 'POST';
+  if (request.method !== method) {
+    response.writeHead(405, { allow: method, 'cache-control': 'no-store' }).end();
+    return;
+  }
+  const gateway = sessionModelChoiceGateway(request.url ?? '', runtime);
+  if (!gateway) {
+    jsonResponse(response, 404, { error: { code: 'not_found' } });
+    return;
+  }
+  if (!gateway.available) {
+    jsonResponse(response, 503, { error: { code: 'chat_gateway_unavailable' } });
+    return;
+  }
+  const authorization = `Bearer ${runtime.sessionControlDeviceToken}`;
+
+  if (route.kind === 'session-status') {
+    const sessionKey = decodeSessionPath(route.encodedSessionKey);
+    if (sessionKey !== runtime.sessionKey) {
+      jsonResponse(response, 403, { error: { code: 'session_not_configured' } });
+      return;
+    }
+    let reply;
+    try {
+      reply = await gatewayRequest(gateway, `/api/session-status?${new URLSearchParams({ sessionKey })}`,
+        { headers: { authorization }, authorize: false });
+    } catch {
+      jsonResponse(response, 502, { error: { code: 'gateway_unavailable' } });
+      return;
+    }
+    const value = parsedJson(reply);
+    if (reply.status !== 200) {
+      jsonResponse(response, reply.status, { error: { code: 'gateway_refused', ...gatewayErrorFields(value) } });
+      return;
+    }
+    const status = sessionModelChoiceStatus(value);
+    if (status) jsonResponse(response, 200, status);
+    else jsonResponse(response, 502, { error: { code: 'gateway_unusable' } });
+    return;
+  }
+
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const chunk of request) {
+      size += chunk.length;
+      if (size > SESSION_CONTROL_BODY_LIMIT) {
+        jsonResponse(response, 413, { error: { code: 'request_too_large' } });
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+    }
+  } catch {
+    jsonResponse(response, 400, { error: { code: 'invalid_request' } });
+    return;
+  }
+  let value;
+  try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch {
+    jsonResponse(response, 400, { error: { code: 'invalid_request' } });
+    return;
+  }
+  const checked = validateSessionControlBody(value, runtime.sessionKey);
+  if (!checked.body) {
+    jsonResponse(response, checked.status, { error: { code: checked.code } });
+    return;
+  }
+  const forwarded = Buffer.from(JSON.stringify(checked.body));
+  let reply;
+  try {
+    // Sent once; never retried.
+    reply = await gatewayRequest(gateway, '/api/session-control', {
+      method: 'POST',
+      headers: { authorization, 'content-type': 'application/json', 'content-length': String(forwarded.length) },
+      body: forwarded,
+      authorize: false,
+    });
+  } catch {
+    jsonResponse(response, 502, { ok: false, code: 'gateway_unavailable' });
+    return;
+  }
+  const answer = parsedJson(reply);
+  if (answer && typeof answer === 'object' && typeof answer.ok === 'boolean') {
+    const status = answer.status && typeof answer.status === 'object' ? sessionModelChoiceStatus(answer.status) : undefined;
+    jsonResponse(response, reply.status, {
+      ok: answer.ok === true && reply.status === 200,
+      ...gatewayErrorFields(answer),
+      ...(status ? { status } : {}),
+    });
+    return;
+  }
+  jsonResponse(response, reply.status === 200 ? 502 : reply.status,
+    { ok: false, ...(reply.status === 200 ? { code: 'gateway_unusable' } : { code: 'gateway_refused', ...gatewayErrorFields(answer) }) });
 }
 
 function websocketClientTextFrame(value) {

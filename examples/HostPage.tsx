@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { TightbeamChat, createPublic019Transport, createTightbeamAdapter, type TightbeamAdapter } from '../src';
+import { TightbeamChat, createPublic019Transport, createSessionModelChoiceTransport, createTightbeamAdapter,
+  type TightbeamAdapter } from '../src';
 import { createActivitySummaryTransport } from '../src/activitySummaries';
 import { actingChatUser, browserHost, chatUserExists, listChatUsers } from './browserHost';
 import { resolveEntrySelection, type ConfiguredChatTarget } from './entry';
@@ -52,7 +53,10 @@ export function HostPage({ defaultTarget, configurationError }: {
           host,
         });
         setAdapter({ ...createTightbeamAdapter(transport, profile),
-          activitySummaries: createActivitySummaryTransport(host.fetch, `${origin}/__chat`) });
+          activitySummaries: createActivitySummaryTransport(host.fetch, `${origin}/__chat`),
+          // The service's credential for this belongs to the configured owner, so only the owner gets the choice.
+          ...(selected.sessionModelChoiceEnabled === true && !actingChatUser(selected)
+            ? { sessionModelChoice: createSessionModelChoiceTransport(host.fetch, `${origin}/__chat`) } : {}) });
       };
       // A person acts as their own Tightbeam user. Only an existing user can act;
       // otherwise the person is told, and the conversation never opens as its owner.
@@ -67,7 +71,8 @@ export function HostPage({ defaultTarget, configurationError }: {
     }
     return () => { current = false; };
   }, [selected?.gateway, selected?.sessionKey, selected?.principalKey, selected?.deviceId,
-    selected?.restHumanSendEnabled, selected?.workItemPillsEnabled, selected?.submitter?.identity, selected?.submitter?.displayName]);
+    selected?.restHumanSendEnabled, selected?.workItemPillsEnabled, selected?.submitter?.identity, selected?.submitter?.displayName,
+    selected?.sessionModelChoiceEnabled]);
 
   const listUsers = useMemo(() => selected && (async () =>
     (await listChatUsers(browserHost(selected))).filter(user => user !== selected.principalKey)),
