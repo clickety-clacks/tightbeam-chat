@@ -590,8 +590,9 @@ describe('the sheet', () => {
   });
 
   it('keeps a Gateway without waiting or running, or with unusable ones, on the earlier states', async () => {
-    const legacy = decodeWorkItemSummary({ ...summary(1), running: 'no', waiting: { agent: true, userIds: [] } });
-    expect(legacy).toEqual(summary(1));
+    const plain = summary(1);
+    const legacy = decodeWorkItemSummary({ ...plain, running: 'no', waiting: { agent: true, userIds: [] } });
+    expect(legacy).toEqual(plain);
     const run = chat([legacy]);
     const pill = (await pills())[0];
     expect(pill.dataset.state).toBe('held');
