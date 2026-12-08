@@ -840,7 +840,8 @@ async function gatewayRequest(
   });
 
   // Callers fix the dispatched verb: serviceAgentDispatch's post, read-marker-set or assess_attachments, or one pill read.
-  // The model choice's tune passes retriedAfterVersionRefresh so that it is sent only once.
+  // An incompatible_cli refusal means the Gateway acted on nothing, so the one resend after a version
+  // refresh is safe for every dispatched verb, the model choice's tune included.
   if (!retriedAfterVersionRefresh && authorize && path === '/agent/dispatch' &&
       isIncompatibleCliReply(reply)) {
     if (gateway.cliVersion === cliVersion) gateway.cliVersion = undefined;
@@ -1070,7 +1071,7 @@ async function serviceModelChoice(response, gateway, path, value, runtime) {
   try {
     // Sent once: no retry, not even after a CLI version refresh.
     reply = await gatewayRequest(gateway, path, { method: 'POST',
-      headers: { 'content-type': 'application/json', 'content-length': String(body.length) }, body }, true);
+      headers: { 'content-type': 'application/json', 'content-length': String(body.length) }, body });
   } catch {
     jsonResponse(response, 502, { ok: false, code: 'gateway_unavailable' });
     return;

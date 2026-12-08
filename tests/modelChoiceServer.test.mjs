@@ -146,7 +146,7 @@ describe('model choice dispatch', () => {
     expect(chat.seen).toHaveLength(1);
   });
 
-  it('does not retry after an incompatible CLI refusal', async () => {
+  it('returns an incompatible CLI refusal unchanged when the Gateway version has not moved', async () => {
     const chat = await service({ respond: () => ({ status: 426, body: { error: { code: 'incompatible_cli', message: 'old' } } }) });
     const reply = await chat.dispatch(choice({ action: 'set_model', model: 'gpt-6-sol' }));
     expect(reply.body).toEqual({ ok: false, code: 'incompatible_cli', message: 'old' });
