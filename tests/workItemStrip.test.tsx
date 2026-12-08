@@ -158,7 +158,7 @@ function chat(items: readonly WorkItemSummary[], options: {
     emit(change);
   }) };
 }
-const strip = () => screen.findByRole('group', { name: 'Work items, newest first' });
+const strip = () => screen.findByRole('group', { name: 'Work items' });
 const pills = async () => within(await strip()).getAllByRole('button');
 
 beforeEach(() => {
@@ -225,7 +225,7 @@ describe('the strip', () => {
       expect(hide.getAttribute('aria-expanded')).toBe('true');
       fireEvent.click(hide);
       resize(210);
-      expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+      expect(screen.queryByRole('group', { name: 'Work items' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Show 1 work item' }));
       fireEvent.click((await pills())[0]);
       expect(await screen.findByRole('dialog', { name: 'Product: Item 1' })).toBeTruthy();
@@ -258,7 +258,7 @@ describe('the strip', () => {
       expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
       expect(document.activeElement).toBe(document.body);
       resize(370);
-      expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+      expect(screen.queryByRole('group', { name: 'Work items' })).toBeNull();
       expect(screen.getByRole('button', { name: 'Show 1 work item' }).getAttribute('aria-expanded')).toBe('false');
       resize(390);
       expect(screen.getByRole('button', { name: 'Hide 1 work item' }).getAttribute('aria-expanded')).toBe('true');
@@ -318,7 +318,7 @@ describe('the strip', () => {
     });
     const folded = () => {
       expect(screen.getByRole('button', { name: 'Show 1 work item' }).getAttribute('aria-expanded')).toBe('false');
-      expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+      expect(screen.queryByRole('group', { name: 'Work items' })).toBeNull();
     };
     resize(390);
     await waitFor(() => expect(events.some(event => event.event === 'ready')).toBe(true));
@@ -359,7 +359,7 @@ describe('the strip', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hide 1 work item' }));
     for (const height of [470, 420, 390, 375, 350, 300, 225]) resize(height);
     expect(screen.getByRole('button', { name: 'Show 1 work item' }).getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Work items' })).toBeNull();
   });
 
   it('keeps an expanded strip when a native keyboard opens in several resize steps', async () => {
@@ -480,7 +480,7 @@ describe('the strip', () => {
     const run = chat([summary(1), summary(2)]);
     await pills();
     fireEvent.click(screen.getByRole('button', { name: 'Hide 2 work items' }));
-    expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Work items' })).toBeNull();
     run.view.unmount();
     chat([summary(1), summary(2)]);
     expect(await screen.findByRole('button', { name: 'Show 2 work items' })).toBeTruthy();
@@ -716,7 +716,7 @@ describe('the sheet', () => {
     const failure = await screen.findByText('Couldn’t load work items');
     expect(failure.getAttribute('role')).toBe('status');
     expect(failure.closest('.tb-chat-work-strip')).not.toBeNull();
-    expect(screen.queryByRole('group', { name: 'Work items, newest first' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Work items' })).toBeNull();
     expect(run.counts).toEqual({ page: 1 });
     run.switchSession();
     expect(await pills()).toHaveLength(1);
@@ -794,7 +794,7 @@ describe('the sheet', () => {
   it.each([0, 1])('shows incomplete coverage with %i good rows and no detail reads', async good => {
     const run = chat([summary(1, { activeTurnSeqs: [11, 22] }), summary(2)], { partialList: good });
     expect((await screen.findByText('Couldn’t load work items')).getAttribute('role')).toBe('status');
-    const group = screen.queryByRole('group', { name: 'Work items, newest first' });
+    const group = screen.queryByRole('group', { name: 'Work items' });
     expect(group?.querySelectorAll('.tb-chat-work-pill').length ?? 0).toBe(good);
     if (good) expect(screen.getByRole('button', { name: 'Product: Item 1. Working now' })).toBeTruthy();
     expect(run.counts).toEqual({ page: 1 });
@@ -994,6 +994,51 @@ describe('pills for mentioned work items', () => {
     await waitFor(async () => expect(await order()).toEqual([2, 1, 3, 4]));
     await act(async () => { release(); });
     await waitFor(async () => expect(await order()).toEqual([2, 4, 1, 3]));
+    expect(run.counts).toEqual({ page: 1 });
+  });
+
+  const scrollable = async () => {
+    const box = await strip();
+    let left = 120;
+    Object.defineProperty(box, 'scrollLeft', { configurable: true, get: () => left, set: (value: number) => { left = value; } });
+    return box;
+  };
+
+  it('names the strip without an ordering claim', async () => {
+    chat(four(), { messages: { 120: `See ${uuid(3)}.` } });
+    expect(await screen.findByRole('group', { name: 'Work items' })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: /newest first/ })).toBeNull();
+  });
+
+  it('returns the strip to its start when a new mention puts a different pill first, and only then', async () => {
+    const run = chat(four(), { messages: { 120: `See ${uuid(2)}.` } });
+    await waitFor(async () => expect(await order()).toEqual([2, 1, 3, 4]));
+    const box = await scrollable();
+    await act(async () => { run.fixture.appendAssistant('Nothing to point at.'); });
+    await act(async () => { run.fixture.appendAssistant(`Still on ${uuid(2)}.`); });
+    expect(box.scrollLeft).toBe(120);
+    await act(async () => { run.fixture.appendAssistant(`Now ${uuid(4)}.`); });
+    await waitFor(async () => expect(await order()).toEqual([4, 2, 1, 3]));
+    expect(box.scrollLeft).toBe(0);
+    expect(run.counts).toEqual({ page: 1 });
+  });
+
+  it.each(['focus', 'press', 'scroll'] as const)('leaves the strip where it is while the reader uses it (%s)', async (use) => {
+    const run = chat(four(), { messages: { 120: `See ${uuid(2)}.` } });
+    await waitFor(async () => expect(await order()).toEqual([2, 1, 3, 4]));
+    const box = await scrollable();
+    if (use === 'focus') act(() => { (within(box).getAllByRole('button')[2] as HTMLElement).focus(); });
+    if (use === 'press') fireEvent.pointerDown(box);
+    if (use === 'scroll') fireEvent.scroll(box);
+    await act(async () => { run.fixture.appendAssistant(`Now ${uuid(4)}.`); });
+    await waitFor(async () => expect(await order()).toEqual([4, 2, 1, 3]));
+    expect(box.scrollLeft).toBe(120);
+    if (use === 'press') {
+      fireEvent.pointerUp(window);
+      await act(async () => { run.fixture.appendAssistant(`Then ${uuid(3)}.`); });
+      await waitFor(async () => expect(await order()).toEqual([3, 4, 2, 1]));
+      expect(box.scrollLeft).toBe(0);
+    }
     expect(run.counts).toEqual({ page: 1 });
   });
 

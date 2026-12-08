@@ -89,6 +89,8 @@ export function writeHidden(hidden: boolean): void {
 }
 
 const NO_MENTIONS: readonly string[] = [];
+/** A strip scrolled this recently is still being scrolled by the reader. */
+const STRIP_SCROLL_SETTLE_MS = 400;
 
 /** The strip above the message box. It is absent while there is nothing to show. */
 export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, mentioned = NO_MENTIONS }: {
@@ -103,6 +105,12 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, men
 }) {
   const snapshot = useSyncExternalStore(pills.subscribe, pills.getSnapshot, pills.getSnapshot);
   const ordered = useMemo(() => orderByMention(snapshot, mentioned), [snapshot, mentioned]);
+  // The pill a mention put first. When a mention puts a different pill there, the
+  // strip returns to its start so that pill is in view, unless the reader is using it.
+  const leader = ordered !== snapshot ? ordered[0]?.id : undefined;
+  const shownLeader = useRef(leader);
+  const pressed = useRef(false);
+  const scrolledAt = useRef(-Infinity);
   const [hidden, setHidden] = useState(readHidden);
   const [expandedWhileFolded, setExpandedWhileFolded] = useState(false);
   const closed = hidden || (folded && !expandedWhileFolded);
@@ -152,6 +160,24 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, men
     return () => document.removeEventListener('visibilitychange', report);
   }, [report]);
 
+  useLayoutEffect(() => {
+    if (shownLeader.current === leader) return;
+    shownLeader.current = leader;
+    const box = scroller.current;
+    if (!leader || !box || pressed.current || box.contains(document.activeElement) ||
+      performance.now() - scrolledAt.current < STRIP_SCROLL_SETTLE_MS) return;
+    box.scrollLeft = 0;
+  }, [leader]);
+  useEffect(() => {
+    const release = () => { pressed.current = false; };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    return () => {
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+    };
+  }, []);
+
   if (!stripShown) return null;
   const running = snapshot.some((pill) => pill.state === 'working');
   const label = `${closed ? 'Show' : 'Hide'} ${snapshot.length} work ${snapshot.length === 1 ? 'item' : 'items'}`;
@@ -173,7 +199,8 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, men
       {closed && <span>{snapshot.length}</span>}
       {closed && running && <span className="tb-chat-work-toggle-running" aria-hidden="true" />}
     </button>}
-    {shown && !closed && <div ref={scroller} className="tb-chat-work-scroller" role="group" aria-label="Work items, newest first">
+    {shown && !closed && <div ref={scroller} className="tb-chat-work-scroller" role="group" aria-label="Work items"
+      onPointerDown={() => { pressed.current = true; }} onScroll={() => { scrolledAt.current = performance.now(); }}>
       {ordered.map((pill) => <Pill key={pill.id} pill={pill} onOpen={onOpen} register={register} />)}
     </div>}
   </div>;
