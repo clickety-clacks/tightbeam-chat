@@ -819,6 +819,129 @@ describe('private direct-entry Chat service bridge', () => {
     expect(seen).toEqual([]);
   });
 
+  it('acts as the Tightbeam user a request names, lists existing users and never makes one', async () => {
+    const seen = [];
+    const gateway = http.createServer(async (request, response) => {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = Buffer.concat(chunks).toString('utf8');
+      seen.push({ method: request.method, url: request.url, body });
+      response.setHeader('content-type', 'application/json');
+      const url = new URL(request.url, 'http://gateway.invalid');
+      if (url.pathname === '/version') {
+        response.writeHead(200).end(JSON.stringify({ version: '0.1.17', protocolVersion: 1 }));
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/api/users') {
+        response.writeHead(200).end(JSON.stringify({ schemaVersion: 1, resource: 'users', items: [
+          { userId: OPERATOR_PRINCIPAL, isAdmin: true, createdAt: 1 }, { userId: 'Alice Smith', isAdmin: true, createdAt: 2 }] }));
+        return;
+      }
+      if (request.method === 'GET' && url.pathname.startsWith('/api/users/')) {
+        const exists = decodeURIComponent(url.pathname.slice('/api/users/'.length)) === 'Alice Smith';
+        response.writeHead(exists ? 200 : 404).end(JSON.stringify(exists
+          ? { schemaVersion: 1, resource: 'users', item: { userId: 'Alice Smith', isAdmin: true, createdAt: 2 } }
+          : { error: { code: 'not_found' } }));
+        return;
+      }
+      if (request.method === 'GET' && url.pathname.startsWith('/api/read-markers/')) {
+        response.writeHead(200).end(JSON.stringify({ schemaVersion: 1, resource: 'read markers',
+          item: { userId: url.searchParams.get('asUser'), scopeKey: SESSION, marker: null } }));
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/agent/dispatch') {
+        const value = JSON.parse(body);
+        if (value.verb === 'post' && value.asUser === 'not-admin') {
+          response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }));
+          return;
+        }
+        response.writeHead(200).end(JSON.stringify({ result: { outcome: 'recorded', sessionKey: value.sessionKey,
+          deviceId: value.params?.deviceId, clientMessageId: value.params?.clientMessageId, messageId: 'm', turnSeq: 1 } }));
+        return;
+      }
+      response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }));
+    });
+    const gatewayPort = await listen(gateway);
+    const gatewayOrigin = `http://127.0.0.1:${gatewayPort}`;
+    const chatPort = await unusedPort();
+    const { root, publicDir } = await temporaryDirectory();
+    const gatewayBaseDir = await writeGatewayDescriptor(path.join(root, 'gateway-base'), gatewayOrigin, TOKEN);
+    const start = async (restHumanSend, port, origin) => {
+      const chat = createChatServer({
+        rootDir: root,
+        publicDir,
+        releaseInfo: { tag: 'v0.1.2', sourceCommit: '1234567890abcdef1234567890abcdef12345678' },
+        environment: {
+          CHAT_PUBLIC_ORIGIN: origin,
+          CHAT_DEFAULT_GATEWAY_ORIGIN: gatewayOrigin,
+          CHAT_DEFAULT_SESSION_KEY: SESSION,
+          CHAT_DEFAULT_PRINCIPAL_KEY: OPERATOR_PRINCIPAL,
+          ...(restHumanSend ? { CHAT_REST_HUMAN_SEND: '1' } : {}),
+          TIGHTBEAM_BASE_DIR: gatewayBaseDir,
+        },
+      });
+      await listen(chat, port);
+      return chat;
+    };
+    let chatOrigin = `http://127.0.0.1:${chatPort}`;
+    const asUser = (name) => ({ origin: chatOrigin, 'x-tightbeam-chat-user': encodeURIComponent(name) });
+    const post = (headers, clientMessageId) => fetch(`${chatOrigin}/__chat/agent/dispatch`, {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ verb: 'post', sessionKey: SESSION, asUser: 'client-supplied',
+        params: { clientMessageId, deviceId: 'chat_fixture', content: 'hello', attachments: [] } }) });
+
+    await start(true, chatPort, chatOrigin);
+    // Users are read as the configured principal, whoever the browser acts as.
+    const users = await fetch(`${chatOrigin}/__chat/api/users`, { headers: asUser('Alice Smith') });
+    expect(users.status).toBe(200);
+    expect((await users.json()).items.map((item) => item.userId)).toEqual([OPERATOR_PRINCIPAL, 'Alice Smith']);
+    expect((await fetch(`${chatOrigin}/__chat/api/users/${encodeURIComponent('Alice Smith')}`, { headers: { origin: chatOrigin } })).status).toBe(200);
+    expect((await fetch(`${chatOrigin}/__chat/api/users/carol`, { headers: { origin: chatOrigin } })).status).toBe(404);
+    expect(seen.filter((entry) => entry.url.startsWith('/api/users')).map((entry) => entry.url)).toEqual([
+      `/api/users?asUser=${OPERATOR_PRINCIPAL}`,
+      `/api/users/${encodeURIComponent('Alice Smith')}?asUser=${OPERATOR_PRINCIPAL}`,
+      `/api/users/carol?asUser=${OPERATOR_PRINCIPAL}`]);
+
+    // The named user is asUser for posts and reads, including their own read marker.
+    expect((await post(asUser('Alice Smith'), 'c_alice')).status).toBe(200);
+    const marker = await fetch(`${chatOrigin}/__chat/api/read-markers/${encodeURIComponent(SESSION)}`, { headers: asUser('Alice Smith') });
+    expect((await marker.json()).item.userId).toBe('Alice Smith');
+    expect((await post({ origin: chatOrigin }, 'c_owner')).status).toBe(200);
+    const posts = seen.filter((entry) => entry.url === '/agent/dispatch').map((entry) => JSON.parse(entry.body));
+    expect(posts.map((value) => value.asUser)).toEqual(['Alice Smith', OPERATOR_PRINCIPAL]);
+
+    // A Gateway refusal for the named user comes back as it is, not retried as the owner.
+    seen.length = 0;
+    const refused = await post(asUser('not-admin'), 'c_refused');
+    expect(refused.status).toBe(404);
+    expect(seen.filter((entry) => entry.url === '/agent/dispatch').map((entry) => JSON.parse(entry.body).asUser)).toEqual(['not-admin']);
+
+    // Chat has no way to make a user.
+    seen.length = 0;
+    const addUser = await fetch(`${chatOrigin}/__chat/agent/dispatch`, {
+      method: 'POST', headers: { origin: chatOrigin, 'content-type': 'application/json' },
+      body: JSON.stringify({ verb: 'add-user', params: { userId: 'carol', isAdmin: true } }) });
+    expect(addUser.status).toBe(404);
+    expect(seen.filter((entry) => entry.url === '/agent/dispatch')).toEqual([]);
+
+    // A malformed name is refused rather than acting as the owner.
+    for (const bad of ['%20padded', '%E0%A4%A', encodeURIComponent('two\nlines')]) {
+      const response = await post({ origin: chatOrigin, 'x-tightbeam-chat-user': bad }, 'c_bad');
+      expect(response.status).toBe(400);
+      expect((await response.json()).error.code).toBe('invalid_chat_user');
+    }
+    expect(seen.filter((entry) => entry.url === '/agent/dispatch')).toEqual([]);
+
+    // Without REST human send a person cannot act as their user, so naming one is refused.
+    const withoutRestPort = await unusedPort();
+    chatOrigin = `http://127.0.0.1:${withoutRestPort}`;
+    await start(false, withoutRestPort, chatOrigin);
+    const withoutRest = await post(asUser('Alice Smith'), 'c_norest');
+    expect(withoutRest.status).toBe(400);
+    expect((await withoutRest.json()).error.code).toBe('invalid_chat_user');
+    expect(seen.filter((entry) => entry.url === '/agent/dispatch')).toEqual([]);
+  });
+
   it('sends neither post nor marker writes when the configured Chat user is unset', async () => {
     const seen = [];
     const gateway = http.createServer(async (request, response) => {

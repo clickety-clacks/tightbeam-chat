@@ -1,6 +1,7 @@
 import { AuthorizationError, type HostIdentity } from '../src/types';
 import type { Public019Channel, Public019Host } from '../src/public019';
 import { normalizeSubmitterAttribution, readBrowserRememberedSubmitterDisplayName } from '../src/submitterAttribution';
+import { personSubmitter, readBrowserChatPerson } from '../src/personLink';
 import type { ChatTarget } from './entry';
 
 function isAuthorizationFailureCode(value: unknown): boolean {
@@ -11,8 +12,21 @@ function isAuthorizationFailureCode(value: unknown): boolean {
 
 type SocketPath = '/ws' | '/ws/changes' | '/ws/work-changes';
 
-function chatSocketUrl(path: SocketPath, target: ChatTarget): URL {
+/** Header and WebSocket parameter naming the Tightbeam user this browser acts as (see the Chat server). */
+export const CHAT_USER_HEADER = 'x-tightbeam-chat-user';
+const CHAT_USER_PARAMETER = 'user';
+
+/**
+ * The Tightbeam user a person from a per-person link acts as. Only REST human
+ * send carries another user's posts, so without it the person acts as before.
+ */
+export function actingChatUser(target: ChatTarget): string | undefined {
+  return target.restHumanSendEnabled === true ? readBrowserChatPerson()?.id : undefined;
+}
+
+function chatSocketUrl(path: SocketPath, target: ChatTarget, user?: string): URL {
   const url = new URL(`/__chat${path}`, window.location.origin);
+  if (user) url.searchParams.set(CHAT_USER_PARAMETER, user);
   if (path !== '/ws') url.searchParams.set('protocolVersion', '2');
   url.searchParams.set('gateway', target.gateway);
   if (path !== '/ws/work-changes') url.searchParams.set('sessionKey', target.sessionKey);
@@ -22,16 +36,20 @@ function chatSocketUrl(path: SocketPath, target: ChatTarget): URL {
 
 /** The Chat service owns its provisioned Gateway credential and auth frames. */
 export function browserHost(target: ChatTarget): Public019Host {
-  const identity: HostIdentity = { principalKey: target.principalKey, deviceId: target.deviceId };
+  const user = actingChatUser(target);
+  const identity: HostIdentity = { principalKey: user ?? target.principalKey, deviceId: target.deviceId };
   const currentIdentity = (): HostIdentity => {
     if (target.restHumanSendEnabled !== true) return identity;
-    const submitter = normalizeSubmitterAttribution(target.submitter, readBrowserRememberedSubmitterDisplayName());
+    // A person opened from a per-person link posts as that person, ahead of tailnet attribution.
+    const person = readBrowserChatPerson();
+    const submitter = person ? personSubmitter(person, readBrowserRememberedSubmitterDisplayName())
+      : normalizeSubmitterAttribution(target.submitter, readBrowserRememberedSubmitterDisplayName());
     return submitter ? Object.freeze({ ...identity, submitter }) : identity;
   };
 
   function open(path: SocketPath, signal: AbortSignal): Promise<Public019Channel> {
     const human = path === '/ws';
-    const socket = new WebSocket(chatSocketUrl(path, target));
+    const socket = new WebSocket(chatSocketUrl(path, target, user));
     return new Promise((resolve, reject) => {
       let ready = false;
       let authenticated = false;
@@ -109,11 +127,14 @@ export function browserHost(target: ChatTarget): Public019Host {
     });
   }
 
+  // A person acting as their own user keeps their own read marker. A person who
+  // cannot (REST human send off) would share the owner's, so they keep none.
+  const ownsReadMarker = Boolean(user) || !readBrowserChatPerson();
   return {
     currentIdentity,
-    ...(target.readMarkerRoute ? {
+    ...(target.readMarkerRoute && ownsReadMarker ? {
       readMarkerRoute: target.readMarkerRoute,
-      readMarkerOperatorPrincipalKey: target.principalKey,
+      readMarkerOperatorPrincipalKey: identity.principalKey,
     } : {}),
     fetch: (input, init) => {
       let url: URL;
@@ -129,6 +150,7 @@ export function browserHost(target: ChatTarget): Public019Host {
       url.searchParams.set('gateway', target.gateway);
       const headers = new Headers(init?.headers);
       headers.delete('authorization');
+      if (user) headers.set(CHAT_USER_HEADER, encodeURIComponent(user));
       return fetch(url, {
         ...init,
         headers,
@@ -141,4 +163,23 @@ export function browserHost(target: ChatTarget): Public019Host {
     ...(target.workItemPillsEnabled === true
       ? { openAuthenticatedWorkChanges: (signal: AbortSignal) => open('/ws/work-changes', signal) } : {}),
   };
+}
+
+/** The existing Tightbeam users, as the Gateway lists them. Chat never makes users. */
+export async function listChatUsers(host: Pick<Public019Host, 'fetch'>): Promise<string[]> {
+  const response = await host.fetch('/__chat/api/users', { cache: 'no-store' });
+  if (!response.ok) throw new Error(`Couldn't load Tightbeam users (HTTP ${response.status}).`);
+  const body: unknown = await response.json().catch(() => undefined);
+  const items = body && typeof body === 'object' ? (body as { items?: unknown }).items : undefined;
+  if (!Array.isArray(items)) throw new Error("Couldn't load Tightbeam users (unreadable reply).");
+  return items.flatMap(item => item && typeof item === 'object' && typeof (item as { userId?: unknown }).userId === 'string'
+    ? [(item as { userId: string }).userId] : []);
+}
+
+/** Whether a Tightbeam user exists; a failure other than "not found" is thrown. */
+export async function chatUserExists(host: Pick<Public019Host, 'fetch'>, userId: string): Promise<boolean> {
+  const response = await host.fetch(`/__chat/api/users/${encodeURIComponent(userId)}`, { cache: 'no-store' });
+  if (response.status === 404) return false;
+  if (!response.ok) throw new Error(`Couldn't check this person's Tightbeam user (HTTP ${response.status}).`);
+  return true;
 }

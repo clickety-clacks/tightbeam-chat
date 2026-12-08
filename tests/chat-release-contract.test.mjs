@@ -36,7 +36,7 @@ describe('release contract', () => {
     const current = readChatContract(read, sources());
     expect(current.supportedVersions).toEqual(['0.1.16', '0.1.17']);
     expect(current.routes).toEqual([
-      '/__chat/agent/dispatch', '/__chat/gateway/version', '/__chat/summaries', '/__chat/upload',
+      '/__chat/agent/dispatch', '/__chat/api/users', '/__chat/gateway/version', '/__chat/summaries', '/__chat/upload',
       '/__chat/version', '/__chat/ws', '/__chat/ws/changes', '/__chat/ws/work-changes',
     ]);
     expect(current.envKeys).toEqual(expect.arrayContaining([
@@ -45,7 +45,7 @@ describe('release contract', () => {
     ]));
     expect(current.storageKeys).toEqual([
       'tb-chat-work-items-hidden', 'tb-chat:dismissed-prompt:',
-      'tightbeam-chat.release-notes.seen-version', 'tightbeam-chat.submitter.display-name',
+      'tightbeam-chat.person', 'tightbeam-chat.release-notes.seen-version', 'tightbeam-chat.submitter.display-name',
     ]);
     // Every key the source declares has a stored value held true by the browser storage test.
     for (const key of current.storageKeys) {

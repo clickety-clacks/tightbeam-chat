@@ -19,10 +19,16 @@ const target = {
   deviceId: 'chat_abc123',
 };
 
-function unavailableGatewayFetch(configuration: typeof target, status = 500) {
+function unavailableGatewayFetch(configuration: typeof target, status = 500, users = ['alice-7f3c01']) {
   return vi.fn<typeof fetch>(async (input) => {
     const url = new URL(String(input), window.location.href);
     if (url.pathname === '/chat-config.json') return jsonResponse(configuration);
+    const user = /^\/__chat\/api\/users\/([^/]+)$/.exec(url.pathname);
+    if (user) {
+      const userId = decodeURIComponent(user[1]);
+      return users.includes(userId) ? jsonResponse({ item: { userId, isAdmin: true } })
+        : jsonResponse({ error: { code: 'not_found' } }, false, 404);
+    }
     const body = status === 503 ? { error: { code: 'chat_gateway_unavailable' } } : {};
     return jsonResponse(body, false, status);
   });
@@ -57,6 +63,164 @@ describe('runtime-configured browser entry', () => {
     expect(request.searchParams.get('gateway')).toBe(target.gateway);
     expect(fetchMock.mock.calls.some(([input]) =>
       new URL(String(input), window.location.href).pathname.endsWith('/turns'))).toBe(false);
+  });
+
+  it('never opens a link person as the owner when this Chat cannot act as their user', async () => {
+    window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'alice-7f3c01', displayName: 'Alice',
+      gateway: target.gateway, sessionKey: target.sessionKey }));
+    const ownerRequests = (fetchMock: ReturnType<typeof unavailableGatewayFetch>) =>
+      fetchMock.mock.calls.filter(([input]) => String(input).includes('/__chat/'));
+    try {
+      const sockets: string[] = [];
+      vi.stubGlobal('WebSocket', class extends InertWebSocket { constructor(url: string) { super(); sockets.push(String(url)); } });
+      // REST human send off, whether unset or explicitly false for the pinned Gateway.
+      for (const configuration of [target, { ...target, restHumanSendEnabled: false }]) {
+        const fetchMock = unavailableGatewayFetch(configuration as typeof target);
+        vi.stubGlobal('fetch', fetchMock);
+        const view = render(<RuntimeEntry />);
+        const alert = await screen.findByRole('alert');
+        expect(alert.textContent).toContain("as Alice's own Tightbeam user, and this Chat can't do that yet");
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(screen.queryByRole('textbox', { name: /message to/i })).toBeNull();
+        expect(screen.queryByRole('status')).toBeNull();
+        // No adapter: no Chat-service request and no socket was made as the owner.
+        expect(ownerRequests(fetchMock)).toEqual([]);
+        expect(sockets).toEqual([]);
+        view.unmount();
+      }
+
+      // With REST human send on, the same person opens as their own user.
+      vi.stubGlobal('fetch', unavailableGatewayFetch({ ...target, restHumanSendEnabled: true } as typeof target));
+      render(<RuntimeEntry />);
+      expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
+      expect(screen.queryByText(/can't do that yet/)).toBeNull();
+    } finally {
+      window.localStorage.clear();
+    }
+  });
+
+  it('opens the owner normally when no person link is held, with REST human send off', async () => {
+    vi.stubGlobal('WebSocket', InertWebSocket);
+    vi.stubGlobal('fetch', unavailableGatewayFetch(target));
+    render(<RuntimeEntry />);
+    expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
+    expect(screen.queryByText(/can't do that yet/)).toBeNull();
+  });
+
+  it('keeps a person from a link on the conversation the link was made for', async () => {
+    window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'alice-7f3c01', displayName: 'Alice',
+      gateway: target.gateway, sessionKey: target.sessionKey }));
+    window.history.replaceState({}, '', `/?${new URLSearchParams([['gateway', target.gateway], ['session', 'agent:another']])}`);
+    try {
+      const fetchMock = unavailableGatewayFetch({ ...target, restHumanSendEnabled: true } as typeof target);
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('WebSocket', InertWebSocket);
+      render(<RuntimeEntry />);
+      expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
+      await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => new URL(String(input), window.location.href).pathname ===
+        `/__chat/api/sessions/${encodeURIComponent(target.sessionKey)}`)).toBe(true));
+      expect(fetchMock.mock.calls.some(([input]) => String(input).includes(encodeURIComponent('agent:another')))).toBe(false);
+      expect(screen.queryByRole('link', { name: 'Open the configured conversation' })).toBeNull();
+    } finally {
+      window.localStorage.clear();
+    }
+  });
+
+  it('rejects an incomplete or invalid person link visibly, keeps the saved pin and opens no conversation', async () => {
+    const { adoptBrowserPersonLink } = await import('../examples/browserPerson');
+    const stored = { id: 'alice-7f3c01', displayName: 'Alice', gateway: target.gateway, sessionKey: target.sessionKey };
+    const incomplete = [
+      [['person', 'mallory-000001'], ['name', 'Mallory']],
+      [['gateway', target.gateway], ['person', 'mallory-000001'], ['name', 'Mallory']],
+      [['session', 'agent:another'], ['person', 'mallory-000001'], ['name', 'Mallory']],
+      [['gateway', target.gateway], ['session', 'agent:another'], ['session', 'agent:third'], ['person', 'mallory-000001']],
+      [['gateway', target.gateway], ['gateway', 'https://other.example'], ['session', 'agent:another'], ['person', 'mallory-000001']],
+      // Complete-looking links whose gateway is not a bare HTTP(S) origin, or whose session is blank.
+      ...['https://gateway.example:8443/path', 'ftp://gateway.example', 'https://user:secret@gateway.example',
+        'https://gateway.example/?x=1', 'not a url'].map(gateway =>
+        [['gateway', gateway], ['session', target.sessionKey], ['person', 'mallory-000001'], ['name', 'Mallory']]),
+      [['gateway', target.gateway], ['session', '   '], ['person', 'mallory-000001'], ['name', 'Mallory']],
+    ];
+    for (const params of incomplete) {
+      window.localStorage.setItem('tightbeam-chat.person', JSON.stringify(stored));
+      const search = `?${new URLSearchParams(params)}`;
+      window.history.replaceState({}, '', `/${search}`);
+      const fetchMock = unavailableGatewayFetch(target);
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('WebSocket', InertWebSocket);
+      try {
+        adoptBrowserPersonLink();
+        expect(window.location.search).toBe(search);
+        expect(JSON.parse(window.localStorage.getItem('tightbeam-chat.person')!)).toEqual(stored);
+        const view = render(<RuntimeEntry />);
+        expect(await screen.findByText('This Chat link is invalid. Its requested target was not selected.')).toBeTruthy();
+        expect(screen.getByRole('link', { name: 'Open your conversation' }).getAttribute('href')).toBe('/');
+        expect(screen.queryByRole('textbox', { name: /message to/i })).toBeNull();
+        expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/__chat/api/sessions/'))).toBe(false);
+        expect(JSON.parse(window.localStorage.getItem('tightbeam-chat.person')!)).toEqual(stored);
+        view.unmount();
+      } finally {
+        window.localStorage.clear();
+      }
+    }
+  });
+
+  it('keeps a person whose link could not be saved on the linked conversation, as that person', async () => {
+    const { holdTabChatPerson, readPersonLink } = await import('../src/personLink');
+    const search = `?${new URLSearchParams([['gateway', target.gateway], ['session', target.sessionKey],
+      ['person', 'alice-7f3c01'], ['name', 'Alice']])}`;
+    window.history.replaceState({}, '', `/${search}`);
+    holdTabChatPerson(readPersonLink(search).person);
+    try {
+      const fetchMock = unavailableGatewayFetch({ ...target, restHumanSendEnabled: true, readMarkerRoute: 'gateway-configured-user' } as typeof target);
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('WebSocket', InertWebSocket);
+      render(<RuntimeEntry />);
+      expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
+      expect(screen.queryByText(/This Chat link is invalid/)).toBeNull();
+      await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => new URL(String(input), window.location.href).pathname ===
+        `/__chat/api/sessions/${encodeURIComponent(target.sessionKey)}`)).toBe(true));
+      // Every Chat request names the person's own Tightbeam user.
+      const chatCalls = fetchMock.mock.calls.filter(([input]) => String(input).includes('/__chat/'));
+      expect(chatCalls.length).toBeGreaterThan(0);
+      for (const [, init] of chatCalls) expect(new Headers(init?.headers).get('x-tightbeam-chat-user')).toBe('alice-7f3c01');
+    } finally {
+      holdTabChatPerson(undefined);
+    }
+  });
+
+  it('tells a person the Gateway answered not found for their user, rather than that the conversation is gone', async () => {
+    window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'bo', displayName: 'Bo',
+      gateway: target.gateway, sessionKey: target.sessionKey }));
+    try {
+      vi.stubGlobal('fetch', unavailableGatewayFetch({ ...target, restHumanSendEnabled: true } as typeof target, 404, ['bo']));
+      vi.stubGlobal('WebSocket', InertWebSocket);
+      render(<RuntimeEntry />);
+      expect(await screen.findByText(/Tightbeam answered “not found” when the user “bo” opened this conversation/)).toBeTruthy();
+      expect(screen.queryByText('This conversation no longer exists.')).toBeNull();
+    } finally {
+      window.localStorage.clear();
+    }
+  });
+
+  it('tells a person whose link names no Tightbeam user to ask for one, and never opens the conversation as the owner', async () => {
+    window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'carol-33cc44', displayName: 'Carol',
+      gateway: target.gateway, sessionKey: target.sessionKey }));
+    try {
+      const fetchMock = unavailableGatewayFetch({ ...target, restHumanSendEnabled: true } as typeof target);
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('WebSocket', InertWebSocket);
+      render(<RuntimeEntry />);
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain("Carol isn't a Tightbeam user yet");
+      expect(alert.textContent).toContain('add the user “carol-33cc44” in Tightbeam');
+      expect(screen.queryByRole('textbox', { name: /message to/i })).toBeNull();
+      expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/__chat/api/sessions/'))).toBe(false);
+      // Chat only reads users; it never asks the Gateway to make one.
+      expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/agent/dispatch'))).toBe(false);
+    } finally {
+      window.localStorage.clear();
+    }
   });
 
   it('keeps Chat available and reports a local routing error when a linked target has no mapping', async () => {

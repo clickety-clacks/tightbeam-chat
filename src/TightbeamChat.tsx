@@ -26,6 +26,7 @@ import { appendWorkItemId, isWorkItemId } from './workItemId';
 import { CHAT_RELEASE_VERSION, RELEASE_NOTES, recordSeenReleaseVersion, releaseNotesForBuild, unseenReleaseNotes } from './releaseNotes';
 import { MarkdownImagePreview, MessageAttachments } from './MessageAttachments';
 import { isSettingsCommand } from './settingsCommand';
+import type { PersonLinkTarget } from './personLink';
 import { stripProvenanceMarkup } from './displayText';
 import { projectTurnEvents } from './turnEvents';
 import './style.css';
@@ -48,6 +49,17 @@ export interface TightbeamChatProps {
   readonly configuredConversationHref?: string;
   /** Enables canonical submitter labels once the compatible Gateway contract is available. */
   readonly submitterAttributionEnabled?: boolean;
+  /**
+   * The page address and conversation that per-person links open. When set with submitter
+   * attribution, Settings offers "Share with a person", which mints a link naming that person.
+   */
+  readonly personLinkTarget?: PersonLinkTarget;
+  /**
+   * What to say when the Gateway answers that the conversation was not found. A host acting
+   * as someone other than the conversation's owner sets it, because for them the Gateway's
+   * "not found" may mean the conversation isn't open to them rather than that it is gone.
+   */
+  readonly sessionNotFoundText?: string;
   /**
    * Pins the reader's prompts by scroll position: each one shortens as it scrolls under
    * the pin line, fades to its summary and is pushed off by the next. Unfinished; off by
@@ -1415,6 +1427,8 @@ interface ChatRecoverySnapshot {
   hasReadingPosition: boolean;
 }
 
+const SESSION_NOT_FOUND_TEXT = 'This conversation no longer exists.';
+
 const Composer = forwardRef<ComposerHandle, {
   runtime: ChatRuntime;
   state: RuntimeState;
@@ -1423,7 +1437,9 @@ const Composer = forwardRef<ComposerHandle, {
   suppressStatus: boolean;
   onSettings: () => void;
   onSubmitted: () => void;
-}>(function Composer({ runtime, state, recoverySnapshot, agentName, suppressStatus, onSettings, onSubmitted }, ref) {
+  sessionNotFoundText: string;
+}>(function Composer({ runtime, state, recoverySnapshot, agentName, suppressStatus, onSettings, onSubmitted,
+  sessionNotFoundText }, ref) {
   const [draft, setDraft] = useState(recoverySnapshot.draft);
   const [attachments, setAttachments] = useState<readonly DraftAttachment[]>([]);
   const [acquisitionError, setAcquisitionError] = useState<ComposerIssue | null>(null);
@@ -2093,8 +2109,8 @@ const Composer = forwardRef<ComposerHandle, {
           <button type="button" aria-label="Close connection details" onClick={closeStatusPopup}>×</button>
         </div>
         {retryingConversationSnapshot && <p>Reconnecting…</p>}
-        {!retryingConversationSnapshot && state.sessionError && <p>Session details: {formatVisibleIds(state.sessionError)}</p>}
-        {!retryingConversationSnapshot && state.sessionNotFound && <p>This conversation no longer exists.</p>}
+        {!retryingConversationSnapshot && state.sessionError && !state.sessionNotFound && <p>Session details: {formatVisibleIds(state.sessionError)}</p>}
+        {!retryingConversationSnapshot && state.sessionNotFound && <p>{sessionNotFoundText}</p>}
         {!retryingConversationSnapshot && state.conversationError && <p>Conversation history: {formatVisibleIds(state.conversationError)}</p>}
         {!retryingConversationSnapshot && state.liveError && <p>Connection: {formatVisibleIds(state.liveError)}</p>}
         {state.historyError && <p>Earlier messages: {formatVisibleIds(state.historyError)}</p>}
@@ -2442,7 +2458,7 @@ const KEYBOARD_MIN_CONTRACTION = 150;
 const KEYBOARD_SETTLE_MS = 1000;
 
 function ChatBody({ runtime, renderMessage, className, hostBridge, configuredConversationHref, activitySummaries,
-  submitterAttributionEnabled, scrollPinnedPrompts, longPromptClamp,
+  submitterAttributionEnabled, personLinkTarget, sessionNotFoundText = SESSION_NOT_FOUND_TEXT, scrollPinnedPrompts, longPromptClamp,
   recoverySnapshot }: {
   activitySummaries?: ActivitySummaryTransport;
   runtime: ChatRuntime;
@@ -2451,6 +2467,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   hostBridge: HostComposerBridge | null;
   configuredConversationHref?: string;
   submitterAttributionEnabled?: boolean;
+  personLinkTarget?: PersonLinkTarget;
+  sessionNotFoundText?: string;
   scrollPinnedPrompts?: boolean;
   longPromptClamp?: boolean;
   recoverySnapshot: ChatRecoverySnapshot;
@@ -3526,7 +3544,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     state.liveConnectionState === 'reconnecting');
   const terminalNotice = state.status === 'unauthorized' ? 'Chat is no longer authorized. The message was not sent.'
     : state.status === 'unsupported' ? 'This conversation is not supported.'
-    : state.sessionNotFound ? 'This conversation no longer exists.' : undefined;
+    : state.sessionNotFound ? sessionNotFoundText : undefined;
   const noticeText = terminalNotice ?? (reconnecting ? 'Reconnecting…'
     : state.loadingOlder && historyDetails.length === 0 ? 'Loading earlier messages…'
     : historyDetails.length ? "Some history couldn't load"
@@ -3917,20 +3935,23 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     </button>}
     {!host.composerHidden && <Composer ref={composer} runtime={runtime} state={state}
       recoverySnapshot={recoverySnapshot} agentName={agentName}
-      suppressStatus={host.optedIn} onSettings={openSettings} onSubmitted={reading.scrollToLatest} />}
+      suppressStatus={host.optedIn} onSettings={openSettings} onSubmitted={reading.scrollToLatest}
+      sessionNotFoundText={sessionNotFoundText} />}
     {runtime.workItemPills && <WorkItems pills={runtime.workItemPills.pills} transport={runtime.workItemPills.transport}
       folded={workItemsFolded} fetchFailed={!showOutageNotice && state.workItemPillsFetchFailed} onShown={setWorkItemsShown}
       openId={workItemOpen ? openedWorkItem.id : undefined} onOpen={openWorkItem} onClose={closeWorkItem}
       onInsert={!host.composerHidden || (host.draftInsertRequested && host.ready) ? insertWorkItemId : undefined} />}
     {overlay && <ReleaseNotesDialog overlay={overlay} entries={bundledNotes} onClose={closeOverlay}
       onOpenReleaseNotes={openReleaseNotes} onBack={backToSettings}
-      submitterAttributionEnabled={submitterAttributionEnabled === true} />}
+      submitterAttributionEnabled={submitterAttributionEnabled === true}
+      personLinkTarget={submitterAttributionEnabled === true ? personLinkTarget : undefined} />}
   </section></WorkItemLinkContext.Provider></ActivitySummaryProvider>;
 }
 
 /** One host-selected session. Changing selection/identity disposes the old runtime. */
 export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage, className,
-  configuredConversationHref, submitterAttributionEnabled, scrollPinnedPrompts, longPromptClamp }: TightbeamChatProps) {
+  configuredConversationHref, submitterAttributionEnabled, personLinkTarget, sessionNotFoundText, scrollPinnedPrompts,
+  longPromptClamp }: TightbeamChatProps) {
   const key = `${sessionKey}\u0000${identityKey || ''}`;
   const recoverySnapshot = useRef<ChatRecoverySnapshot>({ key, draft: '', editRevision: 0,
     submittedRevisions: new Map(), scrollTop: 0, followLatest: true, hasReadingPosition: false });
@@ -3983,7 +4004,9 @@ export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage,
   </section>}>
     <ChatBody key={key} runtime={opened.runtime} renderMessage={renderMessage}
       className={className} hostBridge={hostBridge} configuredConversationHref={configuredConversationHref}
-      submitterAttributionEnabled={submitterAttributionEnabled} scrollPinnedPrompts={scrollPinnedPrompts === true}
+      submitterAttributionEnabled={submitterAttributionEnabled} personLinkTarget={personLinkTarget}
+      {...(sessionNotFoundText ? { sessionNotFoundText } : {})}
+      scrollPinnedPrompts={scrollPinnedPrompts === true}
       longPromptClamp={longPromptClamp === true}
       activitySummaries={adapter.activitySummaries} recoverySnapshot={recoverySnapshot.current} />
   </TranscriptRenderBoundary>;
