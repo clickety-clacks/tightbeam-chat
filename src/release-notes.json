@@ -1,5 +1,28 @@
 [
   {
+    "version": "v0.1.144",
+    "items": [
+      {
+        "title": "Mentioned work items lead the strip",
+        "description": "A pill whose work item is mentioned in a loaded message moves to the front of the work item strip, newest message first and in the order the message mentions them. The strip scrolls back to its start only when the leading pill changes, and never while you are touching it. Screen readers name the strip Work items."
+      },
+      {
+        "title": "Pills show when work is waiting",
+        "description": "Work item pills show Waiting when the work waits on an agent, an event or a time, and Waiting on you when it has a question for you, in the existing colors. Working now still takes precedence. Chat reads these from the work item list it already loads, with no extra reads. With Tightbeam versions that do not supply this information, pills keep their current states."
+      },
+      {
+        "title": "Open work item dialog updates as work changes",
+        "description": "Where Tightbeam reports work item changes as live events, an open work item dialog updates from them instead of re-reading every 30 seconds. With older Tightbeam versions it refreshes as before. The dialog looks the same."
+      },
+      {
+        "title": "Verification",
+        "description": "Verified in isolated test runs and CI, with keyboard focus checked in headless Chromium. Safari and physical devices were not tested."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.143",
     "items": [
       {
