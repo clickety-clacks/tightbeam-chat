@@ -143,6 +143,13 @@ export interface RecordEventPage {
 
 export type WorkItemCloseReason = 'completed' | 'canceled' | 'superseded';
 
+export interface WorkItemWaiting {
+  readonly agent: boolean;
+  readonly event: boolean;
+  readonly time: boolean;
+  readonly you: boolean;
+}
+
 /** The few work item fields Chat needs; never the body, counts or landings. */
 export interface WorkItemSummary {
   readonly id: string;
@@ -150,6 +157,10 @@ export interface WorkItemSummary {
   readonly state: string;
   readonly started: boolean;
   readonly activeTurnSeqs?: readonly number[];
+  /** A turn is running against the item or one of its cards. Absent on Gateways without it. */
+  readonly running?: boolean;
+  /** What the item waits on; `you` is a question to the reader. Absent on Gateways without it. */
+  readonly waiting?: WorkItemWaiting;
   readonly holders: readonly string[];
   readonly failReason: string | null;
   readonly closeReason?: WorkItemCloseReason;

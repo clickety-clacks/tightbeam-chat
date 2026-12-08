@@ -118,6 +118,39 @@ describe('work item pill routes', () => {
     expect(chat.seen).toHaveLength(3);
   });
 
+  it('passes running and what an item waits on, naming only whether a question waits on the reader', async () => {
+    const waits = (userIds, flags = {}) => ({ agent: false, event: false, time: false, userIds, ...flags });
+    const rows = [
+      { ...item, id: 'wi_a', running: false, waiting: waits([], { agent: true }) },
+      { ...item, id: 'wi_e', running: false, waiting: waits([], { event: true }) },
+      { ...item, id: 'wi_t', running: false, waiting: waits([], { time: true }) },
+      { ...item, id: 'wi_y', running: false, waiting: waits(['other-user', 'example-user']) },
+      { ...item, id: 'wi_o', running: true, waiting: waits(['other-user'], { agent: true }) },
+      { ...item, id: 'wi_l' },
+      { ...item, id: 'wi_x', running: 'yes', waiting: { agent: true } },
+    ];
+    const chat = await service((request, body) => {
+      if (body?.verb === 'work-item-get') return { body: { result: { workItem: rows[3], assignments: [] } } };
+      if (request.url.startsWith('/api/work-items/')) return { body: { item: rows[4] } };
+      return { body: { items: rows, page: { hasMoreBefore: false } } };
+    });
+    const flags = (you, set = {}) => ({ agent: false, event: false, time: false, you, ...set });
+    const expected = [
+      { ...projected, id: 'wi_a', running: false, waiting: flags(false, { agent: true }) },
+      { ...projected, id: 'wi_e', running: false, waiting: flags(false, { event: true }) },
+      { ...projected, id: 'wi_t', running: false, waiting: flags(false, { time: true }) },
+      { ...projected, id: 'wi_y', running: false, waiting: flags(true) },
+      { ...projected, id: 'wi_o', running: true, waiting: flags(false, { agent: true }) },
+      { ...projected, id: 'wi_l' },
+      { ...projected, id: 'wi_x' },
+    ];
+    expect((await chat.get('/__chat/api/sessions/agent%3Aexample/filed-work-items?limit=7')).body.items).toEqual(expected);
+    expect((await chat.get('/__chat/api/pills/work-item/wi_o')).body).toEqual({ item: expected[4] });
+    expect((await chat.get('/__chat/api/pills/cards/wi_y')).body).toEqual({ item: expected[3], cards: [] });
+    expect(JSON.stringify(expected)).not.toContain('other-user');
+    expect(chat.seen).toHaveLength(3);
+  });
+
   it('passes partial coverage and scanned cursors through the normal scoped list, even when no rows project', async () => {
     const chat = await service((request) => {
       const before = new URL(request.url, gatewayOrigin).searchParams.get('before');
