@@ -12,7 +12,7 @@ import { agoText, clockText, untilText } from './workItemTime';
 import { WorkItemSheetLive, type WorkItemSheetLiveReads, type WorkItemSheetLiveView } from './workItemSheetLive';
 import './workItemPills.css';
 
-type ShownState = WorkItemPillState | 'waiting' | 'you';
+type ShownState = WorkItemPillState;
 
 const words: Readonly<Record<ShownState, string>> = {
   'not-started': 'No direct assignment', held: 'Assigned', working: 'Working now', 'between-hands': 'Between hands', done: 'Closed',

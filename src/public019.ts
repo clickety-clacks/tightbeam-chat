@@ -1,4 +1,4 @@
-import type { FiledWorkItemPage, SessionRecordEvent, RecordEventPage, WorkItemSummary } from './types';
+import type { FiledWorkItemPage, SessionRecordEvent, RecordEventPage, WorkItemSummary, WorkItemWaiting } from './types';
 import {
   AuthorizationError,
   AttachmentUploadError,
@@ -375,6 +375,13 @@ export function decodeRecordEvent(value: unknown, sessionKey: string): SessionRe
   });
 }
 
+function waitingFlags(value: unknown): { readonly waiting: WorkItemWaiting } | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { agent, event, time, you } = value as Record<string, unknown>;
+  return typeof agent === 'boolean' && typeof event === 'boolean' && typeof time === 'boolean' && typeof you === 'boolean'
+    ? { waiting: Object.freeze({ agent, event, time, you }) } : undefined;
+}
+
 export function decodeWorkItemSummary(value: unknown): WorkItemSummary {
   const row = record(value);
   const state = requiredString(row, 'state');
@@ -384,6 +391,8 @@ export function decodeWorkItemSummary(value: unknown): WorkItemSummary {
     ...(Array.isArray(row.activeTurnSeqs) && row.activeTurnSeqs.length <= 32 &&
       row.activeTurnSeqs.every((seq, index, all) => Number.isSafeInteger(seq) && seq > 0 && (index === 0 || all[index - 1] < seq))
       ? { activeTurnSeqs: row.activeTurnSeqs } : {}),
+    ...(typeof row.running === 'boolean' ? { running: row.running } : {}),
+    ...(waitingFlags(row.waiting) ?? {}),
     ...(state === 'closed' && (closeReason === 'completed' || closeReason === 'canceled' || closeReason === 'superseded')
       ? { closeReason } : {}),
     holders: stringList(row.holders ?? [], 'work item holders'),

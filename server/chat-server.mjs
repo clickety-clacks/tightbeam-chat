@@ -293,7 +293,16 @@ const numberOrNull = (value) => Number.isFinite(value) ? value : null;
 const textOrNull = (value) => typeof value === 'string' && value ? value : null;
 const textList = (value) => Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
 
-function pillWorkItem(value) {
+// The Gateway's waiting names every user a question waits on; the browser only learns
+// whether one of them is the reader.
+function pillWaiting(value, principalKey) {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.userIds)) return undefined;
+  const { agent, event, time } = value;
+  if (typeof agent !== 'boolean' || typeof event !== 'boolean' || typeof time !== 'boolean') return undefined;
+  return { agent, event, time, you: Boolean(principalKey) && value.userIds.includes(principalKey) };
+}
+
+function pillWorkItem(value, principalKey) {
   if (!value || typeof value !== 'object' || typeof value.id !== 'string' || typeof value.title !== 'string') return undefined;
   return {
     id: value.id, title: value.title, state: textOrNull(value.state), started: value.started === true,
@@ -301,6 +310,8 @@ function pillWorkItem(value) {
     ...(Array.isArray(value.activeTurnSeqs) && value.activeTurnSeqs.length <= 32 &&
       value.activeTurnSeqs.every((seq, index, all) => Number.isSafeInteger(seq) && seq > 0 && (index === 0 || all[index - 1] < seq))
       ? { activeTurnSeqs: value.activeTurnSeqs } : {}),
+    ...(typeof value.running === 'boolean' ? { running: value.running } : {}),
+    ...(pillWaiting(value.waiting, principalKey) ? { waiting: pillWaiting(value.waiting, principalKey) } : {}),
     ...('closeReason' in value ? { closeReason: textOrNull(value.closeReason) } : {}),
     createdAt: numberOrNull(value.createdAt), rowVersion: numberOrNull(value.rowVersion),
   };
@@ -309,12 +320,12 @@ function pillWorkItem(value) {
 // Each read keeps only the fields a pill or its sheet shows. Prompts, bodies and
 // histories that the Gateway sends with them never reach the browser.
 const WORK_ITEM_PILL_PROJECTIONS = {
-  'work-item': (body) => {
-    const item = pillWorkItem(body.item);
+  'work-item': (body, principalKey) => {
+    const item = pillWorkItem(body.item, principalKey);
     return item && { item };
   },
-  cards: (body) => {
-    const item = pillWorkItem(body.result?.workItem);
+  cards: (body, principalKey) => {
+    const item = pillWorkItem(body.result?.workItem, principalKey);
     return item && Array.isArray(body.result.assignments) ? { item,
       cards: body.result.assignments.filter((card) => card && typeof card.id === 'string').map((card) => ({
         id: card.id, state: textOrNull(card.state), holderKey: textOrNull(card.holderKey),
@@ -857,10 +868,10 @@ function writeGatewayReply(response, reply) {
 }
 
 // Gateway rows are large; the browser needs only these fields.
-function filedWorkItemsReply(reply) {
+function filedWorkItemsReply(reply, principalKey) {
   if (reply.status !== 200) return reply;
   const value = JSON.parse(reply.body.toString('utf8'));
-  const items = value.items.map(pillWorkItem).filter(Boolean);
+  const items = value.items.map((item) => pillWorkItem(item, principalKey)).filter(Boolean);
   return { ...reply, body: Buffer.from(JSON.stringify({ items,
     oldestCursor: value.page?.oldestCursor ?? null, hasOlder: value.page?.hasMoreBefore === true,
     ...(value.page?.partial === true ? { partial: true } : {}) })) };
@@ -923,7 +934,7 @@ async function serviceHttp(request, response, runtime) {
       return;
     }
     if (target.kind === 'filed-work-items') {
-      writeGatewayReply(response, filedWorkItemsReply(await gatewayRequest(gateway, target.path)));
+      writeGatewayReply(response, filedWorkItemsReply(await gatewayRequest(gateway, target.path), runtime.principalKey));
       return;
     }
     if (target.kind === 'version' || target.kind === 'detail' || target.kind === 'transcript' || target.kind === 'read-marker') {

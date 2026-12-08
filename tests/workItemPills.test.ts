@@ -766,6 +766,60 @@ describe('states from the one read', () => {
   });
 });
 
+describe('waiting from the one read', () => {
+  const waits = (set: Partial<NonNullable<WorkItemSummary['waiting']>> = {}) =>
+    ({ agent: false, event: false, time: false, you: false, ...set });
+
+  it('paints Waiting on an agent, event or time and Waiting on you at first paint, with no extra reads', async () => {
+    const gateway = new FakeGateway([
+      summary(1, { running: false, waiting: waits({ agent: true }) }),
+      summary(2, { running: false, waiting: waits({ event: true }), holders: [] }),
+      summary(3, { running: false, waiting: waits({ time: true }), started: false, holders: [] }),
+      summary(4, { running: false, waiting: waits({ you: true, agent: true }) }),
+      summary(5, { running: false, waiting: waits() }),
+      summary(6),
+    ]);
+    gateways.push(gateway);
+    await gateway.load();
+    gateway.see(1, 2, 3, 4, 5, 6);
+    await pass(60_000);
+    expect(gateway.pills.getSnapshot().map((pill) => [pill.id, pill.state])).toEqual([
+      ['wi_6', 'held'], ['wi_5', 'held'], ['wi_4', 'you'], ['wi_3', 'waiting'], ['wi_2', 'waiting'], ['wi_1', 'waiting']]);
+    expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
+  });
+
+  it('lets a running turn outrank any wait, and a finished item keep its ending', async () => {
+    const gateway = new FakeGateway([
+      summary(1, { running: false, activeTurnSeqs: [11], waiting: waits({ you: true }) }),
+      summary(2, { running: true, waiting: waits({ agent: true, you: true }) }),
+      summary(3, { state: 'closed', running: false, waiting: waits({ you: true }) }),
+      summary(4, { state: 'iceboxed', running: false, waiting: waits({ time: true }) }),
+    ]);
+    gateways.push(gateway);
+    await gateway.load();
+    expect(gateway.pills.getSnapshot().map((pill) => [pill.id, pill.state])).toEqual([
+      ['wi_4', 'shelved'], ['wi_3', 'done'], ['wi_2', 'held'], ['wi_1', 'working']]);
+    gateway.see(1);
+    gateway.turn(11, 1, 'delivered');
+    await settle();
+    expect(gateway.pill(1).state).toBe('you');
+    expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
+  });
+
+  it('moves a pill into and out of waiting through the existing one-item reread', async () => {
+    const gateway = await strip(1, { running: false, waiting: waits() });
+    gateway.see(1);
+    gateway.change(1, { waiting: waits({ you: true }) });
+    await pass(5_000);
+    expect(gateway.pill(1)).toMatchObject({ state: 'you', stale: false });
+    await pass(115_000);
+    gateway.change(1, { waiting: waits() });
+    await pass(5_000);
+    expect(gateway.pill(1)).toMatchObject({ state: 'held', stale: false });
+    expect([gateway.pageReads, gateway.itemReads]).toEqual([1, ['wi_1', 'wi_1']]);
+  });
+});
+
 describe('changes', () => {
   it('marks a pill at once, never takes state from the notice, and reads it after five quiet seconds', async () => {
     const gateway = await strip(3);

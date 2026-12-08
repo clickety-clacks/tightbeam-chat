@@ -64,7 +64,8 @@ export interface WorkItemLiveTransport {
     signal: AbortSignal): Promise<WorkItemChangeConnection>;
 }
 
-export type WorkItemPillState = 'not-started' | 'held' | 'working' | 'between-hands' | 'done' | 'failed' | 'shelved';
+export type WorkItemPillState = 'not-started' | 'held' | 'working' | 'between-hands' | 'done' | 'failed' | 'shelved' |
+  'waiting' | 'you';
 
 export interface WorkItemPill {
   readonly id: string;
@@ -156,6 +157,10 @@ const finished: Readonly<Record<string, WorkItemPillState>> = { closed: 'done', 
 export function workItemBaseState(summary: WorkItemSummary): WorkItemPillState {
   const end = finished[summary.state];
   if (end) return end;
+  // Waiting means nothing is running on it; a running turn outranks any wait.
+  const waiting = summary.state === 'open' && summary.running !== true ? summary.waiting : undefined;
+  if (waiting?.you) return 'you';
+  if (waiting && (waiting.agent || waiting.event || waiting.time)) return 'waiting';
   if (summary.holders.length) return 'held';
   return summary.started ? 'between-hands' : 'not-started';
 }

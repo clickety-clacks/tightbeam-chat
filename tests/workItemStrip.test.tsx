@@ -577,6 +577,28 @@ describe('the sheet', () => {
     }
   });
 
+  it.each([
+    [{ agent: true }, 'waiting', 'Waiting'], [{ event: true }, 'waiting', 'Waiting'], [{ time: true }, 'waiting', 'Waiting'],
+    [{ you: true }, 'you', 'Waiting on you'],
+  ] as const)('paints %o from the strip read as %s with its existing label and no extra read', async (set, state, label) => {
+    const waiting = { agent: false, event: false, time: false, you: false, ...set };
+    const run = chat([decodeWorkItemSummary({ ...summary(1), running: false, waiting })]);
+    const pill = (await pills())[0];
+    expect(pill.dataset.state).toBe(state);
+    expect(pill.textContent).toBe(`Item 1${label}`);
+    expect(run.counts).toEqual({ page: 1 });
+  });
+
+  it('keeps a Gateway without waiting or running, or with unusable ones, on the earlier states', async () => {
+    const legacy = decodeWorkItemSummary({ ...summary(1), running: 'no', waiting: { agent: true, userIds: [] } });
+    expect(legacy).toEqual(summary(1));
+    const run = chat([legacy]);
+    const pill = (await pills())[0];
+    expect(pill.dataset.state).toBe('held');
+    expect(pill.textContent).toBe('Item 1Assigned');
+    expect(run.counts).toEqual({ page: 1 });
+  });
+
   it.each(['open', 'failed', 'iceboxed'])('ignores closure reasons for %s items', (state) => {
     expect(decodeWorkItemSummary({ ...summary(1, { state }), closeReason: 'canceled' }).closeReason).toBeUndefined();
   });
