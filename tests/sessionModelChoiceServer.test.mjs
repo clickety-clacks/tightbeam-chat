@@ -48,7 +48,7 @@ async function service({ credential = `${DEVICE_TOKEN}\n`, environment = {}, res
   cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
   await fs.writeFile(path.join(root, 'gateway.json'), JSON.stringify({ port: gatewayPort, cliToken: SERVICE_TOKEN }));
   const credentialFile = path.join(root, 'session-control-credential');
-  if (credential !== undefined) await fs.writeFile(credentialFile, credential, { mode: 0o600 });
+  if (credential !== null) await fs.writeFile(credentialFile, credential, { mode: 0o600 });
   const chat = createChatServer({ rootDir: root, publicDir: root, releaseInfo: { tag: 'v0.0.0', sourceCommit: 'x' },
     environment: { TIGHTBEAM_BASE_DIR: root, CHAT_PUBLIC_ORIGIN: CHAT_ORIGIN,
       CHAT_DEFAULT_GATEWAY_ORIGIN: `http://127.0.0.1:${gatewayPort}`, CHAT_DEFAULT_SESSION_KEY: SESSION,
@@ -75,7 +75,7 @@ async function service({ credential = `${DEVICE_TOKEN}\n`, environment = {}, res
 describe('session model choice routes', () => {
   it.each([
     ['unset', { CHAT_SESSION_CONTROL_DEVICE_CREDENTIAL_FILE: undefined }, `${DEVICE_TOKEN}\n`],
-    ['missing', {}, undefined],
+    ['missing', {}, null],
     ['empty', {}, '  \n'],
   ])('is off when the credential file is %s', async (_label, environment, credential) => {
     const chat = await service({ credential, environment });
