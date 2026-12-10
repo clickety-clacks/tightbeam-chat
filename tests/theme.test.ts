@@ -166,7 +166,7 @@ describe('Chat theme', () => {
     expect(viewport).toContain('gap: 1rem');
     expect(viewport).toContain('overflow-y: auto');
     expect(viewport).toContain(
-      '--tb-chat-viewport-padding-top: calc(max(clamp(1rem, 3.5vw, 2rem), var(--tb-chat-safe-area-top)) + var(--tb-chat-anchor-space, 0px))',
+      '--tb-chat-viewport-padding-top: calc(max(clamp(1rem, 3.5vw, 2rem), var(--tb-chat-safe-area-top), var(--tb-chat-pin-line, 0px)) + var(--tb-chat-anchor-space, 0px))',
     );
     expect(viewport).toContain('padding: var(--tb-chat-viewport-padding-top) var(--tb-chat-viewport-inline-padding)');
     const phone = componentCss.slice(componentCss.indexOf('@media (max-width: 540px)'));
