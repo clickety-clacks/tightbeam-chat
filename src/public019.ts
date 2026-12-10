@@ -1720,13 +1720,16 @@ export function createSessionModelChoiceTransport(
       });
       let value: Record<string, unknown> = {};
       try { value = record(await response.json()); }
-      catch { /* Reported below with the HTTP status. */ }
+      catch { /* An unreadable answer cannot confirm whether the change happened. */ }
       const error = value.error && typeof value.error === 'object' && !Array.isArray(value.error)
         ? value.error as Record<string, unknown> : value;
       const code = typeof error.code === 'string' && error.code ? error.code : undefined;
       const message = typeof error.message === 'string' && error.message ? error.message : undefined;
       if (response.ok && value.pending === true) return Object.freeze({ ok: false, pending: true,
         ...(code ? { code } : {}), ...(message ? { message } : {}) });
+      if (value.unconfirmed === true || (value.ok !== false && !(response.ok && value.ok === true) && !code)) {
+        return Object.freeze({ ok: false, unconfirmed: true, ...(code ? { code } : {}), ...(message ? { message } : {}) });
+      }
       if (response.ok && value.ok === true) return Object.freeze({ ok: true });
       return Object.freeze({ ok: false, code: code ?? `http-${response.status}`, ...(message ? { message } : {}) });
     },

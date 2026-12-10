@@ -1245,6 +1245,7 @@ type ModelChoicePhase =
   | { readonly kind: 'idle' }
   | { readonly kind: 'changing' }
   | { readonly kind: 'pending' }
+  | { readonly kind: 'unconfirmed' }
   | { readonly kind: 'sending' }
   | { readonly kind: 'send-failed' }
   | { readonly kind: 'not-changed'; readonly code?: string; readonly message?: string };
@@ -1300,6 +1301,11 @@ function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, promp
   const [phase, setPhase] = useState<ModelChoicePhase>(remembered?.phase ?? { kind: 'idle' });
   const [typed, setTyped] = useState('');
   const inFlight = useRef(false);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const labelId = useId();
   const inputId = useId();
   const remember = (next: Partial<ModelChoiceMemory>) => {
@@ -1351,9 +1357,17 @@ function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, promp
     let result: SessionControlResult;
     try {
       result = await choice.transport.controlSession(request);
-    } catch (error) {
+    } catch {
+      if (!active.current) return;
       inFlight.current = false;
-      update({ kind: 'not-changed', code: 'request_failed', message: errorReason(error) });
+      update({ kind: 'unconfirmed' });
+      return;
+    }
+    // A later human turn unmounts this chooser; its old prompt cannot continue afterward.
+    if (!active.current) return;
+    if (result.unconfirmed) {
+      inFlight.current = false;
+      update({ kind: 'unconfirmed' });
       return;
     }
     if (result.pending) {
@@ -1373,7 +1387,9 @@ function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, promp
     if (!sent) update({ kind: 'send-failed' });
   };
   const currentHarness = status?.harness ?? choice.sessionHarness;
-  const statusText = phase.kind === 'pending'
+  const statusText = phase.kind === 'unconfirmed'
+    ? 'Model change could not be confirmed. Your message has not been sent.'
+    : phase.kind === 'pending'
     ? 'Model change is awaiting confirmation. Your message has not been sent.'
     : phase.kind === 'changing' ? 'Changing model…'
     : phase.kind === 'sending' ? 'Model changed. Sending your message…'
@@ -2984,14 +3000,15 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     composer.current?.focusAtEnd();
   }, [hostBridge]);
   // A person's refused first model: offered only on the session's first prompt while it is the
-  // latest failed one, and only when the host supplies the transport. The status read and the
+  // latest human prompt, and only when the host supplies the transport. The status read and the
   // Gateway's user model switch decide the rest.
   const modelChoiceKey = useMemo(() => {
     if (!sessionModelChoice || state.hasOlder) return undefined;
     const first = bubbles.find(bubble => bubble.side === 'human' && bubble.record.sessionKey === state.sessionKey);
     if (!first || first.derived || !first.ownerScoped || !first.failureReason) return undefined;
-    const latestFailed = [...bubbles].reverse().find(bubble => bubble.failureReason);
-    return latestFailed === first ? first.key : undefined;
+    const latestHuman = [...bubbles].reverse().find(bubble =>
+      bubble.side === 'human' && bubble.record.sessionKey === state.sessionKey);
+    return latestHuman === first ? first.key : undefined;
   }, [sessionModelChoice, state.hasOlder, state.sessionKey, bubbles]);
   const modelChoiceMemory = useRef(new Map<string, ModelChoiceMemory>());
   const sessionHarness = state.session?.harness;

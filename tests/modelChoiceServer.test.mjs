@@ -167,6 +167,20 @@ describe('model choice dispatch', () => {
     expect(chat.seen).toHaveLength(1);
   });
 
+  it('reports a tune applied before a dropped answer as unconfirmed without retrying', async () => {
+    let selected;
+    const chat = await service({ respond: (request, body) => {
+      selected = body.params.model;
+      request.socket.destroy();
+      return { body: { result: { ok: true, projectionCommitted: true, applies: 'now' } } };
+    } });
+    const reply = await chat.dispatch(choice({ action: 'set_model', model: 'gpt-6-sol' }));
+    expect(selected).toBe('gpt-6-sol');
+    expect(reply.body).toEqual({ ok: false, unconfirmed: true, code: 'gateway_unavailable',
+      message: 'Model change could not be confirmed. Your message has not been sent.' });
+    expect(chat.seen).toHaveLength(1);
+  });
+
   it('is not ok when a successful reply does not say ok: true', async () => {
     const chat = await service({ respond: () => ({ body: { result: { ok: false, code: 'model_refused',
       message: 'Invalid model: gpt-6-sol' } } }) });
@@ -186,9 +200,9 @@ describe('model choice helpers', () => {
     [200, { result: { ok: true, projectionCommitted: true, applies: 'now' } }, { ok: true }],
     [200, { result: { ok: true, accepted: true, projectionCommitted: true, applies: 'next_turn' } }, { ok: true }],
     [200, { ok: true, result: { ok: false, code: 'refused' } }, { ok: false, code: 'refused' }],
-    [200, { result: { sessionKey: SESSION } }, { ok: false, code: 'http-200' }],
-    [200, { ok: 'true' }, { ok: false, code: 'http-200' }],
-    [500, { ok: true }, { ok: false, code: 'http-500' }],
+    [200, { result: { sessionKey: SESSION } }, { ok: false, unconfirmed: true, code: 'http-200', message: 'Model change could not be confirmed. Your message has not been sent.' }],
+    [200, { ok: 'true' }, { ok: false, unconfirmed: true, code: 'http-200', message: 'Model change could not be confirmed. Your message has not been sent.' }],
+    [500, { ok: true }, { ok: false, unconfirmed: true, code: 'http-500', message: 'Model change could not be confirmed. Your message has not been sent.' }],
     [409, { error: { code: 'session_busy', message: 'Busy.' } }, { ok: false, code: 'session_busy', message: 'Busy.' }],
     [400, { result: { ok: false, error: { code: 'bad', message: 'Bad.' } } }, { ok: false, code: 'bad', message: 'Bad.' }],
   ])('reduces a %s reply %j', (status, body, expected) => {
@@ -196,7 +210,7 @@ describe('model choice helpers', () => {
   });
 
   it('reduces an unreadable reply to its HTTP status', () => {
-    expect(modelChoiceReply(502, 'not json')).toEqual({ ok: false, code: 'http-502' });
+    expect(modelChoiceReply(502, 'not json')).toEqual({ ok: false, unconfirmed: true, code: 'http-502', message: 'Model change could not be confirmed. Your message has not been sent.' });
   });
 });
 

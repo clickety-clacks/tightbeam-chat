@@ -313,8 +313,47 @@ describe('choosing another model after a refused first model', () => {
     fireEvent.click(within(bubble).getByRole('button', { name: 'Use this model' }));
     const card = bubble.querySelector('.tb-chat-model-choice') as HTMLElement;
     await waitFor(() => expect(within(card).getByRole('status').textContent)
-      .toBe('Model not changed (request_failed): Network down'));
+      .toBe('Model change could not be confirmed. Your message has not been sent.'));
     expect(transport.submissions).toEqual([]);
+  });
+
+  it.each([false, true])('retires an old chooser when a newer human turn arrives (in flight=%s)', async (inFlight) => {
+    const transport = new FixtureTransport();
+    let events: ChangeCallbacks | undefined;
+    transport.openChanges = async (_key, callbacks) => { events = callbacks; return { close: () => {} }; };
+    firstTurnRefused(transport);
+    const choice = fakeChoice({ lastTurnError: refusal, harness: 'codex',
+      roleModelChoices: [{ model: 'gpt-6-sol' }] });
+    let settle!: (value: SessionControlResult) => void;
+    if (inFlight) choice.controlSession.mockImplementation(() => new Promise(resolve => { settle = resolve; }));
+    openChat(transport, choice.transport);
+    const bubble = await failedBubble();
+    const button = await within(bubble).findByRole('button', { name: /gpt-6-sol/ });
+    if (inFlight) fireEvent.click(button);
+    const newer = humanPrompt('newer-prompt', 3, 'Newer prompt');
+    transport.records = [...transport.records, newer];
+    await act(async () => { events!.onNotice({ operation: 'upsert', record: newer }); });
+    await screen.findByText('Newer prompt');
+    await waitFor(() => expect(within(bubble).queryByRole('button', { name: /gpt-6-sol/ })).toBeNull());
+    if (inFlight) await act(async () => { settle({ ok: true }); });
+    else fireEvent.click(button);
+    expect(transport.submissions).toEqual([]);
+    expect(choice.controlSession).toHaveBeenCalledTimes(inFlight ? 1 : 0);
+    expect(bubble.getAttribute('data-message-state')).toBe('failed');
+  });
+
+  it('shows an unconfirmed model change separately from the unsent prompt', async () => {
+    const transport = new FixtureTransport();
+    firstTurnRefused(transport);
+    const choice = fakeChoice({ lastTurnError: refusal, roleModelChoices: [{ model: 'm' }] },
+      { ok: false, unconfirmed: true, code: 'gateway_unavailable' });
+    openChat(transport, choice.transport);
+    const bubble = await failedBubble();
+    fireEvent.click(await within(bubble).findByRole('button', { name: 'm' }));
+    await waitFor(() => expect(within(bubble).getByRole('status').textContent)
+      .toBe('Model change could not be confirmed. Your message has not been sent.'));
+    expect(transport.submissions).toEqual([]);
+    expect(choice.controlSession).toHaveBeenCalledTimes(1);
   });
 
   it('offers nothing on a failed prompt that is not the session’s first', async () => {
