@@ -60,6 +60,8 @@ interface Props {
 
 // Match Chat's compact layout cutoff, but use the transcript's usable pane width.
 const NARROW_SUMMARY_WIDTH = 540;
+const MIN_PINNING_WIDTH = 400;
+const RESIZE_FADE_MS = 160;
 
 interface Target {
   readonly identity: string;
@@ -181,6 +183,8 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
   const [targets, setTargets] = useState<readonly Target[]>([]);
   const targetsRef = useRef(targets);
   const cards = useRef(new Map<string, CardElements>());
+  const wasSmall = useRef<boolean | undefined>(undefined);
+  const resizeTimer = useRef<number | undefined>(undefined);
   /** The pin line, in scrollport coordinates. */
   const pinLine = useRef(10);
   const promptsRef = useRef(prompts);
@@ -287,7 +291,58 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     }
   }, []);
 
-  const refresh = useCallback(() => {
+  const refresh = useCallback((): void => {
+    const box = viewport.current;
+    if (!box) return;
+    const small = box.clientWidth < MIN_PINNING_WIDTH;
+    if (small !== wasSmall.current) {
+      const resizing = wasSmall.current !== undefined;
+      wasSmall.current = small;
+      window.clearTimeout(resizeTimer.current);
+      delete box.dataset.pinResize;
+      const visibleSummary = Array.from(cards.current.values()).some(card => (card.ease ?? 0) > 0);
+      if (resizing && (!small || visibleSummary) && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        box.dataset.pinResize = small ? 'exit' : 'enter';
+        box.style.setProperty('--tb-chat-pin-resize-duration', `${RESIZE_FADE_MS}ms`);
+        resizeTimer.current = window.setTimeout(() => {
+          resizeTimer.current = undefined;
+          if (!small) {
+            delete box.dataset.pinResize;
+            box.style.removeProperty('--tb-chat-pin-resize-duration');
+          }
+          refreshRef.current();
+        }, RESIZE_FADE_MS);
+      } else {
+        box.style.removeProperty('--tb-chat-pin-resize-duration');
+      }
+    }
+    if (small) {
+      if (box.dataset.pinResize === 'exit' && resizeTimer.current !== undefined) return;
+      laid.current = [];
+      if (targetsRef.current.length) {
+        targetsRef.current = [];
+        setTargets(targetsRef.current);
+      }
+      // React may defer portal removal. Keep the outgoing card transparent and at
+      // its pin line until the layout effect runs after the last rail is detached.
+      if (cards.current.size) return;
+      delete box.dataset.pinResize;
+      box.style.removeProperty('--tb-chat-pin-resize-duration');
+      if (box.hasAttribute('data-pinned-prompts')) {
+        // The pin line can add top padding. Keep a scrolled transcript at its
+        // reading position in this frame, accounting for native scroll anchoring.
+        const content = box.scrollTop > 0 ? box.firstElementChild : null;
+        const top = content?.getBoundingClientRect().top;
+        box.removeAttribute('data-pinned-prompts');
+        box.style.removeProperty('--tb-chat-pin-line');
+        box.style.removeProperty('--tb-chat-pin-lines');
+        if (content && top !== undefined) {
+          const shift = content.getBoundingClientRect().top - top;
+          if (shift) box.scrollTop += shift;
+        }
+      }
+      return;
+    }
     measure();
     const wanted = wantedTargets();
     if (wanted !== targetsRef.current) {
@@ -295,7 +350,7 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       setTargets(wanted);
     }
     showPinned();
-  }, [measure, showPinned, wantedTargets]);
+  }, [measure, showPinned, viewport, wantedTargets]);
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
 
@@ -303,7 +358,7 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     remeasure: refresh,
     settledBottom: (scrollKey: string) => {
       const row = getRow(scrollKey);
-      if (!viewport.current || !row?.isConnected) return undefined;
+      if (!viewport.current || viewport.current.clientWidth < MIN_PINNING_WIDTH || !row?.isConnected) return undefined;
       const target = targetsRef.current.find(candidate => candidate.row === row);
       const elements = target && cards.current.get(target.identity);
       if (elements?.card && elements.filled !== undefined) return pinLine.current + elements.card.getBoundingClientRect().height;
@@ -321,6 +376,7 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     const box = viewport.current;
     if (!box) return;
     const onScroll = () => {
+      if (wasSmall.current) return;
       const wanted = wantedTargets();
       if (wanted !== targetsRef.current) {
         targetsRef.current = wanted;
@@ -359,6 +415,10 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
   useEffect(() => {
     const box = viewport.current;
     return () => {
+      window.clearTimeout(resizeTimer.current);
+      wasSmall.current = undefined;
+      box?.removeAttribute('data-pin-resize');
+      box?.style.removeProperty('--tb-chat-pin-resize-duration');
       box?.style.removeProperty('--tb-chat-pin-line');
       box?.style.removeProperty('--tb-chat-pin-lines');
       box?.removeAttribute('data-pinned-prompts');
