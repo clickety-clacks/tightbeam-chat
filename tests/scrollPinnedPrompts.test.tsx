@@ -474,6 +474,9 @@ describe('pinned prompt styles', () => {
   it('locks the top edge with one fixed cut of the transcript, and rounds it with layers the browser holds', () => {
     // A static shape on the scroller: it takes the pin line and nothing that changes with the scroll.
     expect(css).toContain('\n  .tb-chat-viewport[data-pinned-prompts] { clip-path: inset(var(--tb-chat-pin-line, 0px) 0 0 0); }');
+    // The cut never reaches the first row: the transcript's top padding is at least the pin line.
+    expect(rule('.tb-chat-viewport')).toContain('--tb-chat-viewport-padding-top: calc(max(clamp(1rem, 3.5vw, 2rem), ' +
+      'var(--tb-chat-safe-area-top), var(--tb-chat-pin-line, 0px)) + var(--tb-chat-anchor-space, 0px));');
     // The row keeps its surface and border colour as values and paints neither, nor its shadow.
     const row = rule('.tb-chat-bubble:has(> .tb-chat-pinned-rail)');
     expect(row).toContain('background-size: 0 0');
