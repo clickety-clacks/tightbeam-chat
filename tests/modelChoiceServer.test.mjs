@@ -156,7 +156,6 @@ describe('model choice dispatch', () => {
   it.each([
     { ok: true, accepted: true, changeId: 'queued-change-1', applies: 'after_turn', projectionCommitted: false },
     { ok: true, accepted: true, applies: 'after_turn', projectionCommitted: true },
-    { ok: true, accepted: true, applies: 'next_turn', projectionCommitted: true },
     { ok: true, accepted: true, applies: 'now', projectionCommitted: false },
     { ok: true },
   ])('keeps an accepted but unconfirmed tune pending: %j', async (result) => {
@@ -185,6 +184,7 @@ describe('model choice helpers', () => {
   it.each([
     [200, { ok: true, projectionCommitted: true, applies: 'now' }, { ok: true }],
     [200, { result: { ok: true, projectionCommitted: true, applies: 'now' } }, { ok: true }],
+    [200, { result: { ok: true, accepted: true, projectionCommitted: true, applies: 'next_turn' } }, { ok: true }],
     [200, { ok: true, result: { ok: false, code: 'refused' } }, { ok: false, code: 'refused' }],
     [200, { result: { sessionKey: SESSION } }, { ok: false, code: 'http-200' }],
     [200, { ok: 'true' }, { ok: false, code: 'http-200' }],
