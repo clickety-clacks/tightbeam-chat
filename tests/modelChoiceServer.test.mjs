@@ -50,7 +50,7 @@ async function service({ respond, environment = {} } = {}) {
     seen.push({ method: request.method, url: request.url, authorization: request.headers.authorization,
       body: text ? JSON.parse(text) : undefined });
     const reply = respond?.(request, text ? JSON.parse(text) : undefined) ?? (request.url.startsWith('/api/session-status')
-      ? { body: gatewayStatus } : { body: { result: { ok: true, projection_committed: true, applies: 'now', sessionKey: SESSION } } });
+      ? { body: gatewayStatus } : { body: { result: { ok: true, projectionCommitted: true, applies: 'now', sessionKey: SESSION } } });
     response.writeHead(reply.status ?? 200).end(JSON.stringify(reply.body));
   });
   const gatewayPort = await listen(gateway);
@@ -154,8 +154,10 @@ describe('model choice dispatch', () => {
   });
 
   it.each([
-    { ok: true, accepted: true, applies: 'after_turn', projection_committed: true },
-    { ok: true, accepted: true, applies: 'now', projection_committed: false },
+    { ok: true, accepted: true, changeId: 'queued-change-1', applies: 'after_turn', projectionCommitted: false },
+    { ok: true, accepted: true, applies: 'after_turn', projectionCommitted: true },
+    { ok: true, accepted: true, applies: 'next_turn', projectionCommitted: true },
+    { ok: true, accepted: true, applies: 'now', projectionCommitted: false },
     { ok: true },
   ])('keeps an accepted but unconfirmed tune pending: %j', async (result) => {
     const chat = await service({ respond: () => ({ body: { result } }) });
@@ -181,9 +183,8 @@ describe('model choice helpers', () => {
   });
 
   it.each([
-    [200, { ok: true, projection_committed: true, applies: 'now' }, { ok: true }],
-    [200, { result: { ok: true, projection_committed: true } }, { ok: true }],
-    [200, { result: { ok: true, projection_committed: true, applies: 'next_turn' } }, { ok: true }],
+    [200, { ok: true, projectionCommitted: true, applies: 'now' }, { ok: true }],
+    [200, { result: { ok: true, projectionCommitted: true, applies: 'now' } }, { ok: true }],
     [200, { ok: true, result: { ok: false, code: 'refused' } }, { ok: false, code: 'refused' }],
     [200, { result: { sessionKey: SESSION } }, { ok: false, code: 'http-200' }],
     [200, { ok: 'true' }, { ok: false, code: 'http-200' }],

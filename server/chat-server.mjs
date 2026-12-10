@@ -1054,7 +1054,7 @@ export function modelChoiceReply(status, bodyText) {
   const nested = plainObject(top.result) && 'ok' in top.result ? top.result : undefined;
   const source = nested ?? top;
   if (status >= 200 && status < 300 && source.ok === true) {
-    if (source.applies === 'after_turn' || source.projection_committed !== true) {
+    if (source.applies !== 'now' || source.projectionCommitted !== true) {
       return { ok: false, pending: true, code: 'tune_pending',
         message: 'Model change is awaiting confirmation. Your message has not been sent.' };
     }
