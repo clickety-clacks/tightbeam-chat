@@ -552,6 +552,37 @@ describe('conversation surface', () => {
     }
   });
 
+  it('marks wheel movement already applied before wheel delivery, once the viewport reports the scroll', () => {
+    const visibility = setDocumentVisibility('visible');
+    const sessionKey = 'read-marker-wheel';
+    const runtime = new FakeRuntime(sessionKey, { records: [row(sessionKey, 'message', 'Message', { seq: 1 })] });
+    const view = render(<TightbeamChat sessionKey={sessionKey} adapter={adapterFor(runtime)} />);
+    const viewport = screen.getByRole('log');
+    const layout = installViewportLayout(viewport, 2000);
+    try {
+      const mark = runtime.markReadPosition;
+      mark.mockClear();
+      layout.setScrollTop(1713);
+      fireEvent.scroll(viewport);
+      fireEvent.wheel(viewport, { deltaY: -400 });
+      fireEvent.scroll(viewport);
+      expect(mark).not.toHaveBeenCalled();
+      fireEvent(viewport, new Event('scrollend'));
+
+      layout.setScrollTop(1313);
+      fireEvent.wheel(viewport, { deltaY: -400 });
+      expect(mark).not.toHaveBeenCalled();
+      fireEvent.scroll(viewport);
+      expect(mark).toHaveBeenCalledTimes(1);
+      fireEvent.scroll(viewport);
+      expect(mark).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      layout.restore();
+      visibility.restore();
+    }
+  });
+
   it('does not mark a hidden conversation until it returns to visible Chat', () => {
     const visibility = setDocumentVisibility('hidden');
     const sessionKey = 'read-marker-visible-return';
