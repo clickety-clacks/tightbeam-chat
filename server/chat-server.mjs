@@ -1075,6 +1075,10 @@ export function modelChoiceReply(status, bodyText) {
   const error = plainObject(source.error) ? source.error : plainObject(top.error) ? top.error : source;
   const code = nonEmptyText(error.code) ? error.code : `http-${status}`;
   const message = nonEmptyText(error.message) ? error.message : undefined;
+  if (source.ok !== false && !nonEmptyText(error.code)) {
+    return { ok: false, unconfirmed: true, code,
+      message: 'Model change could not be confirmed. Your message has not been sent.' };
+  }
   return { ok: false, code, ...(message ? { message } : {}) };
 }
 
@@ -1091,7 +1095,8 @@ async function serviceModelChoice(response, gateway, path, value, runtime) {
     reply = await gatewayRequest(gateway, path, { method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': String(body.length) }, body });
   } catch {
-    jsonResponse(response, 502, { ok: false, code: 'gateway_unavailable' });
+    jsonResponse(response, 502, { ok: false, unconfirmed: true, code: 'gateway_unavailable',
+      message: 'Model change could not be confirmed. Your message has not been sent.' });
     return;
   }
   const result = modelChoiceReply(reply.status, reply.body.toString('utf8'));
