@@ -664,6 +664,8 @@ export interface SessionControlResult {
   readonly ok: boolean;
   /** Accepted, but application has not been confirmed. The retained prompt must stay unsent. */
   readonly pending?: boolean;
+  /** The request may have taken effect, but its answer was lost or unreadable. */
+  readonly unconfirmed?: boolean;
   readonly code?: string;
   readonly message?: string;
 }

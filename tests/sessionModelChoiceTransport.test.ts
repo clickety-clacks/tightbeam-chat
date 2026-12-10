@@ -13,8 +13,9 @@ function transportWith(reply: Response) {
 describe('the Gateway user model switch', () => {
   it.each([
     ['a features array naming it', { features: ['stale-turn-settlement-v1', 'userModelSwitch'] }, true],
-    ['a features object setting it true', { features: { userModelSwitch: true } }, true],
-    ['a top-level true', { version: '0.1.18', userModelSwitch: true }, true],
+    ['an unnegotiated features object', { features: { userModelSwitch: true } }, false],
+    ['an unnegotiated top-level true', { version: '0.1.18', userModelSwitch: true }, false],
+    ['an absent feature overriding a top-level true', { features: [], userModelSwitch: true }, false],
     ['today’s features array', { features: ['stale-turn-settlement-v1', 'transcript-filters-v1'] }, false],
     ['a features object setting it to a string', { features: { userModelSwitch: 'true' } }, false],
     ['a top-level string', { userModelSwitch: 'yes' }, false],
@@ -74,6 +75,17 @@ describe('the session model choice transport', () => {
     expect(await transport.controlSession({ sessionKey: 's', action: 'set_model', model: 'm' }))
       .toEqual({ ok: false, pending: true, code: 'tune_pending', message: 'Awaiting confirmation.' });
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves an unconfirmed change after an unreadable or dropped proxy answer', async () => {
+    for (const response of [
+      json({ ok: false, unconfirmed: true, code: 'gateway_unavailable' }, 502),
+      new Response('not json', { status: 200 }),
+    ]) {
+      const { transport } = transportWith(response);
+      expect(await transport.controlSession({ sessionKey: 's', action: 'set_model', model: 'm' }))
+        .toMatchObject({ ok: false, unconfirmed: true });
+    }
   });
 
   it('answers a refusal with its code and message', async () => {
