@@ -8,11 +8,11 @@
       },
       {
         "title": "Continue only after a confirmed model change",
-        "description": "Once the Gateway confirms the model change, Chat sends the original text once as a new message in the same conversation. A pending or refused change leaves the text unsent and shows its status. Chat never chooses another model on its own or automatically retries the refused prompt."
+        "description": "Once the Gateway confirms the model change, Chat sends the original text once as a new message in the same conversation. A pending, refused or unconfirmed change leaves the text unsent and shows its status. A newer accepted prompt retires the old choice, while the historical failure stays visible. Chat never chooses another model on its own or automatically retries the refused prompt."
       },
       {
         "title": "Gateway support and verification",
-        "description": "When the Gateway supplies the role's model choices but switching is unavailable, Chat shows the choices disabled and explains why. Unreadable session status or omitted model choices leave the usual failed turn unchanged. Isolated synthetic checks exercised the real Chat and Gateway HTTP paths with a synthetic display and harness. Real provider, device and installed-build acceptance remain unverified."
+        "description": "When the Gateway supplies the role's model choices but switching is unavailable, Chat shows the choices disabled and explains why. Unreadable session status or omitted model choices leave the usual failed turn unchanged. Isolated HTTP and UI checks used synthetic sessions, harnesses and Gateway fixtures. Real provider, device and installed-build acceptance remain unverified."
       }
     ],
     "compatibleTightbeam": ["0.1.16", "0.1.17"],
