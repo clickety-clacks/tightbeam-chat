@@ -100,6 +100,7 @@ export function useReadingPosition(
   const latestControlNavigation = useRef(false);
   const userScrollTimeout = useRef<number | undefined>(undefined);
   const manualScrollReported = useRef(false);
+  const wheelStartTop = useRef<number | undefined>(undefined);
   const onManualScrollRef = useRef(onManualScroll);
   onManualScrollRef.current = onManualScroll;
   const lastKnownScrollTop = useRef<number | undefined>(undefined);
@@ -443,6 +444,7 @@ export function useReadingPosition(
   };
   const clearUserScrollIntent = () => {
     userScrollIntent.current = false;
+    wheelStartTop.current = undefined;
     manualScrollReported.current = false;
     window.clearTimeout(userScrollTimeout.current);
     userScrollTimeout.current = undefined;
@@ -874,8 +876,10 @@ export function useReadingPosition(
     const readerInitiated = userScrollIntent.current;
     if (readerInitiated) latestControlNavigation.current = false;
     if (readerInitiated && heldPositionCount.current > 0) heldPositionScrollTop.current = box.scrollTop;
-    if (readerInitiated && !manualScrollReported.current && lastKnownScrollTop.current !== undefined &&
-        Math.abs(box.scrollTop - lastKnownScrollTop.current) >= 1) {
+    const previousTop = wheelStartTop.current ?? lastKnownScrollTop.current;
+    wheelStartTop.current = undefined;
+    if (readerInitiated && !manualScrollReported.current && previousTop !== undefined &&
+        Math.abs(box.scrollTop - previousTop) >= 1) {
       manualScrollReported.current = true;
       onManualScrollRef.current?.();
     }
@@ -969,6 +973,17 @@ export function useReadingPosition(
       following.current = isAtLatest(box);
     }
     capture();
+  };
+  const onWheel = (deltaY: number) => {
+    // A compositor scroll can already be visible when wheel is delivered.
+    // Keep its previous offset for the scroll event before interrupt captures the new one.
+    const previous = lastKnownScrollTop.current;
+    const top = viewport.current?.scrollTop;
+    if (previous !== undefined && top !== undefined && (top - previous) * Math.sign(deltaY) >= 1) {
+      wheelStartTop.current ??= previous;
+    }
+    interrupt();
+    if (deltaY !== 0) noteUserScroll();
   };
   const holdPosition = () => {
     // Older-page loading captures current intent; it must not turn an initial
@@ -1173,7 +1188,7 @@ export function useReadingPosition(
   }, []);
 
   return { viewport, content, registerRow, getRow, showLatest, hideLatestControl, unseenMessageCount, unseenButtonLabel,
-    hasUnseenButtonCount: unseenMessageCount > 0 && !unseenControlPrimed, setMessageRows, onScroll, interrupt,
+    hasUnseenButtonCount: unseenMessageCount > 0 && !unseenControlPrimed, setMessageRows, onScroll, onWheel, interrupt,
     holdPosition, preserveVisiblePosition, scrollBy, scrollToLatest, scrollToLatestFromControl, scrollToNextUnseen, arriveOwnMessages,
     noteUserScroll, reconcileViewportLayout, reconcileReducedMotionTopAnchor, getTopAnchoredPromptScrollKey };
 }
