@@ -238,6 +238,9 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
     return this.classList.contains('tb-chat-viewport') ? scrollHeight() : 40;
   });
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('tb-chat-viewport') ? 400 : 0;
+  });
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
     if (this.classList.contains('tb-chat-viewport')) return renderedViewportHeight();
     return this.classList.contains('tb-chat') && keyboardViewportSimulation ? viewportHeight : 300;

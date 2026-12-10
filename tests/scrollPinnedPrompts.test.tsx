@@ -302,6 +302,55 @@ describe('pinned prompt cards', () => {
     expect(seen('A')).toBe(true);
   });
 
+  it('leaves a folded canvas without pinning, then pins at the same scroll position when widened', () => {
+    const resizes = observeResizes();
+    const handle = createRef<ScrollPinnedPromptsHandle>();
+    paneWidth = 378;
+    mount({}, prompts, handle);
+    scrollTo(500);
+    expect(viewport.querySelector('.tb-chat-pinned-rail')).toBeNull();
+    expect(viewport.hasAttribute('data-pinned-prompts')).toBe(false);
+    expect(handle.current!.settledBottom('A')).toBeUndefined();
+    paneWidth = 400;
+    resizes.notify();
+    expect(seen('A')).toBe(true);
+    expect(viewport.dataset.pinResize).toBe('enter');
+    expect(viewport.style.getPropertyValue('--tb-chat-pin-lines')).toBe('1');
+  });
+
+  it('fades the active pin before removing its rail, and cancels removal if the pane widens', () => {
+    vi.useFakeTimers();
+    try {
+      const resizes = observeResizes();
+      const handle = createRef<ScrollPinnedPromptsHandle>();
+      mount({}, prompts, handle);
+      scrollTo(500);
+      paneWidth = 399;
+      resizes.notify();
+      expect(seen('A')).toBe(true);
+      expect(viewport.dataset.pinResize).toBe('exit');
+      expect(handle.current!.settledBottom('A')).toBeUndefined();
+      const duration = parseFloat(viewport.style.getPropertyValue('--tb-chat-pin-resize-duration'));
+      expect(duration).toBeGreaterThan(0);
+      act(() => vi.advanceTimersByTime(duration / 2));
+      paneWidth = 800;
+      resizes.notify();
+      act(() => vi.advanceTimersByTime(duration));
+      expect(seen('A')).toBe(true);
+      expect(viewport.dataset.pinResize).toBeUndefined();
+      paneWidth = 378;
+      resizes.notify();
+      act(() => vi.advanceTimersByTime(duration));
+      expect(viewport.querySelector('.tb-chat-pinned-rail')).toBeNull();
+      expect(rows.get('A')!.hasAttribute('data-pinned-prompt')).toBe(false);
+      expect(viewport.hasAttribute('data-pinned-prompts')).toBe(false);
+      scrollTo(1100);
+      expect(viewport.querySelector('.tb-chat-pinned-card')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('caps a narrow pane at one line and a wider one at two, and moves with the pin line', () => {
     const handle = createRef<ScrollPinnedPromptsHandle>();
     mount({}, prompts, handle);
@@ -414,6 +463,12 @@ describe('pinned prompt styles', () => {
     const source = readFileSync(resolve(import.meta.dirname, '../src/ScrollPinnedPrompts.tsx'), 'utf8');
     // Script writes one number per prompt and nothing that places, clips or animates.
     expect(source).not.toMatch(/\.animate\(|ScrollTimeline|cloneNode|clip-path|style\.(transform|top|left|height)\s*=/);
+  });
+
+  it('animates resize entry and exit in opposite directions', () => {
+    expect(rule('.tb-chat-viewport[data-pin-resize] .tb-chat-pinned-card')).toContain('transition: opacity');
+    expect(rule('.tb-chat-viewport[data-pin-resize="exit"] .tb-chat-pinned-card')).toContain('opacity: 0');
+    expect(css).toContain('.tb-chat-viewport[data-pin-resize="enter"] .tb-chat-pinned-card { opacity: 0; }');
   });
 
   it('locks the top edge with one fixed cut of the transcript, and rounds it with layers the browser holds', () => {
