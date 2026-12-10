@@ -1,5 +1,25 @@
 [
   {
+    "version": "v0.1.147",
+    "items": [
+      {
+        "title": "Choose another model after a first-model refusal",
+        "description": "When a person's first prompt fails because the role's first model was refused, Chat can show the refusal and the role's remaining models in their listed order. On a Gateway that supports changing that person's session model, they can choose a listed model or type a model name. Viewing the choices changes nothing."
+      },
+      {
+        "title": "Continue only after a confirmed model change",
+        "description": "Once the Gateway confirms the model change, Chat sends the original text once as a new message in the same conversation. A pending, refused or unconfirmed change leaves the text unsent and shows its status. A newer accepted prompt retires the old choice, while the historical failure stays visible. Chat never chooses another model on its own or automatically retries the refused prompt."
+      },
+      {
+        "title": "Gateway support and verification",
+        "description": "When the Gateway supplies the role's model choices but switching is unavailable, Chat shows the choices disabled and explains why. Unreadable session status or omitted model choices leave the usual failed turn unchanged. Isolated HTTP and UI checks used synthetic sessions, harnesses and Gateway fixtures. Real provider, device and installed-build acceptance remain unverified."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "b7d30b738edb5e592b6a4625276b9619107c696a", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.146",
     "items": [
       {
