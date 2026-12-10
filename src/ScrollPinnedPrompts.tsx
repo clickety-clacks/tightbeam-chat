@@ -328,9 +328,19 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       if (cards.current.size) return;
       delete box.dataset.pinResize;
       box.style.removeProperty('--tb-chat-pin-resize-duration');
-      box.removeAttribute('data-pinned-prompts');
-      box.style.removeProperty('--tb-chat-pin-line');
-      box.style.removeProperty('--tb-chat-pin-lines');
+      if (box.hasAttribute('data-pinned-prompts')) {
+        // The pin line can add top padding. Keep a scrolled transcript at its
+        // reading position in this frame, accounting for native scroll anchoring.
+        const content = box.scrollTop > 0 ? box.firstElementChild : null;
+        const top = content?.getBoundingClientRect().top;
+        box.removeAttribute('data-pinned-prompts');
+        box.style.removeProperty('--tb-chat-pin-line');
+        box.style.removeProperty('--tb-chat-pin-lines');
+        if (content && top !== undefined) {
+          const shift = content.getBoundingClientRect().top - top;
+          if (shift) box.scrollTop += shift;
+        }
+      }
       return;
     }
     measure();

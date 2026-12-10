@@ -361,6 +361,11 @@ describe('pinned prompt cards', () => {
       mount();
       scrollTo(500);
       const rail = cardFor('A')!.parentElement!;
+      const content = viewport.firstElementChild!;
+      // The pin inset adds 10px to the 82px safe area until the rail is gone.
+      vi.spyOn(content, 'getBoundingClientRect').mockImplementation(() =>
+        rect((viewport.hasAttribute('data-pinned-prompts') ? 92 : 82) - scrollTop, SCROLL_HEIGHT));
+      const readingTop = content.getBoundingClientRect().top;
       expect(seen('A')).toBe(true);
       paneWidth = 399;
       resizes.notify();
@@ -376,6 +381,7 @@ describe('pinned prompt cards', () => {
       for (const attr of ['data-pin-resize', 'data-pinned-prompts', 'style']) {
         expect(changes.findIndex(change => change.target === viewport && change.attributeName === attr)).toBeGreaterThan(removal);
       }
+      expect(content.getBoundingClientRect().top).toBe(readingTop);
       expect(viewport.dataset.pinResize).toBeUndefined();
       expect(viewport.style.getPropertyValue('--tb-chat-pin-line')).toBe('');
     } finally {
