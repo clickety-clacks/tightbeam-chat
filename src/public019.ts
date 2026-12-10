@@ -1,4 +1,7 @@
-import type { FiledWorkItemPage, SessionRecordEvent, RecordEventPage, WorkItemSummary, WorkItemWaiting } from './types';
+import type { FiledWorkItemPage, SessionRecordEvent, RecordEventPage, WorkItemSummary, WorkItemWaiting,
+  RoleModelChoice, SessionControlRequest, SessionControlResult, SessionModelChoiceStatus,
+  SessionModelChoiceTransport } from './types';
+import { gatewaySupportsUserModelSwitch } from './gatewayFeatures';
 import {
   AuthorizationError,
   AttachmentUploadError,
@@ -1655,4 +1658,77 @@ export function createPublic019Transport(config: Public019Config): { transport: 
     },
   };
   return { transport, profile };
+}
+
+function decodeRoleModelChoices(value: unknown): readonly RoleModelChoice[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return Object.freeze(value.flatMap((entry): RoleModelChoice[] => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return [];
+    const row = entry as Record<string, unknown>;
+    if (typeof row.model !== 'string' || !row.model) return [];
+    const text = (key: string) => typeof row[key] === 'string' && row[key] ? { [key]: row[key] as string } : {};
+    return [Object.freeze({ model: row.model, ...text('harness'), ...text('context'), ...text('effort') })];
+  }));
+}
+
+/** Decodes the Chat service's status projection; unknown fields are ignored. */
+export function decodeSessionModelChoiceStatus(value: unknown): SessionModelChoiceStatus {
+  const body = record(value);
+  const roleModelChoices = decodeRoleModelChoices(body.roleModelChoices);
+  return Object.freeze({
+    lastTurnError: typeof body.lastTurnError === 'string' ? body.lastTurnError : null,
+    ...(typeof body.harness === 'string' && body.harness ? { harness: body.harness } : {}),
+    ...(typeof body.model === 'string' && body.model ? { model: body.model } : {}),
+    ...(roleModelChoices ? { roleModelChoices } : {}),
+  });
+}
+
+/**
+ * Reads a session's status and the Gateway's user model switch, and sends one explicit model
+ * choice, all through the Chat service as the signed-in person. Each call is one request;
+ * nothing here retries or chooses on the person's behalf.
+ */
+export function createSessionModelChoiceTransport(
+  fetcher: (input: string, init: RequestInit) => Promise<Response>,
+  baseUrl: string,
+): SessionModelChoiceTransport {
+  const base = checkedBaseUrl(baseUrl);
+  return {
+    async readSessionStatus(sessionKey, signal) {
+      const response = await fetcher(`${base}/api/session-status/${encodeURIComponent(sessionKey)}`, {
+        method: 'GET', signal, cache: 'no-store',
+      });
+      if (!response.ok) throw new Error(`Session status request failed with HTTP ${response.status}.`);
+      return decodeSessionModelChoiceStatus(await response.json());
+    },
+    async readUserModelSwitch(signal) {
+      const response = await fetcher(`${base}/gateway/version`, { method: 'GET', signal, cache: 'no-store' });
+      if (!response.ok) return false;
+      return gatewaySupportsUserModelSwitch(await response.json());
+    },
+    async controlSession(request: SessionControlRequest): Promise<SessionControlResult> {
+      const params = {
+        action: request.action,
+        ...(request.action === 'set_harness' ? { harness: request.harness } : {}),
+        model: request.model,
+        ...(request.context !== undefined ? { context: request.context } : {}),
+        ...(request.effort !== undefined ? { effort: request.effort } : {}),
+      };
+      const response = await fetcher(`${base}/agent/dispatch`, {
+        method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ verb: 'set_model_choice', sessionKey: request.sessionKey, params }),
+      });
+      let value: Record<string, unknown> = {};
+      try { value = record(await response.json()); }
+      catch { /* Reported below with the HTTP status. */ }
+      const error = value.error && typeof value.error === 'object' && !Array.isArray(value.error)
+        ? value.error as Record<string, unknown> : value;
+      const code = typeof error.code === 'string' && error.code ? error.code : undefined;
+      const message = typeof error.message === 'string' && error.message ? error.message : undefined;
+      if (response.ok && value.pending === true) return Object.freeze({ ok: false, pending: true,
+        ...(code ? { code } : {}), ...(message ? { message } : {}) });
+      if (response.ok && value.ok === true) return Object.freeze({ ok: true });
+      return Object.freeze({ ok: false, code: code ?? `http-${response.status}`, ...(message ? { message } : {}) });
+    },
+  };
 }
