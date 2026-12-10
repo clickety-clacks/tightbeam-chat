@@ -351,6 +351,39 @@ describe('pinned prompt cards', () => {
     }
   });
 
+  it('detaches the fading rail before restoring opacity, safe-area geometry and line cap', () => {
+    vi.useFakeTimers();
+    const mutations = new MutationObserver(() => {});
+    try {
+      const resizes = observeResizes();
+      paneWidth = 400;
+      root.style.setProperty('--tb-chat-floating-prompt-top', '92px');
+      mount();
+      scrollTo(500);
+      const rail = cardFor('A')!.parentElement!;
+      expect(seen('A')).toBe(true);
+      paneWidth = 399;
+      resizes.notify();
+      expect(viewport.dataset.pinResize).toBe('exit');
+      expect(viewport.style.getPropertyValue('--tb-chat-pin-line')).toBe('92px');
+      expect(viewport.style.getPropertyValue('--tb-chat-pin-lines')).toBe('1');
+      mutations.observe(viewport, { subtree: true, childList: true, attributes: true });
+      const duration = parseFloat(viewport.style.getPropertyValue('--tb-chat-pin-resize-duration'));
+      act(() => vi.advanceTimersByTime(duration));
+      const changes = mutations.takeRecords();
+      const removal = changes.findIndex(change => [...change.removedNodes].includes(rail));
+      expect(removal).toBeGreaterThanOrEqual(0);
+      for (const attr of ['data-pin-resize', 'data-pinned-prompts', 'style']) {
+        expect(changes.findIndex(change => change.target === viewport && change.attributeName === attr)).toBeGreaterThan(removal);
+      }
+      expect(viewport.dataset.pinResize).toBeUndefined();
+      expect(viewport.style.getPropertyValue('--tb-chat-pin-line')).toBe('');
+    } finally {
+      mutations.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
   it('caps a narrow pane at one line and a wider one at two, and moves with the pin line', () => {
     const handle = createRef<ScrollPinnedPromptsHandle>();
     mount({}, prompts, handle);

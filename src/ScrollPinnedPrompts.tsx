@@ -305,8 +305,11 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
         box.dataset.pinResize = small ? 'exit' : 'enter';
         box.style.setProperty('--tb-chat-pin-resize-duration', `${RESIZE_FADE_MS}ms`);
         resizeTimer.current = window.setTimeout(() => {
-          delete box.dataset.pinResize;
-          box.style.removeProperty('--tb-chat-pin-resize-duration');
+          resizeTimer.current = undefined;
+          if (!small) {
+            delete box.dataset.pinResize;
+            box.style.removeProperty('--tb-chat-pin-resize-duration');
+          }
           refreshRef.current();
         }, RESIZE_FADE_MS);
       } else {
@@ -314,16 +317,20 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       }
     }
     if (small) {
-      // Freeze the outgoing rails until their fade completes, then restore normal transcript paint.
-      if (box.dataset.pinResize === 'exit') return;
-      box.removeAttribute('data-pinned-prompts');
-      box.style.removeProperty('--tb-chat-pin-line');
-      box.style.removeProperty('--tb-chat-pin-lines');
+      if (box.dataset.pinResize === 'exit' && resizeTimer.current !== undefined) return;
       laid.current = [];
       if (targetsRef.current.length) {
         targetsRef.current = [];
         setTargets(targetsRef.current);
       }
+      // React may defer portal removal. Keep the outgoing card transparent and at
+      // its pin line until the layout effect runs after the last rail is detached.
+      if (cards.current.size) return;
+      delete box.dataset.pinResize;
+      box.style.removeProperty('--tb-chat-pin-resize-duration');
+      box.removeAttribute('data-pinned-prompts');
+      box.style.removeProperty('--tb-chat-pin-line');
+      box.style.removeProperty('--tb-chat-pin-lines');
       return;
     }
     measure();
