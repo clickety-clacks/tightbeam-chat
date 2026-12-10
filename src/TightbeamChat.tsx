@@ -121,6 +121,13 @@ function canonicalSendIdentity(record: CanonicalMessage): string | undefined {
     : undefined;
 }
 
+function hasAcceptedReplacement(prompt: CanonicalMessage, sends: readonly LocalSend[], continuationId?: string): boolean {
+  const identity = canonicalSendIdentity(prompt);
+  return sends.some(send => send.sessionKey === prompt.sessionKey && send.status === 'accepted' &&
+    send.clientMessageId !== continuationId &&
+    send.acceptedMessageId !== prompt.id && (!identity || sendIdentity(send) !== identity));
+}
+
 function bubblePromptIdentity(bubble: Bubble): string {
   const identity = bubble.derived ? undefined : canonicalSendIdentity(bubble.record);
   return identity ? `send:${identity}` : `record:${JSON.stringify([bubble.record.sessionKey, bubble.key])}`;
@@ -1210,7 +1217,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
       <strong>Message failed.</strong>
       <ErrorDetails detail={failureReason} className="tb-chat-persisted-failure-reason" />
       {modelChoice && <FirstModelRefusalChoice choice={modelChoice} recordKey={bubble.key}
-        sessionKey={record.sessionKey} refusal={failureReason} prompt={record.content} onLayoutChange={reconcileLayout} />}
+        sessionKey={record.sessionKey} refusal={failureReason} promptRecord={record} onLayoutChange={reconcileLayout} />}
       {bubble.side === 'human' && bubble.ownerScoped && canEditResend && <button type="button" className="tb-chat-send-retry"
         onClick={() => onRestoreFailedMessage(bubble)}>Edit and resend</button>}
     </div>}
@@ -1251,6 +1258,7 @@ type ModelChoicePhase =
   | { readonly kind: 'not-changed'; readonly code?: string; readonly message?: string };
 
 interface ModelChoiceMemory {
+  continuationId?: string;
   status?: SessionModelChoiceStatus | null;
   /** Whether the Gateway lets the signed-in person switch their session's model. */
   switchable?: boolean;
@@ -1263,6 +1271,7 @@ interface ModelChoiceContext {
   readonly sessionHarness?: string;
   /** Posts the retained prompt once through the composer's ordinary send; answers its new send ID. */
   readonly resend: (content: string) => string | null;
+  readonly isCurrent: (prompt: CanonicalMessage) => boolean;
   readonly memory: Map<string, ModelChoiceMemory>;
 }
 
@@ -1286,12 +1295,12 @@ function modelChoiceLabel(entry: RoleModelChoice): string {
     entry.effort !== undefined ? `effort ${entry.effort}` : ''].filter(Boolean).join(' · ');
 }
 
-function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, prompt, onLayoutChange }: {
+function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, promptRecord, onLayoutChange }: {
   readonly choice: ModelChoiceContext;
   readonly recordKey: string;
   readonly sessionKey: string;
   readonly refusal: string;
-  readonly prompt: string;
+  readonly promptRecord: CanonicalMessage;
   readonly onLayoutChange: () => void;
 }) {
   const memoryKey = JSON.stringify([sessionKey, recordKey]);
@@ -1364,7 +1373,7 @@ function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, promp
       return;
     }
     // A later human turn unmounts this chooser; its old prompt cannot continue afterward.
-    if (!active.current) return;
+    if (!active.current || !choice.isCurrent(promptRecord)) return;
     if (result.unconfirmed) {
       inFlight.current = false;
       update({ kind: 'unconfirmed' });
@@ -1383,8 +1392,9 @@ function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, promp
     }
     update({ kind: 'sending' });
     let sent: string | null = null;
-    try { sent = choice.resend(prompt); } catch { sent = null; }
+    try { sent = choice.resend(promptRecord.content); } catch { sent = null; }
     if (!sent) update({ kind: 'send-failed' });
+    else remember({ continuationId: sent });
   };
   const currentHarness = status?.harness ?? choice.sessionHarness;
   const statusText = phase.kind === 'unconfirmed'
@@ -3002,19 +3012,29 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   // A person's refused first model: offered only on the session's first prompt while it is the
   // latest human prompt, and only when the host supplies the transport. The status read and the
   // Gateway's user model switch decide the rest.
+  const modelChoiceMemory = useRef(new Map<string, ModelChoiceMemory>());
   const modelChoiceKey = useMemo(() => {
     if (!sessionModelChoice || state.hasOlder) return undefined;
     const first = bubbles.find(bubble => bubble.side === 'human' && bubble.record.sessionKey === state.sessionKey);
-    if (!first || first.derived || !first.ownerScoped || !first.failureReason) return undefined;
+    if (!first || first.derived || !first.ownerScoped || !first.failureReason ||
+        hasAcceptedReplacement(first.record, state.sends, modelChoiceMemory.current
+          .get(JSON.stringify([first.record.sessionKey, first.key]))?.continuationId)) return undefined;
     const latestHuman = [...bubbles].reverse().find(bubble =>
       bubble.side === 'human' && bubble.record.sessionKey === state.sessionKey);
     return latestHuman === first ? first.key : undefined;
-  }, [sessionModelChoice, state.hasOlder, state.sessionKey, bubbles]);
-  const modelChoiceMemory = useRef(new Map<string, ModelChoiceMemory>());
+  }, [sessionModelChoice, state.hasOlder, state.sessionKey, state.sends, bubbles]);
   const sessionHarness = state.session?.harness;
   const modelChoice = useMemo<ModelChoiceContext | undefined>(() => sessionModelChoice ? {
     transport: sessionModelChoice, sessionHarness, memory: modelChoiceMemory.current,
     resend: content => runtime.send(content),
+    isCurrent: prompt => {
+      const current = runtime.getSnapshot();
+      if (current.sessionKey !== prompt.sessionKey || current.hasOlder ||
+          hasAcceptedReplacement(prompt, current.sends)) return false;
+      const latestHuman = projectMessages(current.records, current.principalKey, current.session?.raw.ownerUserId)
+        .messages.filter(message => message.side === 'human' && message.source.sessionKey === prompt.sessionKey).at(-1);
+      return latestHuman?.key === prompt.id;
+    },
   } : undefined, [sessionModelChoice, sessionHarness, runtime]);
   const canonicalSends = useMemo(() => {
     const records = new Map<string, CanonicalMessage>();

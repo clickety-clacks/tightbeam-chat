@@ -342,6 +342,38 @@ describe('choosing another model after a refused first model', () => {
     expect(bubble.getAttribute('data-message-state')).toBe('failed');
   });
 
+  it.each([false, true])('keeps an accepted replacement as supersession evidence before tune settles (echo=%s)', async (echo) => {
+    const transport = new FixtureTransport();
+    let events: ChangeCallbacks | undefined;
+    transport.openChanges = async (_key, callbacks) => { events = callbacks; return { close: () => {} }; };
+    firstTurnRefused(transport);
+    const choice = fakeChoice({ lastTurnError: refusal, harness: 'codex',
+      roleModelChoices: [{ model: 'gpt-6-sol' }] });
+    let settle!: (value: SessionControlResult) => void;
+    choice.controlSession.mockImplementation(() => new Promise(resolve => { settle = resolve; }));
+    openChat(transport, choice.transport);
+    const bubble = await failedBubble();
+    fireEvent.click(await within(bubble).findByRole('button', { name: /gpt-6-sol/ }));
+    fireEvent.click(within(bubble).getByRole('button', { name: 'Edit and resend' }));
+    const input = screen.getByRole('textbox', { name: /Message to/ });
+    fireEvent.change(input, { target: { value: 'Corrected newer prompt' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await waitFor(() => expect(transport.submissions).toHaveLength(1));
+    await screen.findByText('Corrected newer prompt');
+    await waitFor(() => expect(within(bubble).queryByRole('button', { name: /gpt-6-sol/ })).toBeNull());
+    if (echo) {
+      const sent = transport.submissions[0];
+      const row = humanPrompt('replacement-echo', 3, sent.content,
+        { clientMessageId: sent.clientMessageId, deviceId: sent.deviceId });
+      transport.records = [...transport.records, row];
+      await act(async () => { events!.onNotice({ operation: 'upsert', record: row }); });
+    }
+    await act(async () => { settle({ ok: true }); });
+    expect(transport.submissions.map(send => send.content)).toEqual(['Corrected newer prompt']);
+    expect(choice.controlSession).toHaveBeenCalledTimes(1);
+    expect(bubble.getAttribute('data-message-state')).toBe('failed');
+  });
+
   it('shows an unconfirmed model change separately from the unsent prompt', async () => {
     const transport = new FixtureTransport();
     firstTurnRefused(transport);
