@@ -67,6 +67,15 @@ describe('the session model choice transport', () => {
     expect(JSON.parse(String(fetcher.mock.calls[0][1].body))).toEqual(body);
   });
 
+  it('preserves a pending change instead of treating acceptance as application', async () => {
+    const { fetcher, transport } = transportWith(json({
+      ok: false, pending: true, code: 'tune_pending', message: 'Awaiting confirmation.',
+    }, 202));
+    expect(await transport.controlSession({ sessionKey: 's', action: 'set_model', model: 'm' }))
+      .toEqual({ ok: false, pending: true, code: 'tune_pending', message: 'Awaiting confirmation.' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('answers a refusal with its code and message', async () => {
     const { fetcher, transport } = transportWith(json({ ok: false, code: 'forbidden', message: 'not allowed' }, 403));
     expect(await transport.controlSession({ sessionKey: 's', action: 'set_model', model: 'm' }))

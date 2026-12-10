@@ -50,7 +50,7 @@ async function service({ respond, environment = {} } = {}) {
     seen.push({ method: request.method, url: request.url, authorization: request.headers.authorization,
       body: text ? JSON.parse(text) : undefined });
     const reply = respond?.(request, text ? JSON.parse(text) : undefined) ?? (request.url.startsWith('/api/session-status')
-      ? { body: gatewayStatus } : { body: { result: { ok: true, sessionKey: SESSION } } });
+      ? { body: gatewayStatus } : { body: { result: { ok: true, projection_committed: true, applies: 'now', sessionKey: SESSION } } });
     response.writeHead(reply.status ?? 200).end(JSON.stringify(reply.body));
   });
   const gatewayPort = await listen(gateway);
@@ -153,6 +153,19 @@ describe('model choice dispatch', () => {
     expect(chat.seen).toHaveLength(1);
   });
 
+  it.each([
+    { ok: true, accepted: true, applies: 'after_turn', projection_committed: true },
+    { ok: true, accepted: true, applies: 'now', projection_committed: false },
+    { ok: true },
+  ])('keeps an accepted but unconfirmed tune pending: %j', async (result) => {
+    const chat = await service({ respond: () => ({ body: { result } }) });
+    const reply = await chat.dispatch(choice({ action: 'set_model', model: 'gpt-6-sol' }));
+    expect(reply.status).toBe(202);
+    expect(reply.body).toEqual({ ok: false, pending: true, code: 'tune_pending',
+      message: 'Model change is awaiting confirmation. Your message has not been sent.' });
+    expect(chat.seen).toHaveLength(1);
+  });
+
   it('is not ok when a successful reply does not say ok: true', async () => {
     const chat = await service({ respond: () => ({ body: { result: { ok: false, code: 'model_refused',
       message: 'Invalid model: gpt-6-sol' } } }) });
@@ -168,8 +181,9 @@ describe('model choice helpers', () => {
   });
 
   it.each([
-    [200, { ok: true }, { ok: true }],
-    [200, { result: { ok: true } }, { ok: true }],
+    [200, { ok: true, projection_committed: true, applies: 'now' }, { ok: true }],
+    [200, { result: { ok: true, projection_committed: true } }, { ok: true }],
+    [200, { result: { ok: true, projection_committed: true, applies: 'next_turn' } }, { ok: true }],
     [200, { ok: true, result: { ok: false, code: 'refused' } }, { ok: false, code: 'refused' }],
     [200, { result: { sessionKey: SESSION } }, { ok: false, code: 'http-200' }],
     [200, { ok: 'true' }, { ok: false, code: 'http-200' }],

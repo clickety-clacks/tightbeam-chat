@@ -651,6 +651,8 @@ export type SessionControlRequest =
 
 export interface SessionControlResult {
   readonly ok: boolean;
+  /** Accepted, but application has not been confirmed. The retained prompt must stay unsent. */
+  readonly pending?: boolean;
   readonly code?: string;
   readonly message?: string;
 }

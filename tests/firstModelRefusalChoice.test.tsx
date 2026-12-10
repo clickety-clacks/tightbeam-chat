@@ -282,6 +282,26 @@ describe('choosing another model after a refused first model', () => {
     expect((within(card).getByRole('button', { name: /gpt-6-sol/ }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('keeps the retained prompt unsent and the choice pending until application is confirmed', async () => {
+    const transport = new FixtureTransport();
+    firstTurnRefused(transport);
+    const choice = fakeChoice({ lastTurnError: refusal, harness: 'codex',
+      roleModelChoices: [{ model: 'gpt-6-sol' }] }, { ok: false, pending: true, code: 'tune_pending' });
+    openChat(transport, choice.transport);
+    const bubble = await failedBubble();
+    fireEvent.click(await within(bubble).findByRole('button', { name: /gpt-6-sol/ }));
+    const card = bubble.querySelector('.tb-chat-model-choice') as HTMLElement;
+    await waitFor(() => expect(within(card).getByRole('status').textContent)
+      .toBe('Model change is awaiting confirmation. Your message has not been sent.'));
+    const button = within(card).getByRole('button', { name: /gpt-6-sol/ }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    await act(async () => {});
+    expect(choice.controlSession).toHaveBeenCalledTimes(1);
+    expect(transport.submissions).toEqual([]);
+    expect(within(bubble).getByRole('button', { name: 'Edit and resend' })).toBeTruthy();
+  });
+
   it('sends no prompt when the change request itself fails', async () => {
     const transport = new FixtureTransport();
     firstTurnRefused(transport);

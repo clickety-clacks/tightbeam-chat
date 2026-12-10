@@ -1715,6 +1715,8 @@ export function createSessionModelChoiceTransport(
         ? value.error as Record<string, unknown> : value;
       const code = typeof error.code === 'string' && error.code ? error.code : undefined;
       const message = typeof error.message === 'string' && error.message ? error.message : undefined;
+      if (response.ok && value.pending === true) return Object.freeze({ ok: false, pending: true,
+        ...(code ? { code } : {}), ...(message ? { message } : {}) });
       if (response.ok && value.ok === true) return Object.freeze({ ok: true });
       return Object.freeze({ ok: false, code: code ?? `http-${response.status}`, ...(message ? { message } : {}) });
     },

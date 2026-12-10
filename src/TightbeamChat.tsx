@@ -1243,6 +1243,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
 type ModelChoicePhase =
   | { readonly kind: 'idle' }
   | { readonly kind: 'changing' }
+  | { readonly kind: 'pending' }
   | { readonly kind: 'sending' }
   | { readonly kind: 'send-failed' }
   | { readonly kind: 'not-changed'; readonly code?: string; readonly message?: string };
@@ -1340,7 +1341,7 @@ function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, promp
     remember({ phase: next });
     setPhase(next);
   };
-  const locked = !switchable || phase.kind === 'changing' || phase.kind === 'sending' || phase.kind === 'send-failed';
+  const locked = !switchable || phase.kind === 'changing' || phase.kind === 'pending' || phase.kind === 'sending' || phase.kind === 'send-failed';
   // One explicit request per choice; a refused change is shown and nothing else is tried.
   const choose = async (request: SessionControlRequest) => {
     if (inFlight.current || locked) return;
@@ -1352,6 +1353,11 @@ function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, promp
     } catch (error) {
       inFlight.current = false;
       update({ kind: 'not-changed', code: 'request_failed', message: errorReason(error) });
+      return;
+    }
+    if (result.pending) {
+      inFlight.current = false;
+      update({ kind: 'pending' });
       return;
     }
     if (!result.ok) {
@@ -1366,7 +1372,9 @@ function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, promp
     if (!sent) update({ kind: 'send-failed' });
   };
   const currentHarness = status?.harness ?? choice.sessionHarness;
-  const statusText = phase.kind === 'changing' ? 'Changing model…'
+  const statusText = phase.kind === 'pending'
+    ? 'Model change is awaiting confirmation. Your message has not been sent.'
+    : phase.kind === 'changing' ? 'Changing model…'
     : phase.kind === 'sending' ? 'Model changed. Sending your message…'
       : phase.kind === 'send-failed' ? 'Model changed, but your message could not be sent. Use Edit and resend.'
         : phase.kind === 'not-changed'

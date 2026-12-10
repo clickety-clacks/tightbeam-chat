@@ -1045,7 +1045,7 @@ export function modelChoiceDispatch(value, asUser) {
 
 /**
  * A Gateway answer to the model choice, reduced to `{ ok, code?, message? }`. It is ok only when the
- * Gateway says `ok: true`, at the top level or inside the dispatch envelope's `result`.
+ * Gateway confirms a committed change, at the top level or inside the dispatch envelope's `result`.
  */
 export function modelChoiceReply(status, bodyText) {
   let body;
@@ -1053,7 +1053,13 @@ export function modelChoiceReply(status, bodyText) {
   const top = plainObject(body) ? body : {};
   const nested = plainObject(top.result) && 'ok' in top.result ? top.result : undefined;
   const source = nested ?? top;
-  if (status >= 200 && status < 300 && source.ok === true) return { ok: true };
+  if (status >= 200 && status < 300 && source.ok === true) {
+    if (source.applies === 'after_turn' || source.projection_committed !== true) {
+      return { ok: false, pending: true, code: 'tune_pending',
+        message: 'Model change is awaiting confirmation. Your message has not been sent.' };
+    }
+    return { ok: true };
+  }
   const error = plainObject(source.error) ? source.error : plainObject(top.error) ? top.error : source;
   const code = nonEmptyText(error.code) ? error.code : `http-${status}`;
   const message = nonEmptyText(error.message) ? error.message : undefined;
@@ -1077,7 +1083,7 @@ async function serviceModelChoice(response, gateway, path, value, runtime) {
     return;
   }
   const result = modelChoiceReply(reply.status, reply.body.toString('utf8'));
-  jsonResponse(response, result.ok ? 200 : reply.status >= 400 ? reply.status : 502, result);
+  jsonResponse(response, result.pending ? 202 : result.ok ? 200 : reply.status >= 400 ? reply.status : 502, result);
 }
 
 async function serviceAgentDispatch(request, response, runtime) {
