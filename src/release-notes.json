@@ -1,5 +1,25 @@
 [
   {
+    "version": "v0.1.146",
+    "items": [
+      {
+        "title": "Scroll pinning adapts to a small canvas",
+        "description": "When scroll pinning is enabled, Chat turns it off below 400 CSS pixels of usable transcript width and restores it at the current scroll position when the canvas widens again. It responds live to folding, unfolding, rotation and window resizing. An active pin fades away on exit, while reduced-motion mode switches directly."
+      },
+      {
+        "title": "Summary size and reading position stay consistent",
+        "description": "The existing one-line summary through 540 CSS pixels is unchanged. Removing the pinned header keeps a scrolled transcript at its reading position, and widening restores the current prompt. No new settings or flags are added."
+      },
+      {
+        "title": "Verification",
+        "description": "Verified with synthetic conversations in desktop headless WebKit and automated regression tests. Native Tuner, iOS Simulator and physical Duo layouts were not covered by that evidence."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "2851650efeb5725c297bd2ecd32e2f88c3abaee1", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.145",
     "items": [
       {
