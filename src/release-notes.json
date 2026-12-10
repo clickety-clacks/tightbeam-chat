@@ -1,5 +1,21 @@
 [
   {
+    "version": "v0.1.145",
+    "items": [
+      {
+        "title": "The first transcript row stays below the pinned header",
+        "description": "In hosts with a top safe area, including Tuner, a transcript with pinned prompts could clip the top of its first row. Chat now leaves enough space above that row to keep it below the pinned header."
+      },
+      {
+        "title": "Verification",
+        "description": "Covered by theme and pinned-scroll tests and simulator layout checks. Physical devices were not tested."
+      }
+    ],
+    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "8b7f608e68bd64f2cd8ca4b68bd5f1c6cdb51193", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.144",
     "items": [
       {
