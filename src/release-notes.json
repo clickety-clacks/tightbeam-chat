@@ -1,5 +1,28 @@
 [
   {
+    "version": "v0.1.148",
+    "items": [
+      {
+        "title": "Save read position after mouse-wheel scrolling",
+        "description": "Scrolling a visible conversation with the mouse wheel now advances its saved read position whether the browser moves the transcript before or after handling the wheel event."
+      },
+      {
+        "title": "Passive changes keep the previous read position",
+        "description": "Arriving messages and automatic scroll following do not advance the saved read position. A wheel gesture that does not move the transcript and scrolling while the page is hidden also leave it unchanged."
+      },
+      {
+        "title": "Verification",
+        "description": "Covered by component tests and isolated desktop Chromium checks for both wheel event orders, plus a privately packaged Chat against a published Gateway. Native touch, physical devices and cross-app waiting-list clearing were not verified."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "544b99343522bb4d7d2faf952c6f5b0c75b1b045", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.147",
     "items": [
       {
