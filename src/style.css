@@ -63,8 +63,9 @@ body {
   overflow-y: auto;
   /* Follow the visible viewport each keyboard frame so the latest message moves with it. */
   max-height: calc(100% - var(--tb-chat-keyboard-inset, 0px));
-  /* Named so a pinned prompt's sticky inset can be measured from the same edge. */
-  --tb-chat-viewport-padding-top: calc(max(clamp(1rem, 3.5vw, 2rem), var(--tb-chat-safe-area-top)) + var(--tb-chat-anchor-space, 0px));
+  /* Named so a pinned prompt's sticky inset can be measured from the same edge. A transcript
+     that pins prompts is cut at the pin line, so its first row starts no higher than that line. */
+  --tb-chat-viewport-padding-top: calc(max(clamp(1rem, 3.5vw, 2rem), var(--tb-chat-safe-area-top), var(--tb-chat-pin-line, 0px)) + var(--tb-chat-anchor-space, 0px));
   padding: var(--tb-chat-viewport-padding-top) var(--tb-chat-viewport-inline-padding)
     calc(var(--tb-chat-composer-reserved-height) + 4.5rem + var(--tb-chat-bottom-safe-area));
   overscroll-behavior: contain;
@@ -368,6 +369,17 @@ body {
     0 0 / 100% max(100%, var(--tb-chat-pinned-prompt-height, 100%)) no-repeat;
   box-shadow: 0 4px 20px color-mix(in srgb, var(--tb-chat-shadow) 8%, transparent),
     0 1px 3px color-mix(in srgb, var(--tb-chat-shadow) 5%, transparent);
+}
+/* Only a canvas resize fades the card by time. Scrolling keeps its usual handoff. */
+.tb-chat-viewport[data-pin-resize] .tb-chat-pinned-card {
+  transition: opacity var(--tb-chat-pin-resize-duration) ease-out;
+}
+.tb-chat-viewport[data-pin-resize="exit"] .tb-chat-pinned-card {
+  opacity: 0;
+  pointer-events: none;
+}
+@starting-style {
+  .tb-chat-viewport[data-pin-resize="enter"] .tb-chat-pinned-card { opacity: 0; }
 }
 /* Its controls belong to the pinned box only. */
 .tb-chat-pinned-card:not([data-pinned]) > button { visibility: hidden; }

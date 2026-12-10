@@ -14,6 +14,7 @@ export interface WorkItemTurn {
 /** A change notice. It only says what to read again; it is never current state. */
 export type WorkItemChange =
   | { readonly kind: 'item'; readonly workItemId: string }
+  | { readonly kind: 'linked-turn'; readonly workItemId: string; readonly className: string; readonly refs: WorkItemNoticeRefs }
   | { readonly kind: 'turn'; readonly workItemId: string; readonly turnSeq: number; readonly ended: boolean; readonly assignmentId?: string | null;
       /** The notice's session reference; it routes the notice and is never shown as state on its own. */
       readonly sessionKey?: string | null }
@@ -64,7 +65,8 @@ export interface WorkItemLiveTransport {
     signal: AbortSignal): Promise<WorkItemChangeConnection>;
 }
 
-export type WorkItemPillState = 'not-started' | 'held' | 'working' | 'between-hands' | 'done' | 'failed' | 'shelved';
+export type WorkItemPillState = 'not-started' | 'held' | 'working' | 'between-hands' | 'done' | 'failed' | 'shelved' |
+  'waiting' | 'you';
 
 export interface WorkItemPill {
   readonly id: string;
@@ -153,9 +155,23 @@ export interface WorkItemPillsOptions {
 
 const finished: Readonly<Record<string, WorkItemPillState>> = { closed: 'done', failed: 'failed', iceboxed: 'shelved' };
 
-export function workItemBaseState(summary: WorkItemSummary): WorkItemPillState {
+/**
+ * A read's running is the turns it lists in activeTurnSeqs when it lists any: once every
+ * one of them is known to have ended, the read no longer says something is running.
+ */
+function stillRunning(summary: WorkItemSummary, ended?: ReadonlySet<number>): boolean {
+  if (summary.running !== true) return false;
+  const seqs = summary.activeTurnSeqs;
+  return !seqs?.length || !ended || seqs.some((seq) => !ended.has(seq));
+}
+
+export function workItemBaseState(summary: WorkItemSummary, ended?: ReadonlySet<number>): WorkItemPillState {
   const end = finished[summary.state];
   if (end) return end;
+  // Waiting means nothing is running on it; a running turn outranks any wait.
+  const waiting = summary.state === 'open' && !stillRunning(summary, ended) ? summary.waiting : undefined;
+  if (waiting?.you) return 'you';
+  if (waiting && (waiting.agent || waiting.event || waiting.time)) return 'waiting';
   if (summary.holders.length) return 'held';
   return summary.started ? 'between-hands' : 'not-started';
 }
@@ -370,6 +386,7 @@ export class WorkItemPills {
       sheet.subscribed.delete(subscriptionId);
       connection.unsubscribe(subscriptionId);
     }
+    if (!sheet.subscribed.has(`sheet:${sheet.id}`)) sheet.live.setItemCovered(false);
   }
 
   /** Subscribe what the open dialog needs and drop what it no longer does, within the connection's cap. */
@@ -391,8 +408,11 @@ export class WorkItemPills {
       ready.catch(() => {});
       sheet.subscribed.set(subscriptionId, ready);
     }
+    const item = sheet.subscribed.get(`sheet:${sheet.id}`);
     const all = Promise.all(sheet.subscribed.values()).then(() => {
-      if (this.sheet === sheet && sheet.connection === this.connection) sheet.live.ready();
+      if (this.sheet === sheet && sheet.connection === this.connection) {
+        if (item === sheet.subscribed.get(`sheet:${sheet.id}`)) sheet.live.ready(item !== undefined);
+      }
     });
     all.catch(() => {});
     return all;
@@ -541,6 +561,10 @@ export class WorkItemPills {
   }
 
   private receive(change: WorkItemChange): void {
+    if (change.kind === 'linked-turn') {
+      if (this.sheet?.id === change.workItemId) this.sheet.live.receive({ ...change, via: 'linked-turn' });
+      return;
+    }
     if (change.kind === 'sheet') {
       const sheet = this.sheet;
       if (sheet && sheet.subscribed.has(change.subscriptionId)) {
@@ -931,7 +955,7 @@ export class WorkItemPills {
           entry.lapsedTurns = lapsed.length ? Object.freeze(new Set(lapsed)) : undefined;
         }
         return Object.freeze({ id: entry.summary.id, title: entry.summary.title, summary: entry.summary,
-          batchActive, endedTurns: entry.endedTurns, lapsedTurns: entry.lapsedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary),
+          batchActive, endedTurns: entry.endedTurns, lapsedTurns: entry.lapsedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary, entry.endedTurns),
           // A confirmed running turn is the newest thing known, so the ring stands.
           stale: entry.stale && !ringing });
       });

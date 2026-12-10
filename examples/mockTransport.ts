@@ -116,9 +116,9 @@ export class LocalFixtureTransport implements ChatTransport {
   private emit(notice: Parameters<ChangeCallbacks['onNotice']>[0]) {
     for (const callback of this.callbacks) callback.onNotice(notice);
   }
-  appendAssistant() {
+  appendAssistant(content = 'A new fixture response arrived.') {
     const seq = this.nextSeq++;
-    const row = message(seq, 'A new fixture response arrived.', 'assistant', { turnSeq: seq });
+    const row = message(seq, content, 'assistant', { turnSeq: seq });
     this.turns.set(seq, { seq, sessionKey, status: 'completed', messageId: row.id,
       origin: 'process:fixture', raw: { fixture: true } });
     this.rows.push(row);

@@ -79,7 +79,8 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
       const body = await read(one('cards', id), signal);
       return body && { item: decodeWorkItemSummary(body.item), cards: rows(body.cards).flatMap((card) => {
         const cardId = text(card.id);
-        return cardId ? [{ id: cardId, open: card.state === 'open', holderKey: text(card.holderKey) }] : [];
+        return cardId ? [{ id: cardId, open: card.state === 'open', holderKey: text(card.holderKey),
+          ...(typeof card.rowVersion === 'number' ? { rowVersion: card.rowVersion } : {}) }] : [];
       }) };
     },
     async readBreathing(kind, id, signal): Promise<WorkItemBreathing | undefined> {
@@ -189,13 +190,20 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
             const workItemId = text(refs.workItemId);
             const name = text(frame.class) ?? '';
             const subscriptionId = text(frame.subscriptionId);
+            const turn = name === 'turn.started' || name === 'turn.ended';
+            // #1002 can route a turn to an item through its assignment. Only a
+            // stored jobRef belongs on the pill's turn path.
+            const linkedTurn = turn && isRow(frame.payload) && frame.payload.jobRef === null && Boolean(text(refs.assignmentId));
             if (subscriptionId && sheetSubscriptions.has(subscriptionId)) {
               // The open dialog's own subscriptions; the pill path never sees these.
-              onChange({ kind: 'sheet', subscriptionId, className: name, refs: noticeRefs(refs) });
+              if (linkedTurn && workItemId && Number.isSafeInteger(refs.turnSeq)) {
+                onChange({ kind: 'linked-turn', workItemId, className: name, refs: noticeRefs(refs) });
+              } else onChange({ kind: 'sheet', subscriptionId, className: name, refs: noticeRefs(refs) });
             } else if (workItemId && watched.has(workItemId)) {
               if (name.startsWith('work_item.')) onChange({ kind: 'item', workItemId });
-              else if ((name === 'turn.started' || name === 'turn.ended') && Number.isSafeInteger(refs.turnSeq)) {
-                onChange({ kind: 'turn', workItemId, turnSeq: refs.turnSeq as number, ended: name === 'turn.ended',
+              else if (turn && Number.isSafeInteger(refs.turnSeq)) {
+                if (linkedTurn) onChange({ kind: 'linked-turn', workItemId, className: name, refs: noticeRefs(refs) });
+                else onChange({ kind: 'turn', workItemId, turnSeq: refs.turnSeq as number, ended: name === 'turn.ended',
                   assignmentId: text(refs.assignmentId), sessionKey: text(refs.sessionKey) });
               }
             }

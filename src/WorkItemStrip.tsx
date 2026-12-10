@@ -3,16 +3,18 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { formatVisibleIds } from './activityPresentation';
 import { stripProvenanceMarkup } from './displayText';
 import {
-  AgentNames, foundState, readWorkItemSheet, type ChainStep, type WaitTarget, type WorkItemSheetData, type WorkItemSheetTransport,
+  AgentNames, foundState, readWorkItemSheet, type ChainStep, type WaitTarget, type WorkItemBreathing, type WorkItemCards,
+  type WorkItemSheetData, type WorkItemSheetTransport, type WorkItemWait,
 } from './workItemChain';
 import { workItemBaseState, type WorkItemPill, type WorkItemPills, type WorkItemPillState } from './workItemPills';
 import { isWorkItemId } from './workItemId';
+import { orderByMention } from './workItemMentions';
 import type { WorkItemCloseReason, WorkItemSummary } from './types';
 import { agoText, clockText, untilText } from './workItemTime';
 import { WorkItemSheetLive, type WorkItemSheetLiveReads, type WorkItemSheetLiveView } from './workItemSheetLive';
 import './workItemPills.css';
 
-type ShownState = WorkItemPillState | 'waiting' | 'you';
+type ShownState = WorkItemPillState;
 
 const words: Readonly<Record<ShownState, string>> = {
   'not-started': 'No direct assignment', held: 'Assigned', working: 'Working now', 'between-hands': 'Between hands', done: 'Closed',
@@ -87,9 +89,15 @@ export function writeHidden(hidden: boolean): void {
   } catch { /* Storage may be unavailable. */ }
 }
 
+const NO_MENTIONS: readonly string[] = [];
+/** A strip scrolled this recently is still being scrolled by the reader. */
+const STRIP_SCROLL_SETTLE_MS = 400;
+
 /** The strip above the message box. It is absent while there is nothing to show. */
-export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown }: {
+export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, mentioned = NO_MENTIONS }: {
   readonly pills: WorkItemPills;
+  /** Work items the loaded messages mention, most recent first; their pills lead the strip. */
+  readonly mentioned?: readonly string[];
   readonly fetchFailed?: boolean;
   /** Too little conversation is left to spend a row on pills. */
   readonly folded: boolean;
@@ -97,6 +105,13 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown }: {
   readonly onShown: (shown: boolean) => void;
 }) {
   const snapshot = useSyncExternalStore(pills.subscribe, pills.getSnapshot, pills.getSnapshot);
+  const ordered = useMemo(() => orderByMention(snapshot, mentioned), [snapshot, mentioned]);
+  // The pill a mention put first. When a mention puts a different pill there, the
+  // strip returns to its start so that pill is in view, unless the reader is using it.
+  const leader = ordered !== snapshot ? ordered[0]?.id : undefined;
+  const shownLeader = useRef(leader);
+  const pressed = useRef(false);
+  const scrolledAt = useRef(-Infinity);
   const [hidden, setHidden] = useState(readHidden);
   const [expandedWhileFolded, setExpandedWhileFolded] = useState(false);
   const closed = hidden || (folded && !expandedWhileFolded);
@@ -146,6 +161,24 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown }: {
     return () => document.removeEventListener('visibilitychange', report);
   }, [report]);
 
+  useLayoutEffect(() => {
+    if (shownLeader.current === leader) return;
+    shownLeader.current = leader;
+    const box = scroller.current;
+    if (!leader || !box || pressed.current || box.contains(document.activeElement) ||
+      performance.now() - scrolledAt.current < STRIP_SCROLL_SETTLE_MS) return;
+    box.scrollLeft = 0;
+  }, [leader]);
+  useEffect(() => {
+    const release = () => { pressed.current = false; };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    return () => {
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+    };
+  }, []);
+
   if (!stripShown) return null;
   const running = snapshot.some((pill) => pill.state === 'working');
   const label = `${closed ? 'Show' : 'Hide'} ${snapshot.length} work ${snapshot.length === 1 ? 'item' : 'items'}`;
@@ -167,8 +200,9 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown }: {
       {closed && <span>{snapshot.length}</span>}
       {closed && running && <span className="tb-chat-work-toggle-running" aria-hidden="true" />}
     </button>}
-    {shown && !closed && <div ref={scroller} className="tb-chat-work-scroller" role="group" aria-label="Work items, newest first">
-      {snapshot.map((pill) => <Pill key={pill.id} pill={pill} onOpen={onOpen} register={register} />)}
+    {shown && !closed && <div ref={scroller} className="tb-chat-work-scroller" role="group" aria-label="Work items"
+      onPointerDown={() => { pressed.current = true; }} onScroll={() => { scrolledAt.current = performance.now(); }}>
+      {ordered.map((pill) => <Pill key={pill.id} pill={pill} onOpen={onOpen} register={register} />)}
     </div>}
   </div>;
 }
@@ -266,18 +300,42 @@ const pageShown = () => typeof document === 'undefined' || document.visibilitySt
  */
 function viaLive(transport: WorkItemSheetTransport, live: WorkItemSheetLive) {
   let failed = false;
+  let reusedCovered = false;
+  let cards: WorkItemCards | undefined;
+  const covered = new Map<string, WorkItemBreathing | WorkItemWait>();
   const watch = <T,>(read: Promise<T>): Promise<T> => read.catch((error: unknown) => { failed = true; throw error; });
   const reads: WorkItemSheetTransport = {
-    readCards: (id, signal) => watch(transport.readCards(id, signal)),
+    readCards: async (id, signal) => {
+      const cached = live.reuse<WorkItemCards>(`cards ${id}`);
+      if (cached) reusedCovered = true;
+      const result = await (cached ?? watch(transport.readCards(id, signal)));
+      cards = result && !cached ? live.currentCards(result) : result;
+      return cards;
+    },
     readItem: (id, signal) => live.reuse<WorkItemSummary | undefined>(`item ${id}`) ?? watch(transport.readItem(id, signal)),
-    readBreathing: (kind, id, signal) => watch(transport.readBreathing(kind, id, signal)),
-    readWait: (id, signal) => live.reuse<Awaited<ReturnType<WorkItemSheetTransport['readWait']>>>(`wake ${id}`) ??
-      watch(transport.readWait(id, signal)),
+    readBreathing: async (kind, id, signal) => {
+      const key = `breathing ${id}`;
+      const assignment = kind === 'assignment' && cards?.cards.some(card => card.open && card.id === id);
+      const cached = assignment && live.reuse<WorkItemBreathing>(key);
+      if (cached) reusedCovered = true;
+      const row = await (cached || watch(transport.readBreathing(kind, id, signal)));
+      if (assignment && row) covered.set(key, row);
+      return row;
+    },
+    readWait: async (id, signal) => {
+      const key = `wake ${id}`;
+      const row = await (live.reuse<WorkItemWait | undefined>(key) ?? watch(transport.readWait(id, signal)));
+      if (row && cards && (row.workItemId ? row.workItemId === cards.item.id :
+        row.assignmentId && cards.cards.some(card => card.open && card.id === row.assignmentId))) {
+        covered.set(key, row);
+      }
+      return row;
+    },
     readMyQuestions: (signal) => watch(transport.readMyQuestions(signal)),
     readAgentQuestions: (raisers, signal) => watch(transport.readAgentQuestions(raisers, signal)),
     readAgentName: (key, signal) => watch(transport.readAgentName(key, signal)),
   };
-  return { reads, failed: () => failed };
+  return { reads, covered, failed: () => failed, reusedCovered: () => reusedCovered };
 }
 
 /** Everything here is read only because the reader tapped this one pill, or because a notice named a record it shows. */
@@ -313,7 +371,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     const reads = liveReads(transport);
     let sheetLive: WorkItemSheetLive | undefined;
     let handle: ReturnType<WorkItemPills['openSheet']> | undefined;
-    /** The bounded opening read; while open and shown, the same read every 30 seconds and once after a reconnect. */
+    let stopSessions: (() => void) | undefined;
+    /** The bounded opening and recovery read. A visible cycle reuses facts covered by notices. */
     const readSheet = (again: boolean, stop?: AbortSignal) => {
       const seen = pills.changesSeen(id);
       const generation = nextWorkItemActivityGeneration();
@@ -337,9 +396,10 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
         if (data) {
           const running = data.groups.flatMap(({ steps: [step] }) =>
             step?.kind === 'running' && step.tied && step.turnSeq !== undefined ? [step.turnSeq] : []);
-          pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation, data.holderActivity, data.assignmentTurns);
-          sheetLive?.setBase(data, startedIn);
-          handle?.setSessions(sheetLive?.sessions() ?? []);
+          if (tracked?.reusedCovered()) pills.acceptItem(data.item, seen);
+          else pills.acceptRead(data.item, seen, running, data.assignmentRunning, generation, data.holderActivity, data.assignmentTurns);
+          sheetLive?.setBase(data, startedIn, tracked?.covered);
+          if (sheetLive) handle?.setSessions(sheetLive.sessions());
         } else {
           // The item is gone for this reader; there is nothing more to keep current.
           handle?.close();
@@ -361,6 +421,13 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
         itemTitle: (other) => pills.getSnapshot().find(pill => pill.id === other)?.title });
       sheetLive.setActive(pageShown());
       handle = pills.openSheet(id, sheetLive);
+      let sessions: readonly string[] = [];
+      stopSessions = sheetLive.subscribe(() => {
+        const next = sheetLive?.sessions() ?? [];
+        if (next.length === sessions.length && next.every((key, at) => key === sessions[at])) return;
+        sessions = next;
+        handle?.setSessions(next);
+      });
     }
     setLive(sheetLive);
     // With live updates, the opening read also makes no read while the page is
@@ -386,6 +453,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     return () => {
       controller.abort();
       document.removeEventListener('visibilitychange', visibility);
+      stopSessions?.();
       handle?.close();
       sheetLive?.dispose();
     };
@@ -459,7 +527,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   useLayoutEffect(() => {
     if (tap && !data) setState({ status: 'updated' });
   }, [tap, data]);
-  const base = item && item !== summary ? workItemBaseState(item) : pill?.state ?? 'held';
+  const base = item && item !== summary ? workItemBaseState(item, pill?.endedTurns) : pill?.state ?? 'held';
   const found = data && foundState({ ...data, groups: currentGroups });
   // A turn the strip confirmed running outranks a wait the dialog read earlier.
   const shown: ShownState = (live && found !== 'you' && item?.state === 'open' && pill?.state === 'working' ? 'working' : found) ??
@@ -525,8 +593,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
 }
 
 /** Strip and sheet together, for one opened conversation. */
-export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, onOpen, onClose, onInsert }: {
+export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, onOpen, onClose, onInsert, mentioned }: {
   readonly pills: WorkItemPills;
+  readonly mentioned?: readonly string[];
   readonly transport: SheetReads;
   readonly folded: boolean;
   readonly onShown: (shown: boolean) => void;
@@ -538,7 +607,7 @@ export function WorkItems({ pills, transport, folded, fetchFailed, onShown, open
 }) {
   const names = useMemo(() => new AgentNames(), [pills]);
   return <>
-    <WorkItemStrip pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} />
+    <WorkItemStrip pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} mentioned={mentioned} />
     {openId !== undefined && <WorkItemSheet key={openId} id={openId} pills={pills} transport={transport}
       names={names} onClose={onClose} onInsert={onInsert} />}
   </>;
