@@ -1,5 +1,24 @@
 [
   {
+    "version": "v0.1.149",
+    "items": [
+      {
+        "title": "Keep requested turn details with the selected conversation",
+        "description": "An explicit request for a numbered turn’s details now carries the selected conversation key and the acting user to the Gateway. Loading a conversation makes no new request. Existing unscoped turn-detail reads and work-item details are unchanged."
+      },
+      {
+        "title": "Gateway support and verification",
+        "description": "The explicitly scoped turn-detail call needs a compatible Gateway; the existing conversation flow continues to work on older supported Gateways. Forwarding was checked with synthetic browser-host and HTTP fixtures. Ordinary-user links, cross-owner access on a released Gateway, native devices and installed behavior have not been verified."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "d913ba3ce913c336c6022fb07cefb8158bd75b1a", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.148",
     "items": [
       {
