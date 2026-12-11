@@ -149,6 +149,27 @@ describe('private browser entry and same-origin gateway bridge', () => {
     }
   });
 
+  it('pins numeric turn detail to the full linked conversation without adding a read', async () => {
+    const fullKey = 'agent:example:shared/chat s_123?tab=one&part=two+three';
+    const selected = resolveEntrySelection(
+      `?gateway=${encodeURIComponent(configured.gateway)}&session=${encodeURIComponent(fullKey)}`, configured);
+    if (selected.kind !== 'selected') throw new Error('expected linked target');
+    const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(new Response('{}'));
+    vi.stubGlobal('fetch', fetchSpy);
+    const host = browserHost(selected.target);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    await host.fetch('/__chat/api/turns/12', {});
+    const url = new URL(String(fetchSpy.mock.calls[0]![0]));
+    expect(url.pathname).toBe('/__chat/api/turns/12');
+    expect(url.searchParams.get('sessionKey')).toBe(fullKey);
+    expect(url.search).toContain(`sessionKey=${encodeURIComponent(fullKey).replaceAll('%20', '+')}`);
+    await expect(host.fetch('/__chat/api/turns/12?sessionKey=another', {})).rejects.toThrow('selected conversation');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    await host.fetch('/__chat/api/pills/turn/12', {});
+    const workItemUrl = new URL(String(fetchSpy.mock.calls[1]![0]));
+    expect(workItemUrl.searchParams.has('sessionKey')).toBe(false);
+  });
+
   it('keeps HTTPS fetch and WebSocket traffic on the selected Chat origin', () => {
     const page = 'https://chat.private.example/';
     const gateway = 'https://gateway.example:8443';

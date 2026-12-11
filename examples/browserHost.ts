@@ -148,6 +148,13 @@ export function browserHost(target: ChatTarget): Public019Host {
         return Promise.reject(new Error('Chat requests must use the selected Gateway.'));
       }
       url.searchParams.set('gateway', target.gateway);
+      if (/^\/__chat\/api\/turns\/[1-9][0-9]*$/.test(url.pathname)) {
+        const sessions = url.searchParams.getAll('sessionKey');
+        if (sessions.length > 1 || (sessions.length === 1 && sessions[0] !== target.sessionKey)) {
+          return Promise.reject(new Error('Turn details must use the selected conversation.'));
+        }
+        url.searchParams.set('sessionKey', target.sessionKey);
+      }
       const headers = new Headers(init?.headers);
       headers.delete('authorization');
       if (user) headers.set(CHAT_USER_HEADER, encodeURIComponent(user));
