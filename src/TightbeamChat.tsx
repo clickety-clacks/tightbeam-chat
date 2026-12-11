@@ -3052,8 +3052,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     const time = Date.parse(send.submittedAt);
     return Number.isFinite(time) ? [time] : [];
   }), [localSends]);
-  const recordEventTimes = useMemo(() => uncoveredRecordEvents(state.recordEvents ?? [], state.records, state.hasOlder, state.conversationHistoryFloor)
-    .map(event => event.at), [state.recordEvents, state.records, state.hasOlder, state.conversationHistoryFloor]);
+  const recordEventTimes = useMemo(() => uncoveredRecordEvents(state.recordEvents ?? [], state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges)
+    .map(event => event.at), [state.recordEvents, state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges]);
   const titledEvents = useMemo(() => titledRecordEvents(state.recordEvents ?? [], state.workItems),
     [state.recordEvents, state.workItems]);
   const tools = useMemo(() => {
@@ -3262,7 +3262,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   }, [state.sends, state.sessionKey]);
   const transcript = useMemo(() => transcriptIndex(timeline), [timeline]);
   const eventPositions = useMemo(() => eventPlacements(
-    uncoveredRecordEvents(state.recordEvents ?? [], state.records, state.hasOlder, state.conversationHistoryFloor), state.records), [state.recordEvents, state.records, state.hasOlder, state.conversationHistoryFloor]);
+    uncoveredRecordEvents(state.recordEvents ?? [], state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges), state.records), [state.recordEvents, state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges]);
   const pending = useMemo(() => placePending([...transcript.placements, ...eventPositions].sort((a, b) =>
     (itemTime(a.item) ?? Infinity) - (itemTime(b.item) ?? Infinity) ||
     (a.item.kind === 'record-event' && b.item.kind === 'record-event' ? a.item.event.eventId.localeCompare(b.item.event.eventId) : 0)), tools),

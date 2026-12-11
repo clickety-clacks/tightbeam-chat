@@ -3020,7 +3020,7 @@ function renderedKeys(state: RuntimeState) {
   expect(new Set(keys).size).toBe(keys.length);
   return keys;
 }
-function reviewRuntime(coldFailure: boolean, emptyTail = false) {
+function reviewRuntime(coldFailure: boolean, emptyTail = false, configure?: (transport: ChatTransport) => void) {
   const key = 'reading';
   const profile: TargetProfile = {identity:'fixture:review',label:'Review',capabilities:{newestTail:true,
     stableOlderCursor:true, retainedHistoryAcrossResets:true, orderedTransitions:true, snapshotCoverage:true,
@@ -3043,8 +3043,9 @@ function reviewRuntime(coldFailure: boolean, emptyTail = false) {
     readRecordEvents:async()=>({items:reviewEvents,oldestCursor:null,hasOlder:false}),
     readMessage:async(_key,id)=>{controls.reads.push('point:'+id); expect(id).toBe(attachment.id); return attachment;}
   };
+  configure?.(transport);
   const runtime = createTightbeamAdapter(transport,profile).open(key);
-  return {runtime,controls,emit:(n:Parameters<ChangeCallbacks['onNotice']>[0])=>callbacks!.onNotice(n)};
+  return {runtime,transport,controls,emit:(n:Parameters<ChangeCallbacks['onNotice']>[0])=>callbacks!.onNotice(n)};
 }
 it('bounds equality, undated partial history, and actual exhaustion',()=>{
  const rows = [timedMessage(100),timedMessage(101)];
@@ -3115,4 +3116,85 @@ it('reveals genuine event-only history after a successful empty terminal message
     expect(runtime.getSnapshot().conversationHistoryFloor).toBe(-Infinity);
     expect(renderedKeys(runtime.getSnapshot()).filter(key => key.startsWith('record-event:'))).toHaveLength(12);
   } finally { runtime.dispose(); }
+});
+
+it('reconnect with a shorter tail and a preserved older cursor',async()=>{
+ const {runtime,transport,controls}=reviewRuntime(false);
+ try {
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+  const count=()=>renderedKeys(runtime.getSnapshot()).filter(k=>k.startsWith('record-event:')).length;
+  const initial=count();
+  transport.readTail=async()=>({records:[timedMessage(119)],oldestCursor:null,hasOlder:false,coverage:'reading'});
+  await runtime.rebuild({restart:true});
+  const before=count(), pageable=runtime.getSnapshot().hasOlder;
+  expect(before).toBe(initial); expect(pageable).toBe(true);
+  expect(runtime.getSnapshot().conversationHistoryFloor).toBe(100_000);
+  await runtime.loadOlder();
+  console.log('SHORT',JSON.stringify({initial,before,pageable,after:count(),olderReads:controls.reads.filter(x=>x.startsWith('older:'))}));
+ } finally {runtime.dispose();}
+});
+
+it('reconnect with separated successful windows and a failed bridge page',async()=>{
+ const {runtime,transport,emit}=reviewRuntime(false);
+ try {
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+  const ids=()=>renderedKeys(runtime.getSnapshot());
+  transport.readTail=async()=>({records:[timedMessage(200),timedMessage(201)],oldestCursor:'before-200',hasOlder:true,coverage:'reading'});
+  let fail=true;const reads:string[]=[];
+  transport.readOlder=async(_k,cursor)=>{
+   reads.push(cursor);
+   if(fail) throw Error('HTTP 502');
+   return {records:[timedMessage(119),timedMessage(145),timedMessage(155)],oldestCursor:'before-119',hasOlder:true,coverage:'reading'};
+  };
+  await runtime.rebuild({restart:true});
+  emit({operation:'record-event',event:occurrence(150,'in-gap')});
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents?.some(e=>e.eventId==='in-gap')).toBe(true));
+  const before=ids(),err=runtime.getSnapshot().historyError,old=before.includes('message-100'),tail=before.includes('message-201');
+  expect(before).not.toContain('record-event:in-gap');
+  expect(before).toContain('record-event:100');
+  fail=false; await runtime.loadOlder();
+  const after=ids(); expect(after).toContain('record-event:in-gap');
+  console.log('GAP',JSON.stringify({old,tail,error:err,eventBefore:before.includes('record-event:in-gap'),neighborsBefore:before.includes('message-145'),eventAfter:after.includes('record-event:in-gap'),neighborsAfter:after.includes('message-145'),reads}));
+ } finally {runtime.dispose();}
+});
+
+it('cursor-capable reusable feed retries the page between two successful windows',async()=>{
+ let release!:()=>void;
+ const opening=new Promise<void>(resolve=>{release=resolve;});
+ const reads:string[]=[];
+ let later=false, bridgeFails=true;
+ const {runtime}=reviewRuntime(false,false,t=>{
+  t.openChanges=async()=>{await opening;return {close(){}};};
+  t.readRecordEvents=async()=>({items:later?[...reviewEvents,...Array.from({length:10},(_,i)=>occurrence(170+i,'mid-'+i))]:reviewEvents,oldestCursor:null,hasOlder:false});
+  t.readTail=async()=>{
+   const lo=later?200:100;reads.push('tail-'+lo);
+   return {records:Array.from({length:50},(_,i)=>timedMessage(lo+i)),oldestCursor:'before-'+lo,newestCursor:'after-'+(lo+49),hasOlder:true,hasNewer:false,coverage:'reading'};
+  };
+  t.readAfter=async(_key,cursor)=>{
+   reads.push(cursor);
+   return {records:[],oldestCursor:null,newestCursor:cursor,hasOlder:false,hasNewer:false,coverage:'reading'};
+  };
+  t.readOlder=async(_key,cursor)=>{
+   reads.push(cursor);
+   if(bridgeFails) throw Error('HTTP 502');
+   return {records:Array.from({length:50},(_,i)=>timedMessage(150+i)),oldestCursor:'before-150',newestCursor:'after-199',hasOlder:true,hasNewer:false,coverage:'reading'};
+  };
+ });
+ try {
+  await vi.waitFor(()=>expect(runtime.getSnapshot().records).toHaveLength(50));
+  release();
+  await vi.waitFor(()=>expect(reads).toContain('after-149'),{timeout:3000});
+  later=true;await runtime.rebuild({restart:true});
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents?.length).toBe(22));
+  const before=renderedKeys(runtime.getSnapshot());
+  expect(before.filter(k=>k.startsWith('record-event:mid-'))).toHaveLength(0);
+  expect(before).toContain('record-event:100');
+  const warning=runtime.getSnapshot().historyError;
+  bridgeFails=false;
+  await runtime.loadOlder();const after=renderedKeys(runtime.getSnapshot());
+  console.log('CURSOR-CAPABLE', JSON.stringify({reads,warning,prior:before.includes('message-100'),recent:before.includes('message-249'),premature:before.filter(k=>k.startsWith('record-event:mid-')).length,neighborsBefore:before.includes('message-174')||before.includes('message-176'),neighborsAfter:after.includes('message-174')&&after.includes('message-176'),afterEvent:after.filter(k=>k.startsWith('record-event:mid-')).length}));
+  expect(after.filter(k=>k.startsWith('record-event:mid-'))).toHaveLength(10);
+  expect(reads).toEqual(['tail-100','after-149','tail-200','before-200','before-200']);
+  expect(warning).toMatch(/502/);expect(before).not.toContain('message-174');expect(after).toContain('message-174');
+ } finally {runtime.dispose();}
 });
