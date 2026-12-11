@@ -2965,3 +2965,37 @@ describe('conversation reading position', () => {
     expect(document.activeElement).toBe(previousPrompt);
   });
 });
+
+it('reveals overlapping event pages with their conversation and preserves the away reading anchor', () => {
+  const runtime = new ReadingRuntime();
+  const timed = (id: number, role = 'user'): CanonicalMessage => ({ ...message(id), role,
+    sender: role === 'user' ? 'user:person' : 'Fixture assistant', createdAt: new Date(id * 1000).toISOString() });
+  const events = [10, ...Array.from({ length: 10 }, (_, i) => 85 + i), 110].map(at => ({
+    eventId: `assignment.opened:fixture-${at}`, sessionKey: 'reading', at: at * 1000, kind: 'assignment.opened',
+    record: { type: 'assignment', id: `fixture-${at}`, detail: `/api/assignments/fixture-${at}` },
+    actorSessionKey: 'reading', tiedAs: ['opener'], cause: null, noticeMessageIds: [],
+  }));
+  runtime.state = { ...runtime.state, records: Array.from({ length: 20 }, (_, i) => timed(i + 100)),
+    hasOlder: true, recordEvents: events };
+  const view = render(<TightbeamChat sessionKey="reading" adapter={{ open: () => runtime }} />);
+  const eventKeys = () => [...view.container.querySelectorAll('[data-record-key^="record-event:"]')]
+    .map(row => row.getAttribute('data-record-key'));
+  expect(eventKeys()).toEqual(['record-event:assignment.opened:fixture-110']);
+  const box = screen.getByRole('log');
+  readAt(box, 500);
+  const anchor = screen.getByText('Message 106').closest('article')!;
+  const anchorTop = anchor.getBoundingClientRect().top;
+  act(() => runtime.publish({ records: [timed(80), timed(81, 'assistant'), ...runtime.state.records] }));
+  expect(screen.getByText('Message 80')).toBeTruthy();
+  expect(screen.getByText('Message 81')).toBeTruthy();
+  expect(eventKeys()).toHaveLength(11);
+  expect(new Set(eventKeys()).size).toBe(11);
+  expect(anchor.getBoundingClientRect().top).toBe(anchorTop);
+  // A genuine event-only burst remains consecutive once its interval is covered.
+  const keys = [...view.container.querySelectorAll('[data-record-key]')].map(row => row.getAttribute('data-record-key'));
+  const start = keys.indexOf('record-event:assignment.opened:fixture-85');
+  expect(keys.slice(start, start + 10)).toEqual(events.slice(1, 11).map(event => `record-event:${event.eventId}`));
+  act(() => runtime.publish({ hasOlder: false }));
+  expect(eventKeys()).toContain('record-event:assignment.opened:fixture-10');
+  expect(new Set(eventKeys()).size).toBe(eventKeys().length);
+});
