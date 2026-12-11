@@ -2965,3 +2965,375 @@ describe('conversation reading position', () => {
     expect(document.activeElement).toBe(previousPrompt);
   });
 });
+
+it('reveals overlapping event pages with their conversation and preserves the away reading anchor', () => {
+  const runtime = new ReadingRuntime();
+  const timed = (id: number, role = 'user'): CanonicalMessage => ({ ...message(id), role,
+    sender: role === 'user' ? 'user:person' : 'Fixture assistant', createdAt: new Date(id * 1000).toISOString() });
+  const events = [10, ...Array.from({ length: 10 }, (_, i) => 85 + i), 110].map(at => ({
+    eventId: `assignment.opened:fixture-${at}`, sessionKey: 'reading', at: at * 1000, kind: 'assignment.opened',
+    record: { type: 'assignment', id: `fixture-${at}`, detail: `/api/assignments/fixture-${at}` },
+    actorSessionKey: 'reading', tiedAs: ['opener'], cause: null, noticeMessageIds: [],
+  }));
+  runtime.state = { ...runtime.state, records: Array.from({ length: 20 }, (_, i) => timed(i + 100)),
+    hasOlder: true, recordEvents: events };
+  const view = render(<TightbeamChat sessionKey="reading" adapter={{ open: () => runtime }} />);
+  const eventKeys = () => [...view.container.querySelectorAll('[data-record-key^="record-event:"]')]
+    .map(row => row.getAttribute('data-record-key'));
+  expect(eventKeys()).toEqual(['record-event:assignment.opened:fixture-110']);
+  const box = screen.getByRole('log');
+  readAt(box, 500);
+  const anchor = screen.getByText('Message 106').closest('article')!;
+  const anchorTop = anchor.getBoundingClientRect().top;
+  act(() => runtime.publish({ records: [timed(80), timed(81, 'assistant'), ...runtime.state.records] }));
+  expect(screen.getByText('Message 80')).toBeTruthy();
+  expect(screen.getByText('Message 81')).toBeTruthy();
+  expect(eventKeys()).toHaveLength(11);
+  expect(new Set(eventKeys()).size).toBe(11);
+  expect(anchor.getBoundingClientRect().top).toBe(anchorTop);
+  // A genuine event-only burst remains consecutive once its interval is covered.
+  const keys = [...view.container.querySelectorAll('[data-record-key]')].map(row => row.getAttribute('data-record-key'));
+  const start = keys.indexOf('record-event:assignment.opened:fixture-85');
+  expect(keys.slice(start, start + 10)).toEqual(events.slice(1, 11).map(event => `record-event:${event.eventId}`));
+  act(() => runtime.publish({ hasOlder: false }));
+  expect(eventKeys()).toContain('record-event:assignment.opened:fixture-10');
+  expect(new Set(eventKeys()).size).toBe(eventKeys().length);
+});
+
+import { decodePublic019Notice } from '../src/public019';
+import { uncoveredRecordEvents } from '../src/sessionRecordEvents';
+import type { SessionRecordEvent } from '../src/types';
+
+
+const timedMessage = (seq: number) => ({ ...message(seq), createdAt: new Date(seq * 1000).toISOString() });
+function occurrence(at: number, id = String(at)): SessionRecordEvent {
+  return {eventId: id, kind:'assignment.opened', at: at * 1000, sessionKey:'reading',
+    record:{type:'assignment',id,detail:'/fixture'}, actorSessionKey:'reading', tiedAs:['opener'], cause:null, noticeMessageIds:[]};
+}
+const reviewEvents = [80,81,82,83,84,85,86,87,88,89,100,110].map(at => occurrence(at));
+function renderedKeys(state: RuntimeState) {
+  const viewOnly = new ReadingRuntime();
+  viewOnly.state = state;
+  const view = render(<TightbeamChat sessionKey="reading" adapter={{open: () => viewOnly}} />);
+  const keys = [...view.container.querySelectorAll('[data-record-key]')].map(n=>n.getAttribute('data-record-key')!);
+  view.unmount();
+  expect(new Set(keys).size).toBe(keys.length);
+  return keys;
+}
+function reviewRuntime(coldFailure: boolean, emptyTail = false, configure?: (transport: ChatTransport) => void) {
+  const key = 'reading';
+  const profile: TargetProfile = {identity:'fixture:review',label:'Review',capabilities:{newestTail:true,
+    stableOlderCursor:true, retainedHistoryAcrossResets:true, orderedTransitions:true, snapshotCoverage:true,
+    versionedNotices:true, humanSendDedupe:true, authoritativeTurnProvenance:true}};
+  let callbacks: ChangeCallbacks | undefined;
+  const controls = {coldFailure, failOlder:false, reads:[] as string[]};
+  const earlier = [70,75,85,95].map(timedMessage);
+  const attachment = {...earlier[0], clientMessageId:'c_fixture', rowVersion:2,
+    attachments:[{assetId:'asset_fixture',mimeType:'text/plain',filename:'test.txt',size:1,delivery:{outcome:'delivered',reason:null}}]};
+  const transport: ChatTransport = {
+    currentIdentity:()=>({principalKey:'person',deviceId:'browser'}),
+    inspectTarget:async()=>profile, readSession:async()=>({sessionKey:key,rowVersion:1,displayName:'Fixture',raw:{}}),
+    openChanges:async(_key,cb)=>{callbacks=cb; return {close(){}};},
+    proveCoverage:()=>true, sendHuman:async()=>{throw Error('outside fixture');},
+    readTail:async()=>{controls.reads.push('tail'); if (controls.coldFailure) throw Error('HTTP 502');
+      if (emptyTail) return {records:[],oldestCursor:null,hasOlder:false,coverage:key};
+      return {records:Array.from({length:20},(_,i)=>timedMessage(100+i)),oldestCursor:'before-100',hasOlder:true,coverage:key};},
+    readOlder:async(_key,cursor)=>{controls.reads.push('older:'+cursor); if (controls.failOlder) throw Error('HTTP 502');
+      return {records:earlier,oldestCursor:null,hasOlder:false,coverage:key};},
+    readRecordEvents:async()=>({items:reviewEvents,oldestCursor:null,hasOlder:false}),
+    readMessage:async(_key,id)=>{controls.reads.push('point:'+id); expect(id).toBe(attachment.id); return attachment;}
+  };
+  configure?.(transport);
+  const runtime = createTightbeamAdapter(transport,profile).open(key);
+  return {runtime,transport,controls,emit:(n:Parameters<ChangeCallbacks['onNotice']>[0])=>callbacks!.onNotice(n)};
+}
+it('bounds equality, undated partial history, and actual exhaustion',()=>{
+ const rows = [timedMessage(100),timedMessage(101)];
+ const events = [occurrence(99),occurrence(100,'a'),occurrence(100,'b'),occurrence(101)];
+ const visible = (r:ConversationRecord[],older:boolean)=>uncoveredRecordEvents(events,r,older).map(e=>e.eventId);
+ expect(visible(rows,true)).toEqual(['a','b','101']);
+ expect(visible([],true)).toHaveLength(0);
+ expect(visible([message(100)],true)).toHaveLength(0);
+ expect(visible([],false)).toHaveLength(4);
+ expect(visible([{...rows[0],recordEventIds:['a']},rows[1]],true)).not.toContain('a');
+});
+it('keeps a failed cold tail separately from successful exhaustion',async()=>{
+ const {runtime,controls} = reviewRuntime(true);
+ try {
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+  const before = runtime.getSnapshot();
+  expect(before.conversationError).toMatch(/502/);
+  expect(before.records).toHaveLength(0);
+  const beforeCount=renderedKeys(before).filter(k=>k.startsWith('record-event:')).length;
+  expect(beforeCount).toBe(0);
+  expect(before.conversationHistoryFloor).toBeNull();
+  controls.coldFailure=false;
+  await runtime.rebuild({restart:true});
+  await vi.waitFor(()=>expect(runtime.getSnapshot().hasOlder).toBe(true));
+  const afterCount=renderedKeys(runtime.getSnapshot()).filter(k=>k.startsWith('record-event:')).length;
+  console.log('COLD',JSON.stringify({hasOlderAtFailure:before.hasOlder,beforeCount,afterCount}));
+  expect(afterCount).toBe(2);
+ } finally {runtime.dispose();}
+});
+it('preserves page coverage across out-of-window point delivery, a failed older page and same-cursor retry',async()=>{
+ const {runtime,controls,emit} = reviewRuntime(false);
+ try {
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+  const trace:Record<string,unknown>={};
+  const rows=()=>renderedKeys(runtime.getSnapshot());
+  const count=(keys:string[])=>keys.filter(k=>k.startsWith('record-event:')).length;
+  trace.initial=count(rows()); expect(trace.initial).toBe(2);
+  emit({operation:'record-event',event:occurrence(115,'live')});
+  emit({operation:'record-event',event:occurrence(115,'live')});
+  emit({operation:'upsert',record:timedMessage(120)});
+  trace.live=count(rows()); expect(trace.live).toBe(3);
+  const refs={sessionKey:'reading',messageId:'message-70'};
+  emit(decodePublic019Notice({type:'change',schemaVersion:2,class:'message.attachment_delivery.updated',
+    refs,payload:{...refs,assetId:'asset_fixture',clientMessageId:'c_fixture'}},'reading'));
+  await vi.waitFor(()=>expect(runtime.getSnapshot().records.some(r=>r.id==='message-70')).toBe(true));
+  const point=rows();
+  trace.point=count(point); trace.pageReadsAtPoint=controls.reads.filter(x=>x.startsWith('older:')).length;
+  expect(trace.point).toBe(3);
+  expect(runtime.getSnapshot().conversationHistoryFloor).toBe(100_000);
+  trace.betweenIsMissing=!point.includes('message-85'); trace.hasOlder=runtime.getSnapshot().hasOlder;
+  controls.failOlder=true; await runtime.loadOlder(); expect(runtime.getSnapshot().historyError).toMatch(/502/);
+  trace.failed=count(rows()); expect(trace.failed).toBe(3); controls.failOlder=false; await runtime.loadOlder();
+  const final=rows(); trace.retried=count(final);
+  trace.olderReads=controls.reads.filter(x=>x.startsWith('older:')); trace.pointReads=controls.reads.filter(x=>x.startsWith('point:'));
+  console.log('POINT',JSON.stringify(trace));
+  expect(trace.pageReadsAtPoint).toBe(0); expect(trace.hasOlder).toBe(true);
+  expect(trace.betweenIsMissing).toBe(true); expect(final).toContain('message-85');
+  expect(trace.olderReads).toEqual(['older:before-100','older:before-100']);
+  expect(trace.pointReads).toEqual(['point:message-70']); expect(trace.retried).toBe(13);
+ } finally {runtime.dispose();}
+});
+
+it('reveals genuine event-only history after a successful empty terminal message page', async () => {
+  const {runtime} = reviewRuntime(false, true);
+  try {
+    await vi.waitFor(() => expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+    expect(runtime.getSnapshot().records).toHaveLength(0);
+    expect(runtime.getSnapshot().conversationHistoryFloor).toBe(-Infinity);
+    expect(renderedKeys(runtime.getSnapshot()).filter(key => key.startsWith('record-event:'))).toHaveLength(12);
+  } finally { runtime.dispose(); }
+});
+
+it('reconnect with a shorter tail and a preserved older cursor',async()=>{
+ const {runtime,transport,controls}=reviewRuntime(false);
+ try {
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+  const count=()=>renderedKeys(runtime.getSnapshot()).filter(k=>k.startsWith('record-event:')).length;
+  const initial=count();
+  transport.readTail=async()=>({records:[timedMessage(119)],oldestCursor:null,hasOlder:false,coverage:'reading'});
+  await runtime.rebuild({restart:true});
+  const before=count(), pageable=runtime.getSnapshot().hasOlder;
+  expect(before).toBe(initial); expect(pageable).toBe(true);
+  expect(runtime.getSnapshot().conversationHistoryFloor).toBe(100_000);
+  await runtime.loadOlder();
+  console.log('SHORT',JSON.stringify({initial,before,pageable,after:count(),olderReads:controls.reads.filter(x=>x.startsWith('older:'))}));
+ } finally {runtime.dispose();}
+});
+
+it('reconnect with separated successful windows and a failed bridge page',async()=>{
+ const {runtime,transport,emit}=reviewRuntime(false);
+ try {
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+  const ids=()=>renderedKeys(runtime.getSnapshot());
+  transport.readTail=async()=>({records:[timedMessage(200),timedMessage(201)],oldestCursor:'before-200',hasOlder:true,coverage:'reading'});
+  let fail=true;const reads:string[]=[];
+  transport.readOlder=async(_k,cursor)=>{
+   reads.push(cursor);
+   if(fail) throw Error('HTTP 502');
+   return {records:[timedMessage(119),timedMessage(145),timedMessage(155)],oldestCursor:'before-119',hasOlder:true,coverage:'reading'};
+  };
+  await runtime.rebuild({restart:true});
+  emit({operation:'record-event',event:occurrence(150,'in-gap')});
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents?.some(e=>e.eventId==='in-gap')).toBe(true));
+  const before=ids(),err=runtime.getSnapshot().historyError,old=before.includes('message-100'),tail=before.includes('message-201');
+  expect(before).not.toContain('record-event:in-gap');
+  expect(before).toContain('record-event:100');
+  fail=false; await runtime.loadOlder();
+  const after=ids(); expect(after).toContain('record-event:in-gap');
+  console.log('GAP',JSON.stringify({old,tail,error:err,eventBefore:before.includes('record-event:in-gap'),neighborsBefore:before.includes('message-145'),eventAfter:after.includes('record-event:in-gap'),neighborsAfter:after.includes('message-145'),reads}));
+ } finally {runtime.dispose();}
+});
+
+it('cursor-capable reusable feed retries the page between two successful windows',async()=>{
+ let release!:()=>void;
+ const opening=new Promise<void>(resolve=>{release=resolve;});
+ const reads:string[]=[];
+ let later=false, bridgeFails=true;
+ const {runtime}=reviewRuntime(false,false,t=>{
+  t.openChanges=async()=>{await opening;return {close(){}};};
+  t.readRecordEvents=async()=>({items:later?[...reviewEvents,...Array.from({length:10},(_,i)=>occurrence(170+i,'mid-'+i))]:reviewEvents,oldestCursor:null,hasOlder:false});
+  t.readTail=async()=>{
+   const lo=later?200:100;reads.push('tail-'+lo);
+   return {records:Array.from({length:50},(_,i)=>timedMessage(lo+i)),oldestCursor:'before-'+lo,newestCursor:'after-'+(lo+49),hasOlder:true,hasNewer:false,coverage:'reading'};
+  };
+  t.readAfter=async(_key,cursor)=>{
+   reads.push(cursor);
+   return {records:[],oldestCursor:null,newestCursor:cursor,hasOlder:false,hasNewer:false,coverage:'reading'};
+  };
+  t.readOlder=async(_key,cursor)=>{
+   reads.push(cursor);
+   if(bridgeFails) throw Error('HTTP 502');
+   return {records:Array.from({length:50},(_,i)=>timedMessage(150+i)),oldestCursor:'before-150',newestCursor:'after-199',hasOlder:true,hasNewer:false,coverage:'reading'};
+  };
+ });
+ try {
+  await vi.waitFor(()=>expect(runtime.getSnapshot().records).toHaveLength(50));
+  release();
+  await vi.waitFor(()=>expect(reads).toContain('after-149'),{timeout:3000});
+  later=true;await runtime.rebuild({restart:true});
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents?.length).toBe(22));
+  const before=renderedKeys(runtime.getSnapshot());
+  expect(before.filter(k=>k.startsWith('record-event:mid-'))).toHaveLength(0);
+  expect(before).toContain('record-event:100');
+  const warning=runtime.getSnapshot().historyError;
+  bridgeFails=false;
+  await runtime.loadOlder();const after=renderedKeys(runtime.getSnapshot());
+  console.log('CURSOR-CAPABLE', JSON.stringify({reads,warning,prior:before.includes('message-100'),recent:before.includes('message-249'),premature:before.filter(k=>k.startsWith('record-event:mid-')).length,neighborsBefore:before.includes('message-174')||before.includes('message-176'),neighborsAfter:after.includes('message-174')&&after.includes('message-176'),afterEvent:after.filter(k=>k.startsWith('record-event:mid-')).length}));
+  expect(after.filter(k=>k.startsWith('record-event:mid-'))).toHaveLength(10);
+  expect(reads).toEqual(['tail-100','after-149','tail-200','before-200','before-200']);
+  expect(warning).toMatch(/502/);expect(before).not.toContain('message-174');expect(after).toContain('message-174');
+ } finally {runtime.dispose();}
+});
+
+it.each(['older-cursor','forward-page'] as const)('reconnect coverage is tied to the successful cursor: %s',async(kind)=>{
+ let release!:()=>void;
+ const opening=new Promise<void>(resolve=>{release=resolve;});
+ const reads:string[]=[];
+ const old=kind==='older-cursor';
+ const rows=(a:number,b:number)=>Array.from({length:b-a+1},(_,i)=>timedMessage(a+i));
+ let later=false;
+ let failOld=true, realBridgeReady=false;
+ const readEvents=()=>[occurrence(110,'confirmed-old'),...(old?[]:[occurrence(160,'forward-confirmed')]),
+    ...(later?[occurrence(185,'unread-gap'),occurrence(205,'confirmed-new')]:[])];
+ const {runtime}=reviewRuntime(false,false,t=>{
+  t.openChanges=async()=>{await opening;return {close(){}};};
+  t.readRecordEvents=async()=>({items:readEvents(),oldestCursor:null,hasOlder:false});
+  t.readTail=async()=>{
+   const lo=later?200:100;reads.push('tail-'+lo);
+   return {records:rows(lo,lo+49),oldestCursor:'before-'+lo,newestCursor:'after-'+(lo+49),hasOlder:true,hasNewer:false,coverage:'reading'};
+  };
+  t.readAfter=async(_key,cursor)=>{
+   reads.push(cursor);
+   return {records:old?[]:rows(150,179),oldestCursor:old?null:'before-150',newestCursor:old?cursor:'after-179',hasOlder:true,hasNewer:false,coverage:'reading'};
+  };
+  t.readOlder=async(_key,cursor)=>{
+   reads.push(cursor);
+   if(cursor==='before-100') {
+    if(failOld) throw Error('HTTP 502: older 100');
+    return {records:rows(50,99),oldestCursor:'before-50',newestCursor:'after-99',hasOlder:false,hasNewer:false,coverage:'reading'};
+   }
+   if(cursor==='before-200') {
+    if(!realBridgeReady) throw Error('HTTP 502: missing bridge');
+    return {records:rows(150,199),oldestCursor:'before-150',newestCursor:'after-199',hasOlder:true,hasNewer:false,coverage:'reading'};
+   }
+   throw Error('unexpected cursor: '+cursor);
+  };
+ });
+ const view=()=>{
+  const ss=runtime.getSnapshot(), keys=renderedKeys(ss);
+  const has=(k:string)=>keys.includes(k);
+  return {oldEvent:has('record-event:confirmed-old'),newEvent:has('record-event:confirmed-new'),forwardEvent:has('record-event:forward-confirmed'),gapEvent:has('record-event:unread-gap'),
+    lastForward:has('message-179'),forwardNeighbor:has('message-160'),gapNeighbor:has('message-186'),olderMessage:has('message-75'),pageable:ss.hasOlder,warning:ss.historyError??null};
+ };
+ try{
+  await vi.waitFor(()=>expect(runtime.getSnapshot().records).toHaveLength(50));
+  release(); await vi.waitFor(()=>expect(reads).toContain('after-149'),{timeout:3000});
+  if(!old) await vi.waitFor(()=>expect(runtime.getSnapshot().records.some(r=>r.id==='message-179')).toBe(true));
+  const before=view();
+  if(old) {
+   await runtime.loadOlder();
+   expect(runtime.getSnapshot().historyError).toMatch(/502/);
+  }
+  later=true;await runtime.rebuild({restart:true});
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents?.some(e=>e.eventId==='unread-gap')).toBe(true));
+  const separated=view();
+  if(old) {failOld=false;await runtime.loadOlder();}
+  const after=view();
+  const readsAtFailure=[...reads];
+  realBridgeReady=true;await runtime.loadOlder();const next=view();
+  console.log('FOLLOW-THROUGH',JSON.stringify({kind,reads,before,separated,after,next}));
+  if(old){
+    expect(after.gapEvent).toBe(false);expect(after.pageable).toBe(true);expect(after.warning).toMatch(/502/);
+    expect(next.gapNeighbor).toBe(true);expect(next.gapEvent).toBe(true);
+    expect(reads).toEqual([...readsAtFailure, 'before-200']);
+  } else {
+    expect(separated.forwardEvent).toBe(true);expect(next.forwardEvent).toBe(true);
+    expect(next.gapNeighbor).toBe(true);expect(next.gapEvent).toBe(true);expect(reads.at(-1)).toBe('before-200');
+  }
+  expect(separated.oldEvent).toBe(true);expect(separated.newEvent).toBe(true);expect(separated.gapNeighbor).toBe(false);
+  if(old){expect(after.olderMessage).toBe(true);expect(reads).toEqual(['tail-100','after-149','before-100','tail-200','before-200','before-100','before-200']);}
+  else {expect(before.forwardEvent).toBe(true);expect(separated.lastForward).toBe(true);expect(separated.forwardNeighbor).toBe(true);}
+ }finally {runtime.dispose();}
+});
+
+it('retires failed cursors covered by a successful terminal restore page', async () => {
+  const {runtime, transport} = reviewRuntime(false);
+  const reads: string[] = [];
+  try {
+    await vi.waitFor(() => expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+    transport.readOlder = async (_key, cursor) => { reads.push(cursor); throw new Error('HTTP 502'); };
+    await runtime.loadOlder();
+    transport.readTail = async () => ({records:[timedMessage(200),timedMessage(201)],
+      oldestCursor:'before-200',hasOlder:true,coverage:'reading'});
+    transport.readOlder = async (_key, cursor) => { reads.push(cursor); return {
+      records:Array.from({length:150},(_,i)=>timedMessage(50+i)),oldestCursor:null,hasOlder:false,coverage:'reading'}; };
+    await runtime.rebuild({restart:true});
+    expect(runtime.getSnapshot().hasOlder).toBe(false);
+    expect(runtime.getSnapshot().historyError).toBeUndefined();
+    expect(runtime.getSnapshot().conversationHistoryFloor).toBe(-Infinity);
+    await runtime.loadOlder();
+    expect(reads).toEqual(['before-100','before-200']);
+  } finally { runtime.dispose(); }
+});
+
+it('an open edge does not retire the Retry for rows still exclusively before that edge',async()=>{
+ const tokens={old:'5yL/8k+n==',bridge:'HZ3f.A1',after:'wP/+X',newest:'mXX.3'};
+ const records=(a:number)=>Array.from({length:50},(_,i)=>timedMessage(a+i));
+ let resumed=false,olderHealthy=false,ready!:()=>void;
+ const opening=new Promise<void>(resolve=>{ready=resolve;});
+ const reads:string[]=[];
+ const {runtime}=reviewRuntime(false,false,t=>{
+  t.openChanges=async()=>{await opening;return {close(){}};};
+  t.readTail=async()=>{
+   const from=resumed?150:100;reads.push('tail '+from);
+   return {records:records(from),oldestCursor:resumed?tokens.bridge:tokens.old,newestCursor:resumed?tokens.newest:tokens.after,hasOlder:true,hasNewer:false,coverage:'reading'};
+  };
+  t.readAfter=async(_k,cursor)=>{reads.push(cursor);return {records:[],oldestCursor:null,newestCursor:cursor,hasOlder:false,hasNewer:false,coverage:'reading'};};
+  t.readOlder=async(_k,cursor)=>{
+   reads.push(cursor);
+   if(cursor===tokens.bridge)return {records:records(100),oldestCursor:tokens.old,newestCursor:tokens.after,hasOlder:true,hasNewer:false,coverage:'reading'};
+   if(cursor!==tokens.old)throw Error('Unexpected cursor');
+   if(!olderHealthy)throw Error('HTTP 502 on older messages');
+   return {records:records(50),oldestCursor:null,newestCursor:null,hasOlder:false,hasNewer:false,coverage:'reading'};
+  };
+ });
+ function snapshot(){
+  const rs=runtime.getSnapshot(),v=new ReadingRuntime();v.state=rs;
+  const view=render(<TightbeamChat sessionKey="reading" adapter={{open:()=>v}}/>);
+  const state={retry:!!view.queryByRole('button',{name:/^retry$/i}),earlierError:rs.historyError??null,
+    hasOlder:rs.hasOlder,received99:!!view.container.querySelector('[data-record-key="message-99"]'),
+    visible80:!!view.container.querySelector('[data-record-key="record-event:80"]')};
+  view.unmount();return state;
+ }
+ try{
+  await vi.waitFor(()=>expect(runtime.getSnapshot().records).toHaveLength(50));
+  ready();await vi.waitFor(()=>expect(reads).toContain(tokens.after),{timeout:3000});
+  await runtime.loadOlder();const failed=snapshot();
+  resumed=true;await runtime.rebuild({restart:true});const restored=snapshot();
+  const callsAtRestore=[...reads];
+  await runtime.loadOlder();const actuallyFailed=snapshot();
+  olderHealthy=true;await runtime.loadOlder();const actuallyAnswered=snapshot();
+  console.log('OPEN-EDGE',JSON.stringify({failed,restored,actuallyFailed,actuallyAnswered,callsAtRestore,reads}));
+  expect(failed.retry).toBe(true);expect(restored.retry).toBe(true);
+  expect(restored.earlierError).toMatch(/502/);
+  expect(restored.received99).toBe(false);expect(restored.visible80).toBe(false);
+  expect(actuallyFailed.retry).toBe(true);expect(actuallyAnswered.retry).toBe(false);
+  expect(actuallyAnswered.received99).toBe(true);expect(actuallyAnswered.visible80).toBe(true);
+  expect(callsAtRestore).toEqual(['tail 100',tokens.after,tokens.old,'tail 150',tokens.bridge]);
+  expect(reads).toEqual([...callsAtRestore,tokens.old,tokens.old]);
+ }finally{runtime.dispose();}
+});

@@ -553,6 +553,11 @@ export interface RuntimeState {
   readonly agentDisplayName?: string;
   /** Display names resolved from existing session details for batch senders. */
   readonly activitySenderDisplayNames?: ReadonlyMap<string, string>;
+  /** Oldest paged-history boundary: null is unknown; -Infinity reaches transcript start.
+   * Separate ranges retain reconnect gaps; point reads and live updates do not extend coverage. */
+  readonly conversationHistoryFloor?: number | null;
+  /** Separate successful history windows; only the newest window extends into live time. */
+  readonly conversationHistoryRanges?: readonly { readonly from: number; readonly through: number }[];
   readonly hasOlder: boolean;
   readonly loadingOlder: boolean;
   readonly historyError?: string;

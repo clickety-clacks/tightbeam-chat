@@ -206,9 +206,19 @@ export class SessionRecordEvents {
 const displayedRecordEventKinds = new Set(['work_item.filed', 'assignment.opened']);
 
 /** A loaded notice's exact coverage wins, regardless of arrival order or text. */
-export function uncoveredRecordEvents(events: readonly SessionRecordEvent[], records: readonly ConversationRecord[]) {
+export function uncoveredRecordEvents(events: readonly SessionRecordEvent[], records: readonly ConversationRecord[],
+  hasOlderConversation = false, conversationHistoryFloor?: number | null,
+  ranges?: RuntimeState['conversationHistoryRanges']) {
   const covered = new Set(records.flatMap(row => row.recordEventIds ?? []));
-  return events.filter(event => displayedRecordEventKinds.has(event.kind) && !covered.has(event.eventId));
+  // Event pages can span far more time than message pages. Retain those events,
+  // but only present the interval whose conversation has also been loaded.
+  const floor = conversationHistoryFloor === null ? Infinity : conversationHistoryFloor ?? (hasOlderConversation ? Math.min(...records.flatMap(row => {
+    const at = row.createdAt ? Date.parse(row.createdAt) : NaN;
+    return Number.isFinite(at) ? [at] : [];
+  })) : -Infinity);
+  return events.filter(event => (ranges ? ranges.some((range, index) => event.at >= range.from &&
+    (index === ranges.length - 1 || event.at <= range.through)) : event.at >= floor) &&
+    displayedRecordEventKinds.has(event.kind) && !covered.has(event.eventId));
 }
 
 const presentations: Readonly<Record<string, ActivityPillPresentation>> = {
