@@ -15,7 +15,8 @@
       "0.1.16",
       "0.1.17"
     ],
-    "breakingChanges": "none"
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "d913ba3ce913c336c6022fb07cefb8158bd75b1a", "result": "confirmed"}
   },
   {
     "version": "v0.1.148",
