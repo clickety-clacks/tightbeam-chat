@@ -3289,3 +3289,51 @@ it('retires failed cursors covered by a successful terminal restore page', async
     expect(reads).toEqual(['before-100','before-200']);
   } finally { runtime.dispose(); }
 });
+
+it('an open edge does not retire the Retry for rows still exclusively before that edge',async()=>{
+ const tokens={old:'5yL/8k+n==',bridge:'HZ3f.A1',after:'wP/+X',newest:'mXX.3'};
+ const records=(a:number)=>Array.from({length:50},(_,i)=>timedMessage(a+i));
+ let resumed=false,olderHealthy=false,ready!:()=>void;
+ const opening=new Promise<void>(resolve=>{ready=resolve;});
+ const reads:string[]=[];
+ const {runtime}=reviewRuntime(false,false,t=>{
+  t.openChanges=async()=>{await opening;return {close(){}};};
+  t.readTail=async()=>{
+   const from=resumed?150:100;reads.push('tail '+from);
+   return {records:records(from),oldestCursor:resumed?tokens.bridge:tokens.old,newestCursor:resumed?tokens.newest:tokens.after,hasOlder:true,hasNewer:false,coverage:'reading'};
+  };
+  t.readAfter=async(_k,cursor)=>{reads.push(cursor);return {records:[],oldestCursor:null,newestCursor:cursor,hasOlder:false,hasNewer:false,coverage:'reading'};};
+  t.readOlder=async(_k,cursor)=>{
+   reads.push(cursor);
+   if(cursor===tokens.bridge)return {records:records(100),oldestCursor:tokens.old,newestCursor:tokens.after,hasOlder:true,hasNewer:false,coverage:'reading'};
+   if(cursor!==tokens.old)throw Error('Unexpected cursor');
+   if(!olderHealthy)throw Error('HTTP 502 on older messages');
+   return {records:records(50),oldestCursor:null,newestCursor:null,hasOlder:false,hasNewer:false,coverage:'reading'};
+  };
+ });
+ function snapshot(){
+  const rs=runtime.getSnapshot(),v=new ReadingRuntime();v.state=rs;
+  const view=render(<TightbeamChat sessionKey="reading" adapter={{open:()=>v}}/>);
+  const state={retry:!!view.queryByRole('button',{name:/^retry$/i}),earlierError:rs.historyError??null,
+    hasOlder:rs.hasOlder,received99:!!view.container.querySelector('[data-record-key="message-99"]'),
+    visible80:!!view.container.querySelector('[data-record-key="record-event:80"]')};
+  view.unmount();return state;
+ }
+ try{
+  await vi.waitFor(()=>expect(runtime.getSnapshot().records).toHaveLength(50));
+  ready();await vi.waitFor(()=>expect(reads).toContain(tokens.after),{timeout:3000});
+  await runtime.loadOlder();const failed=snapshot();
+  resumed=true;await runtime.rebuild({restart:true});const restored=snapshot();
+  const callsAtRestore=[...reads];
+  await runtime.loadOlder();const actuallyFailed=snapshot();
+  olderHealthy=true;await runtime.loadOlder();const actuallyAnswered=snapshot();
+  console.log('OPEN-EDGE',JSON.stringify({failed,restored,actuallyFailed,actuallyAnswered,callsAtRestore,reads}));
+  expect(failed.retry).toBe(true);expect(restored.retry).toBe(true);
+  expect(restored.earlierError).toMatch(/502/);
+  expect(restored.received99).toBe(false);expect(restored.visible80).toBe(false);
+  expect(actuallyFailed.retry).toBe(true);expect(actuallyAnswered.retry).toBe(false);
+  expect(actuallyAnswered.received99).toBe(true);expect(actuallyAnswered.visible80).toBe(true);
+  expect(callsAtRestore).toEqual(['tail 100',tokens.after,tokens.old,'tail 150',tokens.bridge]);
+  expect(reads).toEqual([...callsAtRestore,tokens.old,tokens.old]);
+ }finally{runtime.dispose();}
+});

@@ -377,7 +377,9 @@ class SessionRuntime implements ChatRuntime {
     const through = this.historyCursorFloors.get(cursor) ?? conversationPageThrough(page);
     for (const failed of this.failedOlderPages.keys()) {
       const boundary = this.historyCursorFloors.get(failed);
-      if (failed === cursor || (boundary !== undefined && boundary >= from && boundary <= through)) {
+      // A partial page's returned continuation is still an unanswered older interval.
+      if (failed === cursor || (failed !== page.oldestCursor && boundary !== undefined &&
+          boundary > from && boundary <= through)) {
         this.failedOlderPages.delete(failed);
       }
     }
