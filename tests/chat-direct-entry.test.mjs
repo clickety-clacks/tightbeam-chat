@@ -12,7 +12,7 @@ import { createTightbeamAdapter } from '../src/runtime';
 
 const TOKEN = 'fixture-operator-credential';
 const SESSION = 'agent:example:chat?tab=1';
-const LINKED_SESSION = 'agent:example:linked-chat';
+const LINKED_SESSION = 'agent:example:linked-chat s_123?part=one&next=two+three';
 const PRINCIPAL = 'example-user';
 const OPERATOR_PRINCIPAL = 'configured-operator';
 const createdServers = [];
@@ -316,7 +316,7 @@ describe('private direct-entry Chat service bridge', () => {
       } else if (request.url.startsWith(`/api/sessions/${encodeURIComponent(LINKED_SESSION)}/tool-calls`)) {
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ schemaVersion: 1, resource: 'tool calls', items: [], item: { id: 'tc_read' }, page: { hasMoreBefore: false } }));
-      } else if (request.url === `/api/turns/12?asUser=${encodeURIComponent(PRINCIPAL)}`) {
+      } else if (request.url === `/api/turns/12?asUser=${encodeURIComponent(PRINCIPAL)}&sessionKey=${encodeURIComponent(LINKED_SESSION)}`) {
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ schemaVersion: 1, resource: 'turns', item: {
           seq: 12, sessionKey: LINKED_SESSION, status: 'completed', messageId: 'trigger-12', origin: 'user:owner',
@@ -434,7 +434,7 @@ describe('private direct-entry Chat service bridge', () => {
       items: [canonicalMessage(LINKED_SESSION, 1, { content: 'hello' })],
       page: { oldestCursor: 'cursor:m_1', newestCursor: 'cursor:m_1', hasMoreBefore: true, hasMoreAfter: false },
     });
-    const turnResponse = await fetch(`${chatOrigin}/__chat/api/turns/12?gateway=${encodeURIComponent(gatewayOrigin)}`, {
+    const turnResponse = await fetch(`${chatOrigin}/__chat/api/turns/12?gateway=${encodeURIComponent(gatewayOrigin)}&sessionKey=${encodeURIComponent(LINKED_SESSION)}`, {
       headers: { origin: chatOrigin },
     });
     expect((await turnResponse.json()).item).toMatchObject({ seq: 12, sessionKey: LINKED_SESSION, origin: 'user:owner' });
@@ -482,7 +482,7 @@ describe('private direct-entry Chat service bridge', () => {
       '/version',
       `/api/sessions/${encodeURIComponent(LINKED_SESSION)}?asUser=${encodeURIComponent(PRINCIPAL)}`,
       `/api/sessions/${encodeURIComponent(LINKED_SESSION)}/messages?asUser=${encodeURIComponent(PRINCIPAL)}&limit=50&tail=true`,
-      `/api/turns/12?asUser=${encodeURIComponent(PRINCIPAL)}`,
+      `/api/turns/12?asUser=${encodeURIComponent(PRINCIPAL)}&sessionKey=${encodeURIComponent(LINKED_SESSION)}`,
       `/api/sessions/${encodeURIComponent(LINKED_SESSION)}/messages/trigger-12?asUser=${encodeURIComponent(PRINCIPAL)}`,
       `/api/sessions/${encodeURIComponent(LINKED_SESSION)}/turns?asUser=${encodeURIComponent(PRINCIPAL)}&limit=50&tail=true`,
       `/api/roles/example-role?asUser=${encodeURIComponent(PRINCIPAL)}`,

@@ -593,11 +593,17 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
     }
 
     const turn = /^\/__chat\/api\/turns\/([1-9][0-9]*)$/.exec(request.pathname);
-    if (turn && routeParams.length === 0 && Number.isSafeInteger(Number(turn[1]))) {
-      return {
-        kind: 'detail', gatewayOrigin,
-        path: `/api/turns/${turn[1]}?asUser=${encodeURIComponent(runtime.principalKey)}`,
-      };
+    if (turn && Number.isSafeInteger(Number(turn[1]))) {
+      const sessionKey = request.searchParams.get('sessionKey');
+      if (routeParams.length === 0 || (routeParams.length === 1 &&
+          routeParams[0][0] === 'sessionKey' && sessionKey?.trim())) {
+        return {
+          kind: 'detail', gatewayOrigin,
+          ...(sessionKey === null ? {} : { sessionKey }),
+          path: `/api/turns/${turn[1]}?asUser=${encodeURIComponent(runtime.principalKey)}` +
+            (sessionKey === null ? '' : `&sessionKey=${encodeURIComponent(sessionKey)}`),
+        };
+      }
     }
 
     // Existing Tightbeam users, read as the configured principal. Chat never makes users.

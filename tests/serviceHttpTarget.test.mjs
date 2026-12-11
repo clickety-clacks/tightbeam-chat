@@ -94,3 +94,14 @@ it('rejects malformed, duplicated, or unlisted turn-event query parameters', () 
     expect(parseServiceHttpTarget(`${turnEventsPath}?${query}`, runtime)).toBeUndefined();
   }
 });
+
+
+it('forwards a full selected session on numeric turn detail while retaining unscoped compatibility', () => {
+  const fullKey = 'agent:example:shared/chat s_123?tab=one&part=two+three';
+  const target = parseServiceHttpTarget(`/__chat/api/turns/12?sessionKey=${encodeURIComponent(fullKey)}`, runtime);
+  expect(target).toEqual({ kind: 'detail', gatewayOrigin: runtime.gatewayOrigin, sessionKey: fullKey,
+    path: `/api/turns/12?asUser=example-user&sessionKey=${encodeURIComponent(fullKey)}` });
+  expect(parseServiceHttpTarget('/__chat/api/turns/12', runtime)).toEqual({
+    kind: 'detail', gatewayOrigin: runtime.gatewayOrigin, path: '/api/turns/12?asUser=example-user',
+  });
+});
