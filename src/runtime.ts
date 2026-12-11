@@ -362,7 +362,27 @@ class SessionRuntime implements ChatRuntime {
   private connectionForRebuild: ChangeConnection | undefined;
   private controller: AbortController | undefined;
   private cursor: string | null = null;
-  private failedOlderPage?: { readonly cursor: string; readonly error: string };
+  private failedOlderPages = new Map<string, string>();
+  private historyCursorFloors = new Map<string, number>();
+  private get failedOlderPage(): { readonly cursor: string; readonly error: string } | undefined {
+    const first = this.failedOlderPages.entries().next().value;
+    return first ? { cursor: first[0], error: first[1] } : undefined;
+  }
+  private rememberHistoryCursor(page: ConversationPage): void {
+    if (page.oldestCursor) this.historyCursorFloors.set(page.oldestCursor,
+      conversationPageFloor({ ...page, hasOlder: true }));
+  }
+  private settleOlderPage(cursor: string, page: ConversationPage): void {
+    const from = conversationPageFloor(page);
+    const through = this.historyCursorFloors.get(cursor) ?? conversationPageThrough(page);
+    for (const failed of this.failedOlderPages.keys()) {
+      const boundary = this.historyCursorFloors.get(failed);
+      if (failed === cursor || (boundary !== undefined && boundary >= from && boundary <= through)) {
+        this.failedOlderPages.delete(failed);
+      }
+    }
+    this.rememberHistoryCursor(page);
+  }
   private newestCursor: string | null = null;
   private buffered: ChangeNotice[] = [];
   private bufferedSession: RuntimeState['session'];
@@ -1099,7 +1119,8 @@ class SessionRuntime implements ChatRuntime {
     this.railArrivalOrder = 0;
     this.turns.clear();
     this.cursor = null;
-    this.failedOlderPage = undefined;
+    this.failedOlderPages.clear();
+    this.historyCursorFloors.clear();
     this.newestCursor = null;
     this.restoreDepth = 0;
     this.publish({
@@ -1462,13 +1483,19 @@ class SessionRuntime implements ChatRuntime {
       if (!this.isCurrent(generation) || controllerSignal.aborted || this.connection !== connection) return;
 
       for (const record of page.records) this.put(record);
+      const ranges = this.state.conversationHistoryRanges ?? [];
+      const latest = ranges[ranges.length - 1];
+      const conversationHistoryRanges = latest ? mergeConversationRanges([
+        ...ranges.slice(0, -1),
+        { from: latest.from, through: Math.max(latest.through, conversationPageThrough(page)) },
+      ]) : ranges;
       if (page.newestCursor) this.newestCursor = page.newestCursor;
       this.preserveRowsOnReconnect = false;
       this.catchUpAfterCursor = undefined;
       this.connectionForRebuild = connection;
       this.retryDelayMs = 250;
       this.publish({ status: 'ready', liveError: undefined, recoveryRevision: ++this.recoveryRevision,
-        records: recordsFrom(this.rows),
+        records: recordsFrom(this.rows), conversationHistoryRanges,
         ...this.activityStatePatch() });
       this.noteLiveFeedRecovered();
     } catch (error) {
@@ -1573,7 +1600,8 @@ class SessionRuntime implements ChatRuntime {
     this.activityTurnStateAvailable = false;
     this.railArrivalOrder = 0;
     this.cursor = null;
-    this.failedOlderPage = undefined;
+    this.failedOlderPages.clear();
+    this.historyCursorFloors.clear();
     this.newestCursor = null;
     this.restoreDepth = 0;
     this.turns.clear();
@@ -1789,6 +1817,7 @@ class SessionRuntime implements ChatRuntime {
       if (tail) {
         let pageFloor = conversationPageFloor(tail);
         let pageThrough = conversationPageThrough(tail);
+        if (!catchingUp) this.rememberHistoryCursor(tail);
         historyRailDenials = tail.railDenials ?? [];
         const candidate = new Map<string, ConversationRecord>();
         for (const record of tail.records) {
@@ -1813,6 +1842,7 @@ class SessionRuntime implements ChatRuntime {
             if (page.oldestCursor === cursor && page.hasOlder) {
               throw new UnsupportedTargetError('Older cursor did not advance.');
             }
+            this.settleOlderPage(cursor, page);
             pageFloor = Math.min(pageFloor, conversationPageFloor(page));
             pageThrough = Math.max(pageThrough, conversationPageThrough(page));
             historyRailDenials = page.railDenials ?? [];
@@ -1826,6 +1856,7 @@ class SessionRuntime implements ChatRuntime {
             restored++;
           } catch (error) {
             historyError = errorText(error);
+            if (cursor) this.failedOlderPages.set(cursor, historyError);
             restoreFailed = true;
             break;
           }
@@ -1864,7 +1895,7 @@ class SessionRuntime implements ChatRuntime {
         // A successful but shorter tail can happen while the feed is being
         // re-established. Do not let it hide loaded history or strand the
         // reader at the top; continue from the last cursor already shown.
-        if (preservingReconnectRows && priorHasOlder) {
+        if (preservingReconnectRows && priorHasOlder && !tail.hasOlder) {
           if (!hasOlder && priorCursor) cursor = priorCursor;
           hasOlder = true;
         }
@@ -2138,26 +2169,27 @@ class SessionRuntime implements ChatRuntime {
       if (!this.isCurrent(generation) || !this.checkIdentity()) return;
       this.replaceHistoryRailDenials(page.railDenials ?? []);
       for (const record of page.records) this.put(record);
-      this.cursor = page.oldestCursor;
-      this.failedOlderPage = undefined;
+      const advancesCurrentCursor = cursor === this.cursor;
+      const boundary = this.historyCursorFloors.get(cursor) ?? Infinity;
+      if (advancesCurrentCursor) this.cursor = page.oldestCursor;
+      this.settleOlderPage(cursor, page);
       this.restoreDepth++;
-      const ranges = this.state.conversationHistoryRanges ?? [];
-      const latest = ranges[ranges.length - 1];
       const conversationHistoryRanges = mergeConversationRanges([
-        ...ranges.slice(0, -1),
-        { from: Math.min(latest?.from ?? Infinity, conversationPageFloor(page)),
-          through: Math.max(latest?.through ?? -Infinity, conversationPageThrough(page)) },
+        ...(this.state.conversationHistoryRanges ?? []),
+        { from: conversationPageFloor(page),
+          through: Math.max(Number.isFinite(boundary) ? boundary : -Infinity, conversationPageThrough(page)) },
       ]);
-      this.publish({ records: recordsFrom(this.rows), hasOlder: page.hasOlder,
+      const hasOlder = Boolean(this.cursor) && (advancesCurrentCursor ? page.hasOlder : this.state.hasOlder);
+      this.publish({ records: recordsFrom(this.rows), hasOlder: hasOlder || this.failedOlderPages.size > 0,
         conversationHistoryFloor: conversationHistoryRanges[0]?.from ?? null, conversationHistoryRanges,
-        loadingOlder: false, historyError: undefined,
+        loadingOlder: false, historyError: this.failedOlderPage?.error,
         ...this.activityStatePatch() });
       this.publishTools();
       await this.recordEventHistory?.older(this.recordEventFloor());
     } catch (error) {
       if (!this.isCurrent(generation) || signal.aborted) return;
       const reason = errorText(error);
-      this.failedOlderPage = { cursor, error: reason };
+      this.failedOlderPages.set(cursor, reason);
       this.publish({ loadingOlder: false, historyError: reason });
     }
   };

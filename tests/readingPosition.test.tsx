@@ -3198,3 +3198,94 @@ it('cursor-capable reusable feed retries the page between two successful windows
   expect(warning).toMatch(/502/);expect(before).not.toContain('message-174');expect(after).toContain('message-174');
  } finally {runtime.dispose();}
 });
+
+it.each(['older-cursor','forward-page'] as const)('reconnect coverage is tied to the successful cursor: %s',async(kind)=>{
+ let release!:()=>void;
+ const opening=new Promise<void>(resolve=>{release=resolve;});
+ const reads:string[]=[];
+ const old=kind==='older-cursor';
+ const rows=(a:number,b:number)=>Array.from({length:b-a+1},(_,i)=>timedMessage(a+i));
+ let later=false;
+ let failOld=true, realBridgeReady=false;
+ const readEvents=()=>[occurrence(110,'confirmed-old'),...(old?[]:[occurrence(160,'forward-confirmed')]),
+    ...(later?[occurrence(185,'unread-gap'),occurrence(205,'confirmed-new')]:[])];
+ const {runtime}=reviewRuntime(false,false,t=>{
+  t.openChanges=async()=>{await opening;return {close(){}};};
+  t.readRecordEvents=async()=>({items:readEvents(),oldestCursor:null,hasOlder:false});
+  t.readTail=async()=>{
+   const lo=later?200:100;reads.push('tail-'+lo);
+   return {records:rows(lo,lo+49),oldestCursor:'before-'+lo,newestCursor:'after-'+(lo+49),hasOlder:true,hasNewer:false,coverage:'reading'};
+  };
+  t.readAfter=async(_key,cursor)=>{
+   reads.push(cursor);
+   return {records:old?[]:rows(150,179),oldestCursor:old?null:'before-150',newestCursor:old?cursor:'after-179',hasOlder:true,hasNewer:false,coverage:'reading'};
+  };
+  t.readOlder=async(_key,cursor)=>{
+   reads.push(cursor);
+   if(cursor==='before-100') {
+    if(failOld) throw Error('HTTP 502: older 100');
+    return {records:rows(50,99),oldestCursor:'before-50',newestCursor:'after-99',hasOlder:false,hasNewer:false,coverage:'reading'};
+   }
+   if(cursor==='before-200') {
+    if(!realBridgeReady) throw Error('HTTP 502: missing bridge');
+    return {records:rows(150,199),oldestCursor:'before-150',newestCursor:'after-199',hasOlder:true,hasNewer:false,coverage:'reading'};
+   }
+   throw Error('unexpected cursor: '+cursor);
+  };
+ });
+ const view=()=>{
+  const ss=runtime.getSnapshot(), keys=renderedKeys(ss);
+  const has=(k:string)=>keys.includes(k);
+  return {oldEvent:has('record-event:confirmed-old'),newEvent:has('record-event:confirmed-new'),forwardEvent:has('record-event:forward-confirmed'),gapEvent:has('record-event:unread-gap'),
+    lastForward:has('message-179'),forwardNeighbor:has('message-160'),gapNeighbor:has('message-186'),olderMessage:has('message-75'),pageable:ss.hasOlder,warning:ss.historyError??null};
+ };
+ try{
+  await vi.waitFor(()=>expect(runtime.getSnapshot().records).toHaveLength(50));
+  release(); await vi.waitFor(()=>expect(reads).toContain('after-149'),{timeout:3000});
+  if(!old) await vi.waitFor(()=>expect(runtime.getSnapshot().records.some(r=>r.id==='message-179')).toBe(true));
+  const before=view();
+  if(old) {
+   await runtime.loadOlder();
+   expect(runtime.getSnapshot().historyError).toMatch(/502/);
+  }
+  later=true;await runtime.rebuild({restart:true});
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents?.some(e=>e.eventId==='unread-gap')).toBe(true));
+  const separated=view();
+  if(old) {failOld=false;await runtime.loadOlder();}
+  const after=view();
+  const readsAtFailure=[...reads];
+  realBridgeReady=true;await runtime.loadOlder();const next=view();
+  console.log('FOLLOW-THROUGH',JSON.stringify({kind,reads,before,separated,after,next}));
+  if(old){
+    expect(after.gapEvent).toBe(false);expect(after.pageable).toBe(true);expect(after.warning).toMatch(/502/);
+    expect(next.gapNeighbor).toBe(true);expect(next.gapEvent).toBe(true);
+    expect(reads).toEqual([...readsAtFailure, 'before-200']);
+  } else {
+    expect(separated.forwardEvent).toBe(true);expect(next.forwardEvent).toBe(true);
+    expect(next.gapNeighbor).toBe(true);expect(next.gapEvent).toBe(true);expect(reads.at(-1)).toBe('before-200');
+  }
+  expect(separated.oldEvent).toBe(true);expect(separated.newEvent).toBe(true);expect(separated.gapNeighbor).toBe(false);
+  if(old){expect(after.olderMessage).toBe(true);expect(reads).toEqual(['tail-100','after-149','before-100','tail-200','before-200','before-100','before-200']);}
+  else {expect(before.forwardEvent).toBe(true);expect(separated.lastForward).toBe(true);expect(separated.forwardNeighbor).toBe(true);}
+ }finally {runtime.dispose();}
+});
+
+it('retires failed cursors covered by a successful terminal restore page', async () => {
+  const {runtime, transport} = reviewRuntime(false);
+  const reads: string[] = [];
+  try {
+    await vi.waitFor(() => expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+    transport.readOlder = async (_key, cursor) => { reads.push(cursor); throw new Error('HTTP 502'); };
+    await runtime.loadOlder();
+    transport.readTail = async () => ({records:[timedMessage(200),timedMessage(201)],
+      oldestCursor:'before-200',hasOlder:true,coverage:'reading'});
+    transport.readOlder = async (_key, cursor) => { reads.push(cursor); return {
+      records:Array.from({length:150},(_,i)=>timedMessage(50+i)),oldestCursor:null,hasOlder:false,coverage:'reading'}; };
+    await runtime.rebuild({restart:true});
+    expect(runtime.getSnapshot().hasOlder).toBe(false);
+    expect(runtime.getSnapshot().historyError).toBeUndefined();
+    expect(runtime.getSnapshot().conversationHistoryFloor).toBe(-Infinity);
+    await runtime.loadOlder();
+    expect(reads).toEqual(['before-100','before-200']);
+  } finally { runtime.dispose(); }
+});
