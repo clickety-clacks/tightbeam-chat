@@ -158,14 +158,14 @@ describe('private browser entry and same-origin gateway bridge', () => {
     vi.stubGlobal('fetch', fetchSpy);
     const host = browserHost(selected.target);
     expect(fetchSpy).not.toHaveBeenCalled();
-    await host.fetch('/__chat/api/turns/12');
+    await host.fetch('/__chat/api/turns/12', {});
     const url = new URL(String(fetchSpy.mock.calls[0]![0]));
     expect(url.pathname).toBe('/__chat/api/turns/12');
     expect(url.searchParams.get('sessionKey')).toBe(fullKey);
     expect(url.search).toContain(`sessionKey=${encodeURIComponent(fullKey).replaceAll('%20', '+')}`);
-    await expect(host.fetch('/__chat/api/turns/12?sessionKey=another')).rejects.toThrow('selected conversation');
+    await expect(host.fetch('/__chat/api/turns/12?sessionKey=another', {})).rejects.toThrow('selected conversation');
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    await host.fetch('/__chat/api/pills/turn/12');
+    await host.fetch('/__chat/api/pills/turn/12', {});
     const workItemUrl = new URL(String(fetchSpy.mock.calls[1]![0]));
     expect(workItemUrl.searchParams.has('sessionKey')).toBe(false);
   });
