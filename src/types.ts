@@ -553,6 +553,9 @@ export interface RuntimeState {
   readonly agentDisplayName?: string;
   /** Display names resolved from existing session details for batch senders. */
   readonly activitySenderDisplayNames?: ReadonlyMap<string, string>;
+  /** Successful paged-history coverage: null is unknown; -Infinity is confirmed exhaustion.
+   * Point message reads and live updates do not extend this boundary. */
+  readonly conversationHistoryFloor?: number | null;
   readonly hasOlder: boolean;
   readonly loadingOlder: boolean;
   readonly historyError?: string;

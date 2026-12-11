@@ -207,14 +207,14 @@ const displayedRecordEventKinds = new Set(['work_item.filed', 'assignment.opened
 
 /** A loaded notice's exact coverage wins, regardless of arrival order or text. */
 export function uncoveredRecordEvents(events: readonly SessionRecordEvent[], records: readonly ConversationRecord[],
-  hasOlderConversation = false) {
+  hasOlderConversation = false, conversationHistoryFloor?: number | null) {
   const covered = new Set(records.flatMap(row => row.recordEventIds ?? []));
   // Event pages can span far more time than message pages. Retain those events,
   // but only present the interval whose conversation has also been loaded.
-  const floor = hasOlderConversation ? Math.min(...records.flatMap(row => {
+  const floor = conversationHistoryFloor === null ? Infinity : conversationHistoryFloor ?? (hasOlderConversation ? Math.min(...records.flatMap(row => {
     const at = row.createdAt ? Date.parse(row.createdAt) : NaN;
     return Number.isFinite(at) ? [at] : [];
-  })) : -Infinity;
+  })) : -Infinity);
   return events.filter(event => event.at >= floor && displayedRecordEventKinds.has(event.kind) && !covered.has(event.eventId));
 }
 

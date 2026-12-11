@@ -2999,3 +2999,120 @@ it('reveals overlapping event pages with their conversation and preserves the aw
   expect(eventKeys()).toContain('record-event:assignment.opened:fixture-10');
   expect(new Set(eventKeys()).size).toBe(eventKeys().length);
 });
+
+import { decodePublic019Notice } from '../src/public019';
+import { uncoveredRecordEvents } from '../src/sessionRecordEvents';
+import type { SessionRecordEvent } from '../src/types';
+
+
+const timedMessage = (seq: number) => ({ ...message(seq), createdAt: new Date(seq * 1000).toISOString() });
+function occurrence(at: number, id = String(at)): SessionRecordEvent {
+  return {eventId: id, kind:'assignment.opened', at: at * 1000, sessionKey:'reading',
+    record:{type:'assignment',id,detail:'/fixture'}, actorSessionKey:'reading', tiedAs:['opener'], cause:null, noticeMessageIds:[]};
+}
+const reviewEvents = [80,81,82,83,84,85,86,87,88,89,100,110].map(at => occurrence(at));
+function renderedKeys(state: RuntimeState) {
+  const viewOnly = new ReadingRuntime();
+  viewOnly.state = state;
+  const view = render(<TightbeamChat sessionKey="reading" adapter={{open: () => viewOnly}} />);
+  const keys = [...view.container.querySelectorAll('[data-record-key]')].map(n=>n.getAttribute('data-record-key')!);
+  view.unmount();
+  expect(new Set(keys).size).toBe(keys.length);
+  return keys;
+}
+function reviewRuntime(coldFailure: boolean, emptyTail = false) {
+  const key = 'reading';
+  const profile: TargetProfile = {identity:'fixture:review',label:'Review',capabilities:{newestTail:true,
+    stableOlderCursor:true, retainedHistoryAcrossResets:true, orderedTransitions:true, snapshotCoverage:true,
+    versionedNotices:true, humanSendDedupe:true, authoritativeTurnProvenance:true}};
+  let callbacks: ChangeCallbacks | undefined;
+  const controls = {coldFailure, failOlder:false, reads:[] as string[]};
+  const earlier = [70,75,85,95].map(timedMessage);
+  const attachment = {...earlier[0], clientMessageId:'c_fixture', rowVersion:2,
+    attachments:[{assetId:'asset_fixture',mimeType:'text/plain',filename:'test.txt',size:1,delivery:{outcome:'delivered',reason:null}}]};
+  const transport: ChatTransport = {
+    currentIdentity:()=>({principalKey:'person',deviceId:'browser'}),
+    inspectTarget:async()=>profile, readSession:async()=>({sessionKey:key,rowVersion:1,displayName:'Fixture',raw:{}}),
+    openChanges:async(_key,cb)=>{callbacks=cb; return {close(){}};},
+    proveCoverage:()=>true, sendHuman:async()=>{throw Error('outside fixture');},
+    readTail:async()=>{controls.reads.push('tail'); if (controls.coldFailure) throw Error('HTTP 502');
+      if (emptyTail) return {records:[],oldestCursor:null,hasOlder:false,coverage:key};
+      return {records:Array.from({length:20},(_,i)=>timedMessage(100+i)),oldestCursor:'before-100',hasOlder:true,coverage:key};},
+    readOlder:async(_key,cursor)=>{controls.reads.push('older:'+cursor); if (controls.failOlder) throw Error('HTTP 502');
+      return {records:earlier,oldestCursor:null,hasOlder:false,coverage:key};},
+    readRecordEvents:async()=>({items:reviewEvents,oldestCursor:null,hasOlder:false}),
+    readMessage:async(_key,id)=>{controls.reads.push('point:'+id); expect(id).toBe(attachment.id); return attachment;}
+  };
+  const runtime = createTightbeamAdapter(transport,profile).open(key);
+  return {runtime,controls,emit:(n:Parameters<ChangeCallbacks['onNotice']>[0])=>callbacks!.onNotice(n)};
+}
+it('bounds equality, undated partial history, and actual exhaustion',()=>{
+ const rows = [timedMessage(100),timedMessage(101)];
+ const events = [occurrence(99),occurrence(100,'a'),occurrence(100,'b'),occurrence(101)];
+ const visible = (r:ConversationRecord[],older:boolean)=>uncoveredRecordEvents(events,r,older).map(e=>e.eventId);
+ expect(visible(rows,true)).toEqual(['a','b','101']);
+ expect(visible([],true)).toHaveLength(0);
+ expect(visible([message(100)],true)).toHaveLength(0);
+ expect(visible([],false)).toHaveLength(4);
+ expect(visible([{...rows[0],recordEventIds:['a']},rows[1]],true)).not.toContain('a');
+});
+it('keeps a failed cold tail separately from successful exhaustion',async()=>{
+ const {runtime,controls} = reviewRuntime(true);
+ try {
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+  const before = runtime.getSnapshot();
+  expect(before.conversationError).toMatch(/502/);
+  expect(before.records).toHaveLength(0);
+  const beforeCount=renderedKeys(before).filter(k=>k.startsWith('record-event:')).length;
+  expect(beforeCount).toBe(0);
+  expect(before.conversationHistoryFloor).toBeNull();
+  controls.coldFailure=false;
+  await runtime.rebuild({restart:true});
+  await vi.waitFor(()=>expect(runtime.getSnapshot().hasOlder).toBe(true));
+  const afterCount=renderedKeys(runtime.getSnapshot()).filter(k=>k.startsWith('record-event:')).length;
+  console.log('COLD',JSON.stringify({hasOlderAtFailure:before.hasOlder,beforeCount,afterCount}));
+  expect(afterCount).toBe(2);
+ } finally {runtime.dispose();}
+});
+it('preserves page coverage across out-of-window point delivery, a failed older page and same-cursor retry',async()=>{
+ const {runtime,controls,emit} = reviewRuntime(false);
+ try {
+  await vi.waitFor(()=>expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+  const trace:Record<string,unknown>={};
+  const rows=()=>renderedKeys(runtime.getSnapshot());
+  const count=(keys:string[])=>keys.filter(k=>k.startsWith('record-event:')).length;
+  trace.initial=count(rows()); expect(trace.initial).toBe(2);
+  emit({operation:'record-event',event:occurrence(115,'live')});
+  emit({operation:'record-event',event:occurrence(115,'live')});
+  emit({operation:'upsert',record:timedMessage(120)});
+  trace.live=count(rows()); expect(trace.live).toBe(3);
+  const refs={sessionKey:'reading',messageId:'message-70'};
+  emit(decodePublic019Notice({type:'change',schemaVersion:2,class:'message.attachment_delivery.updated',
+    refs,payload:{...refs,assetId:'asset_fixture',clientMessageId:'c_fixture'}},'reading'));
+  await vi.waitFor(()=>expect(runtime.getSnapshot().records.some(r=>r.id==='message-70')).toBe(true));
+  const point=rows();
+  trace.point=count(point); trace.pageReadsAtPoint=controls.reads.filter(x=>x.startsWith('older:')).length;
+  expect(trace.point).toBe(3);
+  expect(runtime.getSnapshot().conversationHistoryFloor).toBe(100_000);
+  trace.betweenIsMissing=!point.includes('message-85'); trace.hasOlder=runtime.getSnapshot().hasOlder;
+  controls.failOlder=true; await runtime.loadOlder(); expect(runtime.getSnapshot().historyError).toMatch(/502/);
+  trace.failed=count(rows()); expect(trace.failed).toBe(3); controls.failOlder=false; await runtime.loadOlder();
+  const final=rows(); trace.retried=count(final);
+  trace.olderReads=controls.reads.filter(x=>x.startsWith('older:')); trace.pointReads=controls.reads.filter(x=>x.startsWith('point:'));
+  console.log('POINT',JSON.stringify(trace));
+  expect(trace.pageReadsAtPoint).toBe(0); expect(trace.hasOlder).toBe(true);
+  expect(trace.betweenIsMissing).toBe(true); expect(final).toContain('message-85');
+  expect(trace.olderReads).toEqual(['older:before-100','older:before-100']);
+  expect(trace.pointReads).toEqual(['point:message-70']); expect(trace.retried).toBe(13);
+ } finally {runtime.dispose();}
+});
+
+it('reveals genuine event-only history after a successful empty terminal message page', async () => {
+  const {runtime} = reviewRuntime(false, true);
+  try {
+    await vi.waitFor(() => expect(runtime.getSnapshot().recordEvents).toHaveLength(12));
+    expect(runtime.getSnapshot().records).toHaveLength(0);
+    expect(runtime.getSnapshot().conversationHistoryFloor).toBe(-Infinity);
+    expect(renderedKeys(runtime.getSnapshot()).filter(key => key.startsWith('record-event:'))).toHaveLength(12);
+  } finally { runtime.dispose(); }
+});
