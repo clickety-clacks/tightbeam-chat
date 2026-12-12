@@ -1,5 +1,27 @@
 [
   {
+    "version": "v0.1.150",
+    "items": [
+      {
+        "title": "Fit image previews to their dimensions",
+        "description": "Loaded image previews now fit their decoded size and aspect ratio instead of reserving a fixed 4:3 frame. Small images stay at their native size, while large images keep the existing width, height and viewport limits. This applies to pending and confirmed attachments, inline images and Markdown images; loading and error frames, full-image previews and other attachment kinds keep their existing behavior."
+      },
+      {
+        "title": "Keep activity in place while loading earlier messages",
+        "description": "Earlier activity stays interleaved with the conversation messages that have actually loaded. Separate history windows remain separate across reconnect gaps, and a partial older page keeps its warning and Retry control until the outstanding continuation succeeds. Successful catch-up reveals covered activity without duplicating rows."
+      },
+      {
+        "title": "Verification",
+        "description": "Image sizing was checked in isolated Chromium at phone and desktop widths using the shared Chat renderer with standalone and embedded styles. Backscroll coverage and Retry behavior were checked with runtime and rendered UI replays; the final narrow Retry correction was not rerun in the earlier Chromium capture. These checks use synthetic fixtures and do not establish native touch, physical-device, real-upload or installed behavior."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.149",
     "items": [
       {
