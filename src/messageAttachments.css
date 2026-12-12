@@ -18,6 +18,11 @@
   max-width: 100%;
   vertical-align: middle;
 }
+/* Keep placeholders reserved; decoded previews shrink to the image. */
+.tb-chat-image-attachment:has(.tb-chat-image-preview-trigger[data-decoded]),
+.tb-chat-markdown-image:has(.tb-chat-image-preview-trigger[data-decoded]) {
+  width: fit-content;
+}
 .tb-chat-image-frame {
   box-sizing: border-box;
   width: 100%;
@@ -36,14 +41,25 @@
   background: transparent;
   cursor: zoom-in;
 }
+/* An explicit decoded width also bounds the bubble's intrinsic contribution. */
+.tb-chat-image-preview-trigger[data-decoded] {
+  display: block;
+  width: min(var(--tb-chat-image-width), 22rem,
+    calc((22rem - 2px) * var(--tb-chat-image-ratio) + 2px));
+  max-width: 100%;
+  aspect-ratio: auto;
+  min-height: 0;
+}
 .tb-chat .tb-chat-image-preview-trigger:focus-visible {
   outline: 2px solid var(--tb-chat-accent);
   outline-offset: 3px;
 }
 .tb-chat-image-preview {
   display: block;
-  width: 100%;
-  height: 100%;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: calc(22rem - 2px);
   object-fit: contain;
 }
 .tb-chat-image-state {
