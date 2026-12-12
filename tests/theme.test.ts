@@ -321,8 +321,10 @@ describe('Chat theme', () => {
     expect(frame).toContain('min-height: 5rem');
     expect(frame).toContain('max-height: 22rem');
     const preview = rule(imageCss, '.tb-chat-image-preview');
-    expect(preview).toContain('width: 100%');
-    expect(preview).toContain('height: 100%');
+    expect(preview).toContain('width: auto');
+    expect(preview).toContain('height: auto');
+    expect(preview).toContain('max-width: 100%');
+    expect(preview).toContain('max-height: calc(22rem - 2px)');
   });
 
   it('keeps the floating latest-prompt miniature aligned with the human bubble color and three-line limit', () => {

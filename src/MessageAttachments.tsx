@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { formatVisibleIds } from './activityPresentation';
 import { isPaddedBase64 } from './base64';
@@ -137,6 +137,8 @@ function InlineImagePreview({ src, alt, onImageError }: {
   readonly onImageError?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [decoded, setDecoded] = useState<{ src: string; width: number; height: number }>();
+  const dimensions = decoded?.src === src ? decoded : undefined;
   const trigger = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<HTMLButtonElement | undefined>(undefined);
@@ -176,12 +178,22 @@ function InlineImagePreview({ src, alt, onImageError }: {
 
   return <>
     <button ref={trigger} type="button" className="tb-chat-image-preview-trigger tb-chat-image-frame"
+      data-decoded={dimensions ? '' : undefined}
+      style={dimensions ? {
+        '--tb-chat-image-width': `${dimensions.width + 2}px`,
+        '--tb-chat-image-ratio': dimensions.width / dimensions.height,
+      } as CSSProperties : undefined}
       aria-label={'Enlarge ' + alt} aria-haspopup="dialog" onClick={event => {
         returnFocus.current = previewReturnFocus.get(event.currentTarget);
         setOpen(true);
       }}>
       <img className="tb-chat-image-preview" src={src} alt={alt} loading="lazy" decoding="async"
-        onError={fail} />
+        onLoad={event => {
+          const image = event.currentTarget;
+          if (image.naturalWidth && image.naturalHeight) {
+            setDecoded({ src, width: image.naturalWidth, height: image.naturalHeight });
+          }
+        }} onError={fail} />
     </button>
     {open && typeof document !== 'undefined' && createPortal(
       <div className="tb-chat-image-overlay" role="dialog" aria-modal="true"
