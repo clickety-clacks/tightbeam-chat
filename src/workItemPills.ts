@@ -14,7 +14,9 @@ export interface WorkItemTurn {
 /** A change notice. It only says what to read again; it is never current state. */
 export type WorkItemChange =
   | { readonly kind: 'item'; readonly workItemId: string }
-  | { readonly kind: 'linked-turn'; readonly workItemId: string; readonly className: string; readonly refs: WorkItemNoticeRefs }
+  | { readonly kind: 'linked-turn'; readonly workItemId: string; readonly className: string; readonly refs: WorkItemNoticeRefs;
+      /** Copies from the sheet's own subscriptions must not trigger strip reads. */
+      readonly sheetOnly?: true }
   | { readonly kind: 'turn'; readonly workItemId: string; readonly turnSeq: number; readonly ended: boolean; readonly assignmentId?: string | null;
       /** The notice's session reference; it routes the notice and is never shown as state on its own. */
       readonly sessionKey?: string | null }
@@ -567,7 +569,8 @@ export class WorkItemPills {
       // Assignment-linked turns need the same closed-pill activity read as
       // direct job turns. The notice routes the read; the aggregate confirms
       // whether an open assignment is actually running on this item.
-      if (!change.refs.turnSeq) return;
+      // Older Gateways without the aggregate retain the existing sheet path.
+      if (change.sheetOnly || !this.entries.get(change.workItemId)?.aggregateTurns || !change.refs.turnSeq) return;
       change = { kind: 'turn', workItemId: change.workItemId, turnSeq: change.refs.turnSeq,
         ended: change.className === 'turn.ended', assignmentId: change.refs.assignmentId,
         sessionKey: change.refs.sessionKey };

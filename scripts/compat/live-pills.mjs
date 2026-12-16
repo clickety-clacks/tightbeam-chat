@@ -89,8 +89,10 @@ for (const [engine, browserType] of [['chromium', chromium], ['webkit', webkit]]
     tab = await browser.newPage({ viewport: { width: 390, height: 850 } }); tab.setDefaultTimeout(12000);
     tab.on('pageerror', e => errors.push(String(e)));
     await tab.goto(`http://127.0.0.1:${server.address().port}`);
-    await tab.getByRole('button', { name: "Close What's new", exact: true }).click();
     const pill = tab.locator(`[data-work-item="${id}"]`);
+    await pill.waitFor({ state: 'attached' });
+    const notesClose = tab.getByRole('button', { name: "Close What's new", exact: true });
+    if (await notesClose.count()) await notesClose.click();
     await pill.waitFor(); await tab.waitForFunction(() => document.querySelector('[data-work-item]')?.dataset.state === 'held');
     await tab.screenshot({ path: path.join(out, `${engine}-initial.png`) });
     notice(false); await tab.waitForTimeout(1200);

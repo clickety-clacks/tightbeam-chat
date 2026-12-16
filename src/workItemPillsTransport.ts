@@ -198,7 +198,7 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
             if (subscriptionId && sheetSubscriptions.has(subscriptionId)) {
               // The open dialog's own subscriptions; the pill path never sees these.
               if (linkedTurn && workItemId && Number.isSafeInteger(refs.turnSeq)) {
-                onChange({ kind: 'linked-turn', workItemId, className: name, refs: noticeRefs(refs) });
+                onChange({ kind: 'linked-turn', workItemId, className: name, refs: noticeRefs(refs), sheetOnly: true });
               } else onChange({ kind: 'sheet', subscriptionId, className: name, refs: noticeRefs(refs) });
             } else if (workItemId && watched.has(workItemId)) {
               if (name.startsWith('work_item.')) onChange({ kind: 'item', workItemId });
