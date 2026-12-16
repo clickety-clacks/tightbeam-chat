@@ -109,6 +109,27 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { for (const gateway of gateways.splice(0)) gateway.pills.dispose(); vi.useRealTimers(); });
 
 describe('reads per loaded screen', () => {
+  it('confirms assignment-linked starts and ends without a details tap', async () => {
+    const gateway = await strip(1, { activeTurnSeqs: [] });
+    gateway.see(1);
+    gateway.items.set('wi_1', summary(1, { activeTurnSeqs: [41], running: true }));
+    const frame = (seq: number, name: string) => ({ type: 'change', seq, class: name,
+      subscriptionId: 'work-item:wi_1',
+      refs: { workItemId: 'wi_1', assignmentId: 'asg_fixture', sessionKey: 'agent:a', turnSeq: 41 },
+      payload: { jobRef: null } });
+    gateway.raw(frame(1, 'turn.started'));
+    expect(gateway.pill(1).state).toBe('held');
+    await pass(250);
+    expect(gateway.pill(1).state).toBe('working');
+    expect(gateway.itemReads).toEqual(['wi_1']);
+    expect(gateway.turnReads).toEqual([]);
+    gateway.items.set('wi_1', summary(1, { activeTurnSeqs: [], running: false }));
+    gateway.raw(frame(2, 'turn.ended'));
+    expect(gateway.pill(1).state).toBe('held');
+    await pass(250);
+    expect(gateway.pill(1).state).toBe('held');
+  });
+
   it('confirms one visible burst with one item read and skips the offscreen burst', async () => {
     const gateway = await strip(2, { activeTurnSeqs: [] });
     gateway.see(1);

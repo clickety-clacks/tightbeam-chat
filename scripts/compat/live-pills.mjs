@@ -1,0 +1,148 @@
+// Isolated rendered-Chat replay. Serve an existing build; all HTTP/WS data is synthetic.
+// npm install --prefix <tools> playwright ws
+// CHAT_REPLAY_TOOLS=<tools> node scripts/compat/live-pills.mjs <public-dir> <evidence-dir> [--baseline]
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const require = createRequire(path.resolve(process.env.CHAT_REPLAY_TOOLS ?? '.', 'package.json'));
+const { chromium, webkit } = require('playwright');
+const { WebSocketServer } = require('ws');
+const publicDir = path.resolve(process.argv[2]), out = path.resolve(process.argv[3]);
+const baseline = process.argv.includes('--baseline');
+fs.mkdirSync(out, { recursive: true });
+const key = 'fixture-conversation', user = 'fixture-person', device = 'fixture-device';
+const id = 'wi_00000000-0000-4000-8000-000000000001';
+const holder = 'fixture-worker', assignment = 'asg_fixture';
+const page = { hasMoreBefore: false, hasMoreAfter: false, oldestCursor: null, newestCursor: null };
+const json = (res, body) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); };
+for (const [engine, browserType] of [['chromium', chromium], ['webkit', webkit]]) {
+  const requests = [], sockets = new Set(); let active = [], turn = 41;
+  const item = () => ({ id, title: 'Sample: Live assignment', state: 'open', started: true,
+    holders: [holder], failReason: null, createdAt: 1000, rowVersion: 1,
+    activeTurnSeqs: active, running: active.length > 0 });
+  const server = http.createServer(async (req, res) => {
+    try {
+      const u = new URL(req.url, 'http://fixture'), p = u.pathname;
+      requests.push({ method: req.method, path: p, query: u.search });
+      if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
+      if (p === '/chat-config.json') return json(res, { gateway: 'http://fixture.invalid', sessionKey: key,
+        principalKey: user, deviceId: device, restHumanSendEnabled: true, workItemPillsEnabled: true });
+      if (p === '/__chat/version') return json(res, { product: 'tightbeam-chat', tag: 'fixture' });
+      if (p.endsWith('/version')) return json(res, { server: 'tightbeam', version: '0.1.17', build: 7873, protocolVersion: 1 });
+      if (p.endsWith('/filed-work-items')) return json(res, { items: [item()], oldestCursor: null, hasOlder: false });
+      if (p.endsWith('/messages')) return json(res, { schemaVersion: 1, resource: 'transcript messages',
+        items: [{ id: 'message-1', seq: 1, rowVersion: 1, sessionKey: key, role: 'assistant', sender: holder,
+          content: 'Synthetic conversation for live activity.', at: 500 }], page });
+      if (p.endsWith('/record-events')) return json(res, { schemaVersion: 1, resource: 'record events', items: [{
+        eventId: `work_item.filed:${id}`, sessionKey: key, kind: 'work_item.filed', at: 1000,
+        record: { type: 'work-item', id, workItemId: id, detail: 'Sample: Live assignment' },
+        actorSessionKey: key, tiedAs: ['creator'], cause: null, noticeMessageIds: [],
+      }], page });
+      for (const [suffix, resource] of [['tool-calls', 'tool calls'], ['turn-events', 'turn events'], ['turns', 'turns']])
+        if (p.endsWith('/' + suffix)) return json(res, { schemaVersion: 1, resource, items: [], page });
+      if (p.startsWith('/__chat/api/pills/work-item/')) return json(res, { item: item() });
+      if (p.startsWith('/__chat/api/pills/cards/')) return json(res, { item: item(), cards: [{ id: assignment, state: 'open', holderKey: holder }] });
+      if (p.startsWith('/__chat/api/pills/breathing/')) return json(res, { reason: active.length ? 'running_turn' : 'no_current_path', holders: [],
+        ...(active.length ? { turn: { seq: turn, sessionKey: holder, workItemId: null, startedAt: 2000, endedAt: null } } : {}) });
+      if (p.endsWith('/pills/open-questions')) return json(res, { questions: [] });
+      if (p.startsWith('/__chat/api/pills/agent-questions')) return json(res, { questions: [] });
+      if (p.startsWith('/__chat/api/pills/turn/')) return json(res, { turn: { seq: turn, workItemId: null, status: active.length ? 'running' : 'delivered' } });
+      if (p.startsWith('/__chat/api/sessions/')) return json(res, { schemaVersion: 1, resource: 'sessions', item: {
+        sessionKey: decodeURIComponent(p.split('/').pop()), rowVersion: 1, displayName: 'Sample worker', model: 'synthetic', harness: 'fixture', state: 'active' } });
+      if (p.startsWith('/__chat/')) { res.writeHead(404); return res.end('unused fixture route'); }
+      const f = path.join(publicDir, p === '/' ? 'index.html' : p);
+      assert.ok(f.startsWith(publicDir + path.sep));
+      res.setHeader('content-type', f.endsWith('.js') ? 'text/javascript' : f.endsWith('.css') ? 'text/css' : f.endsWith('.woff2') ? 'font/woff2' : 'text/html');
+      res.end(fs.readFileSync(f));
+    } catch (error) { console.error(error); res.writeHead(500); res.end('fixture error'); }
+  });
+  const wss = new WebSocketServer({ server });
+  wss.on('connection', (socket, req) => {
+    const row = { socket, work: req.url.includes('/work-changes'), subscriptions: new Set(), seq: 0 }; sockets.add(row);
+    setTimeout(() => socket.send(JSON.stringify({ type: 'auth_result', success: true, userId: user, sessionKey: key,
+      sessionKeys: [key], sessionId: `conn_${device}` })), 10);
+    socket.on('message', raw => {
+      const f = JSON.parse(String(raw));
+      if (f.type === 'subscribe') { row.subscriptions.add(f.subscriptionId); socket.send(JSON.stringify({ type: 'subscription_ready', subscriptionId: f.subscriptionId })); }
+    });
+    socket.on('close', () => sockets.delete(row));
+  });
+  const notice = (ended, linked = true) => {
+    active = ended ? [] : [turn];
+    for (const row of sockets) if (row.work && row.socket.readyState === 1) {
+      for (const subscriptionId of row.subscriptions) if (subscriptionId === `work-item:${id}`) row.socket.send(JSON.stringify({
+        type: 'change', seq: ++row.seq, subscriptionId, class: ended ? 'turn.ended' : 'turn.started',
+        refs: { workItemId: id, assignmentId: assignment, sessionKey: holder, turnSeq: turn },
+        payload: { jobRef: linked ? null : id },
+      }));
+    }
+  };
+  const beat = setInterval(() => { for (const row of sockets) if (row.work && row.socket.readyState === 1)
+    row.socket.send(JSON.stringify({ type: 'heartbeat', seq: row.seq })); }, 1000);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser, tab; const results = [], errors = [];
+  try {
+    browser = await browserType.launch({ headless: true, ...(engine === 'chromium' && process.env.CHROMIUM_EXECUTABLE ? {
+      executablePath: process.env.CHROMIUM_EXECUTABLE, args: ['--no-sandbox'] } : {}) });
+    tab = await browser.newPage({ viewport: { width: 390, height: 850 } }); tab.setDefaultTimeout(12000);
+    tab.on('pageerror', e => errors.push(String(e)));
+    await tab.goto(`http://127.0.0.1:${server.address().port}`);
+    await tab.getByRole('button', { name: "Close What's new", exact: true }).click();
+    const pill = tab.locator(`[data-work-item="${id}"]`);
+    await pill.waitFor(); await tab.waitForFunction(() => document.querySelector('[data-work-item]')?.dataset.state === 'held');
+    await tab.screenshot({ path: path.join(out, `${engine}-initial.png`) });
+    notice(false); await tab.waitForTimeout(1200);
+    const started = await pill.getAttribute('data-state');
+    results.push({ case: 'closed-assignment-start', state: started, passed: started === 'working' });
+    await tab.screenshot({ path: path.join(out, `${engine}-event.png`) });
+    if (baseline) {
+      assert.equal(started, 'held'); await pill.click();
+      await tab.waitForFunction(() => document.querySelector('[data-work-item]')?.dataset.state === 'working');
+      results.push({ case: 'tap-refreshes-stale-pill', passed: true });
+      await tab.screenshot({ path: path.join(out, `${engine}-after-tap.png`) });
+    } else {
+      assert.equal(started, 'working'); assert.equal(await tab.getByRole('dialog').count(), 0);
+      notice(true); await tab.waitForFunction(() => document.querySelector('[data-work-item]')?.dataset.state === 'held');
+      results.push({ case: 'closed-assignment-end', passed: true });
+      turn++; notice(false, false); await tab.waitForFunction(() => document.querySelector('[data-work-item]')?.dataset.state === 'working');
+      results.push({ case: 'direct-turn-control', passed: true }); notice(true, false);
+      await tab.waitForFunction(() => document.querySelector('[data-work-item]')?.dataset.state === 'held');
+      // An end missed during disconnect must settle from the existing reconnect read.
+      turn++; notice(false); await tab.waitForFunction(() => document.querySelector('[data-work-item]')?.dataset.state === 'working');
+      active = []; for (const row of [...sockets]) if (row.work) row.socket.terminate();
+      await tab.waitForFunction(() => {
+        const pill = document.querySelector('[data-work-item]');
+        return pill?.dataset.state === 'held' && !pill.classList.contains('tb-chat-work-pill-stale');
+      });
+      results.push({ case: 'reconnect-missed-end', passed: true });
+      await tab.screenshot({ path: path.join(out, `${engine}-reconnected.png`) });
+      // Synthetic document lifecycle: no native background/suspend claim.
+      await tab.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      turn++; notice(false); await tab.waitForTimeout(500);
+      assert.equal(await pill.getAttribute('data-state'), 'held');
+      await tab.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await tab.waitForFunction(() => document.querySelector('[data-work-item]')?.dataset.state === 'working');
+      results.push({ case: 'background-start-confirmed-on-return', passed: true });
+      notice(true);
+      await tab.waitForFunction(() => document.querySelector('[data-work-item]')?.dataset.state === 'held');
+      assert.equal(await tab.getByRole('dialog').count(), 0);
+    }
+    assert.ok(requests.every(request => request.method === 'GET'), 'Replay must make no product sends or state writes.');
+    assert.deepEqual(errors, []);
+    fs.writeFileSync(path.join(out, `${engine}.json`), JSON.stringify({ engine, baseline, results, requests, errors }, null, 2));
+  } catch (error) {
+    fs.writeFileSync(path.join(out, `${engine}-failure.json`), JSON.stringify({ error: String(error), results, requests, errors,
+      body: await tab?.locator('body').innerText() }, null, 2)); await tab?.screenshot({ path: path.join(out, `${engine}-failure.png`) }); throw error;
+  } finally {
+    clearInterval(beat); await browser?.close(); for (const row of sockets) row.socket.terminate();
+    await new Promise(resolve => wss.close(resolve)); await new Promise(resolve => server.close(resolve));
+  }
+}

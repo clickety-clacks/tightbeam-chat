@@ -191,8 +191,9 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
             const name = text(frame.class) ?? '';
             const subscriptionId = text(frame.subscriptionId);
             const turn = name === 'turn.started' || name === 'turn.ended';
-            // #1002 can route a turn to an item through its assignment. Only a
-            // stored jobRef belongs on the pill's turn path.
+            // #1002 can route a turn to an item through its assignment. Keep
+            // that distinction for the sheet's assignment reads; the strip
+            // also confirms these starts through its existing activity read.
             const linkedTurn = turn && isRow(frame.payload) && frame.payload.jobRef === null && Boolean(text(refs.assignmentId));
             if (subscriptionId && sheetSubscriptions.has(subscriptionId)) {
               // The open dialog's own subscriptions; the pill path never sees these.

@@ -561,9 +561,16 @@ export class WorkItemPills {
   }
 
   private receive(change: WorkItemChange): void {
+    const linkedTurn = change.kind === 'linked-turn';
     if (change.kind === 'linked-turn') {
       if (this.sheet?.id === change.workItemId) this.sheet.live.receive({ ...change, via: 'linked-turn' });
-      return;
+      // Assignment-linked turns need the same closed-pill activity read as
+      // direct job turns. The notice routes the read; the aggregate confirms
+      // whether an open assignment is actually running on this item.
+      if (!change.refs.turnSeq) return;
+      change = { kind: 'turn', workItemId: change.workItemId, turnSeq: change.refs.turnSeq,
+        ended: change.className === 'turn.ended', assignmentId: change.refs.assignmentId,
+        sessionKey: change.refs.sessionKey };
     }
     if (change.kind === 'sheet') {
       const sheet = this.sheet;
@@ -573,7 +580,7 @@ export class WorkItemPills {
       }
       return;
     }
-    if (this.sheet?.id === change.workItemId) {
+    if (!linkedTurn && this.sheet?.id === change.workItemId) {
       this.sheet.live.receive(change.kind === 'item'
         ? { className: 'work_item.updated', refs: { workItemId: change.workItemId }, via: 'pill' }
         : { className: change.ended ? 'turn.ended' : 'turn.started', via: 'pill', refs: { workItemId: change.workItemId,
