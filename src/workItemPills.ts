@@ -208,7 +208,8 @@ export class WorkItemPills {
   /** Every wanted item is watched on this connection. */
   private caughtUp = false;
   /** Turns announced for a watched item before its first read answered; they are read, never shown, from here. */
-  private readonly early = new Map<string, { changes: number; readonly turns: Map<number, string | null | undefined>; readonly ended: Set<number> }>();
+  private readonly early = new Map<string, { changes: number; readonly turns: Map<number, string | null | undefined>;
+    readonly ended: Set<number>; linked?: Set<number> }>();
   /** Items filed while this page watched; the list read has not covered them yet. */
   private readonly filedLive = new Map<string, { readonly from: number; state: 'waiting' | 'reading' | 'read' }>();
   /** The open dialog's own subscriptions, on the current connection only. */
@@ -438,12 +439,18 @@ export class WorkItemPills {
   private add(summary: WorkItemSummary, generation = 0): void {
     const early = this.early.get(summary.id);
     this.early.delete(summary.id);
-    this.entries.set(summary.id, { summary, activityGeneration: generation, aggregateTurns: summary.activeTurnSeqs !== undefined, endedTurns: early?.ended,
-      batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !early?.ended.has(seq))), tapTurns: new Map(), assignmentTies: new Set(), independentTurns: new Set([...(early?.turns ?? [])].filter(([, assignment]) => assignment === null).map(([seq]) => seq)),
+    const aggregateTurns = summary.activeTurnSeqs !== undefined;
+    // The first list can have been captured before these notices. Keep linked
+    // ends and pending starts only once that answer establishes support.
+    const keep = (seq: number) => aggregateTurns || !early?.linked?.has(seq);
+    const ended = early && new Set([...early.ended].filter(keep));
+    const turns = new Map([...(early?.turns ?? [])].filter(([seq]) => keep(seq)));
+    this.entries.set(summary.id, { summary, activityGeneration: generation, aggregateTurns, endedTurns: ended,
+      batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !ended?.has(seq))), tapTurns: new Map(), assignmentTies: new Set(), independentTurns: new Set([...turns].filter(([, assignment]) => assignment === null).map(([seq]) => seq)),
       stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
-      unreadTurns: new Set(early?.turns.keys()), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(),
+      unreadTurns: new Set(turns.keys()), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(),
       turnReadAt: new Map(), noJobRef: new Set(), readConfirmed: new Set(), tapSeen: new Set(), tapRetry: new Set(),
-      noticePending: new Set(early?.turns.keys()) });
+      noticePending: new Set(turns.keys()) });
   }
 
   private applyRead(entry: Entry, summary: WorkItemSummary, seen: number): void {
@@ -570,7 +577,7 @@ export class WorkItemPills {
       // direct job turns. The notice routes the read; the aggregate confirms
       // whether an open assignment is actually running on this item.
       // Older Gateways without the aggregate retain the existing sheet path.
-      if (change.sheetOnly || !this.entries.get(change.workItemId)?.aggregateTurns || !change.refs.turnSeq) return;
+      if (change.sheetOnly || this.entries.get(change.workItemId)?.aggregateTurns === false || !change.refs.turnSeq) return;
       change = { kind: 'turn', workItemId: change.workItemId, turnSeq: change.refs.turnSeq,
         ended: change.className === 'turn.ended', assignmentId: change.refs.assignmentId,
         sessionKey: change.refs.sessionKey };
@@ -593,8 +600,9 @@ export class WorkItemPills {
     const entry = this.entries.get(change.workItemId);
     if (!entry) {
       if (!this.wanted.has(change.workItemId)) return;
-      const early = this.early.get(change.workItemId) ?? { changes: 0, turns: new Map<number, string | null | undefined>(), ended: new Set<number>() };
+      const early = this.early.get(change.workItemId) ?? { changes: 0, turns: new Map<number, string | null | undefined>(), ended: new Set<number>(), linked: new Set<number>() };
       this.early.set(change.workItemId, early);
+      if (linkedTurn && change.kind === 'turn') (early.linked ??= new Set()).add(change.turnSeq);
       if (change.kind === 'item') early.changes += 1;
       // Never shown as running, so there is nothing to correct.
       else if (change.ended) {
@@ -723,7 +731,12 @@ export class WorkItemPills {
     if (waiting.length > SINGLE_REREAD_LIMIT) { this.refresh(); return Infinity; }
     for (const [id, row] of waiting) {
       const seen = this.early.get(id)?.changes ?? 0;
-      this.options.transport.readItem(id, this.lifetime.signal).then((summary) => {
+      // A plain title read cannot distinguish an older Gateway from one whose
+      // activity field was simply not requested. Establish it on this first read.
+      this.options.transport.readItem(id, this.lifetime.signal, true).catch(error => {
+        if (!(error instanceof WorkItemActivityUnsupported)) throw error;
+        return this.options.transport.readItem(id, this.lifetime.signal);
+      }).then((summary) => {
         if (this.lifetime.signal.aborted || this.filedLive.get(id) !== row) return;
         if (!summary) { this.forget(id); return; }
         row.state = 'read';
