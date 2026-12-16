@@ -4,7 +4,7 @@
     "items": [
       {
         "title": "Update assignment activity without opening details",
-        "description": "Visible work-item pills now update when an assignment-linked turn starts or ends, without a tap. Events arriving during the initial list load and newly filed items use the existing activity confirmation, while delayed events from a closed details sheet no longer leave the strip stale."
+        "description": "On Gateways that report assignment activity, visible work-item pills update without a tap when a linked turn starts or ends. Chat checks starts and remembers ends even while the first list loads. It requests activity for newly filed items and ignores late copies of turn events from a closed details sheet."
       },
       {
         "title": "Verification",
