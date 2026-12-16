@@ -1,5 +1,24 @@
 [
   {
+    "version": "v0.1.151",
+    "items": [
+      {
+        "title": "Update assignment activity without opening details",
+        "description": "On Gateways that report assignment activity, visible work-item pills update without a tap when a linked turn starts or ends. Chat checks starts and remembers ends even while the first list loads. It requests activity for newly filed items and ignores late copies of turn events from a closed details sheet."
+      },
+      {
+        "title": "Verification",
+        "description": "The built standalone frontend was checked with synthetic HTTP and WebSocket fixtures in Chromium and WebKit, including initial-load timing, newly filed items, reconnect and simulated visibility recovery. These checks do not establish physical-device, native-background or installed functional behavior, and do not cover other pill families."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "7149f6d54ece858afb48b4f42f70806489465126", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.150",
     "items": [
       {
