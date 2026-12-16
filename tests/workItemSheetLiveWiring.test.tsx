@@ -307,7 +307,7 @@ describe('the open dialog on a live connection', () => {
       expect(within(dialog).getByText('Has a message or turn about to start.')).toBeTruthy();
     });
 
-    it('routes linked null-jobRef turns only to the dialog and reads none when hidden or closed', async () => {
+    it('keeps linked null-jobRef turns on the legacy dialog path without activity aggregates', async () => {
       const { gateway, dialog, pills, closeDialog } = await open();
       gateway.turn = { seq: 55, status: 'running', workItemId: null };
       let mark = gateway.log.length;
@@ -333,6 +333,23 @@ describe('the open dialog on a live connection', () => {
       await pass(60_000);
       expect(lines(gateway, mark)).toEqual([]);
       hidden.mockRestore();
+    });
+
+    it('keeps sheet-only copies out of the strip activity confirmation', async () => {
+      const { gateway, pills } = await open(gateway => { gateway.current = item({ activeTurnSeqs: [] }); });
+      gateway.current = item({ activeTurnSeqs: [55], running: true });
+      gateway.turn = { seq: 55, status: 'running', workItemId: null };
+      let mark = gateway.log.length;
+      gateway.notice('sheet-session:agent:a', 'turn.started', { ...scoped, turnSeq: 55 }, { jobRef: null });
+      await pass(250);
+      expect(lines(gateway, mark)).toEqual(['GET pills/turn/55']);
+      expect(pills.getSnapshot()[0].state).toBe('held');
+      mark = gateway.log.length;
+      gateway.notice(`work-item:${ID}`, 'turn.started', { ...scoped, turnSeq: 55 }, { jobRef: null });
+      await pass(250);
+      expect(lines(gateway, mark).filter(line => line.startsWith('GET pills/work-item/')))
+        .toEqual([`GET pills/work-item/${ID}?activeTurnSeqs=true`]);
+      expect(pills.getSnapshot()[0].state).toBe('working');
     });
 
     it('repeats the bounded opening read once per cycle, each record once', async () => {

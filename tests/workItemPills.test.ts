@@ -26,6 +26,8 @@ class FakeGateway {
   failReads = false;
   refuseAggregate = false;
   holdAggregate?: Promise<void>;
+  /** A plain item read omits activity; an opted-in read can establish it. */
+  activityItems = new Map<string, WorkItemSummary>();
   refuseConnections = false;
   silent = false;
   private emit: ((frame: unknown) => void) | undefined;
@@ -46,7 +48,7 @@ class FakeGateway {
           if (this.refuseAggregate && url.searchParams.has('activeTurnSeqs')) {
             return new Response(JSON.stringify({ error: { code: 'invalid_filter' } }), { status: 400 });
           }
-          const item = this.items.get(id);
+          const item = (url.searchParams.has('activeTurnSeqs') ? this.activityItems.get(id) : undefined) ?? this.items.get(id);
           return new Response(JSON.stringify(item ? { item } : { error: {} }), { status: item ? 200 : 404 });
         }
         const seq = Number(id);
@@ -65,7 +67,9 @@ class FakeGateway {
           send: (frame) => {
             if (frame.type === 'unsubscribe') this.removed.push(String(frame.subscriptionId));
             if (frame.type !== 'subscribe') return;
-            expect(frame.filters).toEqual({ workItemId: expect.stringMatching(/^wi_/), classes: ['work_item.', 'turn.started', 'turn.ended'] });
+            if (String(frame.subscriptionId).startsWith('sheet-session:')) {
+              expect(frame.filters).toEqual({ sessionKey: 'agent:a', classes: ['turn.started', 'turn.ended'] });
+            } else expect(frame.filters).toEqual({ workItemId: expect.stringMatching(/^wi_/), classes: ['work_item.', 'turn.started', 'turn.ended'] });
             this.subscriptions.push(String(frame.subscriptionId));
             queueMicrotask(() => this.emit?.({ type: 'subscription_ready', subscriptionId: frame.subscriptionId }));
           },
@@ -90,6 +94,10 @@ class FakeGateway {
     this.notice(status === 'running' ? 'turn.started' : 'turn.ended', { workItemId: `wi_${n}`, turnSeq: seq, assignmentId: 'asg_fixture' });
   }
   disconnect() { this.lose?.(); }
+  linked(seq: number, ended = false, subscriptionId = 'work-item:wi_1') {
+    this.raw({ type: 'change', seq: ++this.seq, subscriptionId, class: ended ? 'turn.ended' : 'turn.started',
+      refs: { workItemId: 'wi_1', assignmentId: 'asg_fixture', sessionKey: 'agent:a', turnSeq: seq }, payload: { jobRef: null } });
+  }
   raw(frame: unknown) { this.emit?.(frame); }
   see(...ns: number[]) { this.pills.setVisible(new Set(ns.map((n) => `wi_${n}`))); }
   pill(n: number) { return this.pills.getSnapshot().find((pill) => pill.id === `wi_${n}`)!; }
@@ -108,7 +116,90 @@ const strip = async (count: number, patch: Partial<WorkItemSummary> = {}) => {
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { for (const gateway of gateways.splice(0)) gateway.pills.dispose(); vi.useRealTimers(); });
 
+describe('linked-turn delivery windows', () => {
+  it.each([false, true])('reconciles an early linked turn with the first aggregate (ended: %s)', async ended => {
+    const gateway = new FakeGateway([summary(1, { activeTurnSeqs: ended ? [41] : [], running: ended })]);
+    gateways.push(gateway);
+    await gateway.pills.watch(['wi_1']);
+    gateway.linked(41, ended);
+    gateway.readPage(); // An answer captured before the notice.
+    gateway.items.set('wi_1', summary(1, { activeTurnSeqs: ended ? [] : [41], running: !ended }));
+    gateway.see(1);
+    await pass(250);
+    expect(gateway.pill(1).state).toBe(ended ? 'held' : 'working');
+    expect(gateway.itemReads).toEqual(ended ? [] : ['wi_1']);
+  });
+
+  it.each([false, true])('keeps the legacy first-list behavior for early linked turns (ended: %s)', async ended => {
+    const gateway = new FakeGateway([summary(1)]);
+    gateways.push(gateway);
+    await gateway.pills.watch(['wi_1']);
+    gateway.linked(41, ended);
+    gateway.readPage();
+    gateway.see(1);
+    await pass(1_000);
+    expect(gateway.pill(1).state).toBe('held');
+    expect(gateway.liveReads).toBe(0);
+  });
+
+  it.each([false, true])('establishes activity support on a live filing (legacy refusal: %s)', async legacy => {
+    const gateway = new FakeGateway([summary(1)]);
+    gateways.push(gateway);
+    gateway.refuseAggregate = legacy;
+    gateway.activityItems.set('wi_1', summary(1, { activeTurnSeqs: [] }));
+    gateway.pills.addFiled('wi_1');
+    await settle(); await pass(5_100);
+    gateway.see(1);
+    gateway.activityItems.set('wi_1', summary(1, { activeTurnSeqs: [41], running: true }));
+    const before = gateway.itemReads.length;
+    gateway.linked(41);
+    await pass(250);
+    expect(gateway.pill(1).state).toBe(legacy ? 'held' : 'working');
+    expect(gateway.itemReads.length - before).toBe(legacy ? 0 : 1);
+    expect(gateway.turnReads).toEqual([]);
+  });
+
+  it('ignores a delayed sheet copy after unsubscribe, then accepts the root copy', async () => {
+    const gateway = await strip(1, { activeTurnSeqs: [] });
+    gateway.see(1);
+    const connection = (gateway.pills as unknown as { connection: { subscribe: Function; unsubscribe: Function } }).connection;
+    const sheet = 'sheet-session:agent:a';
+    await connection.subscribe(sheet, { sessionKey: 'agent:a', classes: ['turn.started', 'turn.ended'] });
+    connection.unsubscribe(sheet);
+    gateway.items.set('wi_1', summary(1, { activeTurnSeqs: [41] }));
+    gateway.linked(41, false, sheet);
+    await pass(250);
+    expect(gateway.pill(1).state).toBe('held');
+    expect(gateway.liveReads).toBe(0);
+    gateway.linked(41);
+    await pass(250);
+    expect(gateway.pill(1).state).toBe('working');
+    expect(gateway.itemReads).toEqual(['wi_1']);
+  });
+});
+
 describe('reads per loaded screen', () => {
+  it('confirms assignment-linked starts and ends without a details tap', async () => {
+    const gateway = await strip(1, { activeTurnSeqs: [] });
+    gateway.see(1);
+    gateway.items.set('wi_1', summary(1, { activeTurnSeqs: [41], running: true }));
+    const frame = (seq: number, name: string) => ({ type: 'change', seq, class: name,
+      subscriptionId: 'work-item:wi_1',
+      refs: { workItemId: 'wi_1', assignmentId: 'asg_fixture', sessionKey: 'agent:a', turnSeq: 41 },
+      payload: { jobRef: null } });
+    gateway.raw(frame(1, 'turn.started'));
+    expect(gateway.pill(1).state).toBe('held');
+    await pass(250);
+    expect(gateway.pill(1).state).toBe('working');
+    expect(gateway.itemReads).toEqual(['wi_1']);
+    expect(gateway.turnReads).toEqual([]);
+    gateway.items.set('wi_1', summary(1, { activeTurnSeqs: [], running: false }));
+    gateway.raw(frame(2, 'turn.ended'));
+    expect(gateway.pill(1).state).toBe('held');
+    await pass(250);
+    expect(gateway.pill(1).state).toBe('held');
+  });
+
   it('confirms one visible burst with one item read and skips the offscreen burst', async () => {
     const gateway = await strip(2, { activeTurnSeqs: [] });
     gateway.see(1);
