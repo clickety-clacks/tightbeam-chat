@@ -167,6 +167,8 @@
   position: absolute; z-index: 10; top: max(.75rem, env(safe-area-inset-top)); left: max(.75rem, env(safe-area-inset-left));
   display: flex; gap: .4rem;
 }
+/* Chat is its own stacking context, so a dialog inside it cannot paint over these buttons; they step aside instead. */
+.tuner-chat:has([aria-modal="true"]) .tuner-chrome { visibility: hidden; }
 .tuner-glass-button {
   display: grid; place-items: center; width: 2.4rem; height: 2.4rem; padding: 0; border: 1px solid var(--tb-chat-glass-edge, var(--tuner-border));
   border-radius: 50%; background: var(--tuner-glass); color: var(--tuner-text); box-shadow: 0 4px 16px var(--tuner-shadow);
