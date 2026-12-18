@@ -94,17 +94,8 @@ async function assertScratch() {
   }
 }
 
-async function pair() {
-  const socket = new WebSocket(`${GATEWAY.replace('http', 'ws')}/ws`);
-  const result = await new Promise((resolve, reject) => {
-    socket.onopen = () => socket.send(JSON.stringify({ type: 'pair_request', protocolVersion: 1, deviceId: 'compat-device',
-      claimedName: USER, deviceInfo: { platform: 'test', model: 'compat' } }));
-    socket.onmessage = event => { const frame = JSON.parse(event.data); if (frame.type === 'pair_result') resolve(frame); };
-    setTimeout(() => reject(new Error('pairing timed out')), 20_000).unref();
-  });
-  socket.close();
-  if (!result.success) throw new Error(`pairing failed: ${result.reason}`);
-}
+// On an empty local org, add-user with no selected user makes the first user, an admin.
+const addFirstUser = () => cli('add-user', USER, '--admin');
 const spawnAgent = (display, name, key, as) => until(async () => JSON.parse(await cli('spawn', '--display', display,
   '--name', name, '--archetype', 'default', '--host', os.hostname(), '--harness', 'pi', '--model', `compat-local/${MODEL}`,
   '--effort', 'off', '--key', key, ...(as ? ['--as', as] : ['--as-user', USER]))).sessionKey, 300_000, `spawn ${display}`);
@@ -114,7 +105,7 @@ async function startChat(extra) {
   if (chat) { chat.kill('SIGKILL'); await delay(500); }
   chat = start(process.execPath, ['server/chat-server.mjs'], { cwd: chatDir, env: { HOME: chatHome, PATH: gatewayEnv.PATH,
     CHAT_PUBLIC_ORIGIN: CHAT, CHAT_GATEWAY_MAP_FILE: path.join(root, 'map.json'), CHAT_DEFAULT_GATEWAY_ORIGIN: GATEWAY,
-    CHAT_DEFAULT_SESSION_KEY: sessions.coordinator, CHAT_DEFAULT_PRINCIPAL_KEY: USER, CHAT_REST_HUMAN_SEND: '1', ...extra } },
+    CHAT_DEFAULT_SESSION_KEY: sessions.coordinator, CHAT_DEFAULT_PRINCIPAL_KEY: USER, ...extra } },
   'chat.log');
   await until(async () => (await fetch(`${CHAT}/__chat/version`)).ok, 30_000, 'Chat server');
 }
@@ -252,7 +243,7 @@ try {
   await new Promise(resolve => provider.listen(25502, '127.0.0.1', resolve));
   await step('start', null, async () => {
     await startGateway();
-    await pair();
+    await addFirstUser();
     await assertScratch();
     await asOwner('onboard', 'local-openai', '--name', 'compat-local', '--endpoint', 'http://127.0.0.1:25502/v1');
     sessions.coordinator = await spawnAgent('Release coordinator', 'test:coord', 'tuner-1');

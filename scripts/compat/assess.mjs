@@ -28,7 +28,6 @@ const MODEL = 'compat-fixture';
 const REPLY = 'assessment fixture reply';
 const CHAT = 'http://127.0.0.1:4178';
 const USER = 'compat-owner';
-const DEVICE = 'compat-device';
 const children = [];
 const steps = [];
 const log = name => fs.openSync(path.join(outDir, name), 'a');
@@ -86,19 +85,9 @@ async function assertScratch() {
   }
 }
 
-// The first device of an empty scratch org becomes its admin user.
-async function pair() {
-  const socket = new WebSocket(`${GATEWAY.replace('http', 'ws')}/ws`);
-  const result = await new Promise((resolve, reject) => {
-    socket.onopen = () => socket.send(JSON.stringify({ type: 'pair_request', protocolVersion: 1, deviceId: DEVICE,
-      claimedName: USER, deviceInfo: { platform: 'test', model: 'compat' } }));
-    socket.onmessage = event => { const frame = JSON.parse(event.data); if (frame.type === 'pair_result') resolve(frame); };
-    setTimeout(() => reject(new Error('pairing timed out')), 20_000).unref();
-  });
-  socket.close();
-  if (!result.success) throw new Error(`pairing failed: ${result.reason}`);
-  return result.token;
-}
+// On an empty local org, add-user with no selected user makes the first user, an admin.
+const addFirstUser = () => run(path.join(packageDir, 'tightbeam/bin/tightbeam'), ['add-user', USER, '--admin'],
+  { env: cliEnv, cwd: work, encoding: 'utf8', timeout: 120_000 });
 
 // Headless Chrome over the DevTools protocol.
 const profile = path.join(root, 'chrome');
@@ -167,7 +156,7 @@ try {
   let sessionKey;
   await step('start', async () => {
     version = (await startGateway()).version;
-    await pair();
+    await addFirstUser();
     await assertScratch();
     await cli('onboard', 'local-openai', '--name', 'compat-local', '--endpoint', 'http://127.0.0.1:25502/v1');
     sessionKey = await until(async () => JSON.parse(await cli('spawn', '--display', 'Assess agent', '--name', 'test:assess',

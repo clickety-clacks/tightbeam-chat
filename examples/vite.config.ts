@@ -52,7 +52,7 @@ function gatewayBridge(): Plugin {
           if (!allowed(req)) { socket.destroy(); return; }
           const route = target(req.url);
           const pathname = route && new URL(route.path, route.base).pathname;
-          if (!route || (pathname !== '/ws/changes' && pathname !== '/ws')) { socket.destroy(); return; }
+          if (!route || pathname !== '/ws/changes') { socket.destroy(); return; }
           const upstream = (route.base.protocol === 'https:' ? https : http).request(route.base, {
             path: route.path,
             headers: { host: route.base.host, connection: 'Upgrade', upgrade: 'websocket',

@@ -293,7 +293,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
     const reply = repliesRef.current.latestReply[key];
     updateReplies(state => dismiss(state, key));
     if (reply !== undefined && configured.readMarkerRoute) {
-      void advanceSharedMarker(configured.gateway, configured.readMarkerRoute, configured.principalKey, key, reply).catch(() => {});
+      void advanceSharedMarker(configured.gateway, configured.principalKey, key, reply).catch(() => {});
     }
   }, [configured.gateway, configured.principalKey, configured.readMarkerRoute, updateReplies]);
 

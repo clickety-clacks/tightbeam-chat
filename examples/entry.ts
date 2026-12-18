@@ -7,8 +7,7 @@ export interface ChatTarget {
   readonly sessionKey: string;
   readonly principalKey: string;
   readonly deviceId: string;
-  readonly readMarkerRoute?: 'gateway-configured-user' | 'gateway-user-device';
-  readonly restHumanSendEnabled?: boolean;
+  readonly readMarkerRoute?: 'gateway-configured-user';
   readonly workItemPillsEnabled?: boolean;
   readonly scrollPinnedPromptsEnabled?: boolean;
   readonly longPromptClampEnabled?: boolean;
@@ -25,8 +24,7 @@ export interface ConfiguredChatTarget {
   readonly sessionKey?: string;
   readonly principalKey?: string;
   readonly deviceId?: string;
-  readonly readMarkerRoute?: 'gateway-configured-user' | 'gateway-user-device';
-  readonly restHumanSendEnabled?: boolean;
+  readonly readMarkerRoute?: 'gateway-configured-user';
   readonly workItemPillsEnabled?: boolean;
   readonly scrollPinnedPromptsEnabled?: boolean;
   readonly longPromptClampEnabled?: boolean;
@@ -67,9 +65,7 @@ export async function loadConfiguredChatTarget(
     typeof config.sessionKey === 'string' ? config.sessionKey : undefined,
     typeof config.principalKey === 'string' ? config.principalKey : undefined,
     typeof config.deviceId === 'string' ? config.deviceId : undefined,
-    config.readMarkerRoute === 'gateway-configured-user' || config.readMarkerRoute === 'gateway-user-device'
-      ? config.readMarkerRoute : undefined,
-    config.restHumanSendEnabled === true,
+    config.readMarkerRoute === 'gateway-configured-user' ? config.readMarkerRoute : undefined,
     normalizeSubmitterAttribution(config.submitter),
     config.workItemPillsEnabled === true,
     config.scrollPinnedPromptsEnabled === true,
@@ -95,8 +91,7 @@ function targetFrom(
   sessionKey: string | undefined,
   principalKey: string | undefined,
   deviceId: string | undefined,
-  readMarkerRoute: 'gateway-configured-user' | 'gateway-user-device' | undefined,
-  restHumanSendEnabled: boolean,
+  readMarkerRoute: 'gateway-configured-user' | undefined,
   submitter?: SubmitterAttribution,
   workItemPillsEnabled = false,
   scrollPinnedPromptsEnabled = false,
@@ -110,8 +105,7 @@ function targetFrom(
     principalKey,
     deviceId,
     ...(readMarkerRoute ? { readMarkerRoute } : {}),
-    ...(restHumanSendEnabled ? { restHumanSendEnabled: true } : {}),
-    ...(restHumanSendEnabled && submitter ? { submitter } : {}),
+    ...(submitter ? { submitter } : {}),
     ...(workItemPillsEnabled ? { workItemPillsEnabled: true } : {}),
     ...(scrollPinnedPromptsEnabled ? { scrollPinnedPromptsEnabled: true } : {}),
     ...(longPromptClampEnabled ? { longPromptClampEnabled: true } : {}),
@@ -120,7 +114,7 @@ function targetFrom(
 
 function configuredTarget(value: ConfiguredChatTarget | undefined): ChatTarget | undefined {
   return targetFrom(value?.gateway, value?.sessionKey, value?.principalKey, value?.deviceId,
-    value?.readMarkerRoute, value?.restHumanSendEnabled === true,
+    value?.readMarkerRoute,
     normalizeSubmitterAttribution(value?.submitter), value?.workItemPillsEnabled === true,
     value?.scrollPinnedPromptsEnabled === true, value?.longPromptClampEnabled === true);
 }
@@ -171,20 +165,19 @@ export function resolveEntrySelection(
       canRecoverToConfigured: false,
     };
   }
-  const { readMarkerRoute, restHumanSendEnabled, workItemPillsEnabled, scrollPinnedPromptsEnabled, longPromptClampEnabled, submitter,
+  const { readMarkerRoute, workItemPillsEnabled, scrollPinnedPromptsEnabled, longPromptClampEnabled, submitter,
     ...configuredIdentity } = fallback;
   const target: ChatTarget = {
     ...configuredIdentity,
     gateway,
     sessionKey,
     ...(gateway === fallback.gateway && readMarkerRoute ? { readMarkerRoute } : {}),
-    ...(gateway === fallback.gateway && restHumanSendEnabled ? { restHumanSendEnabled: true } : {}),
     ...(gateway === fallback.gateway && workItemPillsEnabled ? { workItemPillsEnabled: true } : {}),
     // A display setting of this Chat service, so it applies to any selected conversation.
     ...(scrollPinnedPromptsEnabled ? { scrollPinnedPromptsEnabled: true } : {}),
     ...(longPromptClampEnabled ? { longPromptClampEnabled: true } : {}),
-    // Attribution travels only with the REST transport, and only for the configured Gateway.
-    ...(gateway === fallback.gateway && restHumanSendEnabled && submitter ? { submitter } : {}),
+    // Attribution travels only for the configured Gateway.
+    ...(gateway === fallback.gateway && submitter ? { submitter } : {}),
   };
   return {
     kind: 'selected',
@@ -215,8 +208,8 @@ export function gatewayBridgeUrl(
       target.origin !== normalizedGateway || target.username || target.password || target.hash) {
     throw new Error('The bridge request must stay on the selected gateway.');
   }
-  if (transport === 'websocket' && target.pathname !== '/ws/changes' && target.pathname !== '/ws') {
-    throw new Error('The WebSocket bridge supports only Chat feeds and human sends.');
+  if (transport === 'websocket' && target.pathname !== '/ws/changes') {
+    throw new Error('The WebSocket bridge supports only Chat feeds.');
   }
 
   const bridge = new URL(`/gateway/${encodeURIComponent(normalizedGateway)}${target.pathname}${target.search}`, page.origin);
@@ -241,7 +234,7 @@ export function parseGatewayBridgeTarget(requestUrl: string): GatewayBridgeTarge
     if (!gateway) return undefined;
     const path = `${match[2]}${request.search}`;
     const pathname = new URL(path, gateway).pathname;
-    if (pathname !== '/version' && pathname !== '/ws' && pathname !== '/ws/changes' &&
+    if (pathname !== '/version' && pathname !== '/ws/changes' &&
         pathname !== '/api/sessions' && !pathname.startsWith('/api/sessions/') &&
         !/^\/api\/turns\/[1-9][0-9]*$/.test(pathname) && !/^\/api\/roles\/[^/]+$/.test(pathname)) return undefined;
     return { gateway, path };

@@ -65,46 +65,27 @@ describe('runtime-configured browser entry', () => {
       new URL(String(input), window.location.href).pathname.endsWith('/turns'))).toBe(false);
   });
 
-  it('never opens a link person as the owner when this Chat cannot act as their user', async () => {
+  it('opens a link person as their own user', async () => {
     window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'alice-7f3c01', displayName: 'Alice',
       gateway: target.gateway, sessionKey: target.sessionKey }));
-    const ownerRequests = (fetchMock: ReturnType<typeof unavailableGatewayFetch>) =>
-      fetchMock.mock.calls.filter(([input]) => String(input).includes('/__chat/'));
     try {
-      const sockets: string[] = [];
-      vi.stubGlobal('WebSocket', class extends InertWebSocket { constructor(url: string) { super(); sockets.push(String(url)); } });
-      // REST human send off, whether unset or explicitly false for the pinned Gateway.
-      for (const configuration of [target, { ...target, restHumanSendEnabled: false }]) {
-        const fetchMock = unavailableGatewayFetch(configuration as typeof target);
-        vi.stubGlobal('fetch', fetchMock);
-        const view = render(<RuntimeEntry />);
-        const alert = await screen.findByRole('alert');
-        expect(alert.textContent).toContain("as Alice's own Tightbeam user, and this Chat can't do that yet");
-        await new Promise(resolve => setTimeout(resolve, 50));
-        expect(screen.queryByRole('textbox', { name: /message to/i })).toBeNull();
-        expect(screen.queryByRole('status')).toBeNull();
-        // No adapter: no Chat-service request and no socket was made as the owner.
-        expect(ownerRequests(fetchMock)).toEqual([]);
-        expect(sockets).toEqual([]);
-        view.unmount();
-      }
-
-      // With REST human send on, the same person opens as their own user.
-      vi.stubGlobal('fetch', unavailableGatewayFetch({ ...target, restHumanSendEnabled: true } as typeof target));
+      vi.stubGlobal('WebSocket', InertWebSocket);
+      const fetchMock = unavailableGatewayFetch(target);
+      vi.stubGlobal('fetch', fetchMock);
       render(<RuntimeEntry />);
       expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
-      expect(screen.queryByText(/can't do that yet/)).toBeNull();
+      expect(fetchMock.mock.calls.some(([input, init]) => String(input).includes('/__chat/') &&
+        new Headers(init?.headers).get('x-tightbeam-chat-user') === 'alice-7f3c01')).toBe(true);
     } finally {
       window.localStorage.clear();
     }
   });
 
-  it('opens the owner normally when no person link is held, with REST human send off', async () => {
+  it('opens the owner normally when no person link is held', async () => {
     vi.stubGlobal('WebSocket', InertWebSocket);
     vi.stubGlobal('fetch', unavailableGatewayFetch(target));
     render(<RuntimeEntry />);
     expect(await screen.findByRole('textbox', { name: /message to/i })).toBeTruthy();
-    expect(screen.queryByText(/can't do that yet/)).toBeNull();
   });
 
   it('keeps a person from a link on the conversation the link was made for', async () => {
@@ -112,7 +93,7 @@ describe('runtime-configured browser entry', () => {
       gateway: target.gateway, sessionKey: target.sessionKey }));
     window.history.replaceState({}, '', `/?${new URLSearchParams([['gateway', target.gateway], ['session', 'agent:another']])}`);
     try {
-      const fetchMock = unavailableGatewayFetch({ ...target, restHumanSendEnabled: true } as typeof target);
+      const fetchMock = unavailableGatewayFetch(target);
       vi.stubGlobal('fetch', fetchMock);
       vi.stubGlobal('WebSocket', InertWebSocket);
       render(<RuntimeEntry />);
@@ -172,7 +153,7 @@ describe('runtime-configured browser entry', () => {
     window.history.replaceState({}, '', `/${search}`);
     holdTabChatPerson(readPersonLink(search).person);
     try {
-      const fetchMock = unavailableGatewayFetch({ ...target, restHumanSendEnabled: true, readMarkerRoute: 'gateway-configured-user' } as typeof target);
+      const fetchMock = unavailableGatewayFetch({ ...target, readMarkerRoute: 'gateway-configured-user' } as typeof target);
       vi.stubGlobal('fetch', fetchMock);
       vi.stubGlobal('WebSocket', InertWebSocket);
       render(<RuntimeEntry />);
@@ -193,7 +174,7 @@ describe('runtime-configured browser entry', () => {
     window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'bo', displayName: 'Bo',
       gateway: target.gateway, sessionKey: target.sessionKey }));
     try {
-      vi.stubGlobal('fetch', unavailableGatewayFetch({ ...target, restHumanSendEnabled: true } as typeof target, 404, ['bo']));
+      vi.stubGlobal('fetch', unavailableGatewayFetch(target, 404, ['bo']));
       vi.stubGlobal('WebSocket', InertWebSocket);
       render(<RuntimeEntry />);
       expect(await screen.findByText(/Tightbeam answered “not found” when the user “bo” opened this conversation/)).toBeTruthy();
@@ -207,7 +188,7 @@ describe('runtime-configured browser entry', () => {
     window.localStorage.setItem('tightbeam-chat.person', JSON.stringify({ id: 'carol-33cc44', displayName: 'Carol',
       gateway: target.gateway, sessionKey: target.sessionKey }));
     try {
-      const fetchMock = unavailableGatewayFetch({ ...target, restHumanSendEnabled: true } as typeof target);
+      const fetchMock = unavailableGatewayFetch(target);
       vi.stubGlobal('fetch', fetchMock);
       vi.stubGlobal('WebSocket', InertWebSocket);
       render(<RuntimeEntry />);

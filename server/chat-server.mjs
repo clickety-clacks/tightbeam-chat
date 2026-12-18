@@ -183,18 +183,10 @@ function loadRuntimeConfig(environment) {
   const publicOrigin = canonicalOrigin(environment.CHAT_PUBLIC_ORIGIN);
   const configuredGateway = canonicalOrigin(environment.CHAT_DEFAULT_GATEWAY_ORIGIN);
   const gatewayMap = loadGatewayMap(environment, configuredGateway);
-  const restHumanSendEnabled = environment.CHAT_REST_HUMAN_SEND === '1';
   const workItemPillsEnabled = environment.CHAT_WORK_ITEM_PILLS !== '0';
   const scrollPinnedPromptsEnabled = environment.CHAT_SCROLL_PINNED_PROMPTS === '1';
   const longPromptClampEnabled = environment.CHAT_LONG_PROMPT_CLAMP !== '0';
   const tunerEnabled = environment.CHAT_TUNER === '1';
-  let markerDeviceToken = '';
-  if (!restHumanSendEnabled && typeof environment.CHAT_READ_MARKER_DEVICE_CREDENTIAL_FILE === 'string' &&
-      environment.CHAT_READ_MARKER_DEVICE_CREDENTIAL_FILE) {
-    try {
-      markerDeviceToken = fs.readFileSync(environment.CHAT_READ_MARKER_DEVICE_CREDENTIAL_FILE, 'utf8').trim();
-    } catch {}
-  }
   const gatewayOrigin = gatewayMap.valid && configuredGateway && gatewayMap.gateways.has(configuredGateway)
     ? configuredGateway
     : undefined;
@@ -208,16 +200,13 @@ function loadRuntimeConfig(environment) {
   const deviceId = gatewayOrigin && principalKey && sessionKey.trim()
     ? `chat_${crypto.createHash('sha256').update(`${gatewayOrigin}\0${principalKey}\0${sessionKey}`).digest('hex').slice(0, 24)}`
     : '';
-  const readMarkerRoute = !operatorPrincipalKey ? undefined
-    : restHumanSendEnabled ? 'gateway-configured-user'
-      : markerDeviceToken ? 'gateway-user-device' : undefined;
+  const readMarkerRoute = operatorPrincipalKey ? 'gateway-configured-user' : undefined;
   const configuredTarget = gatewayOrigin && sessionKey.trim()
     ? {
       gateway: gatewayOrigin,
       sessionKey,
       ...(principalKey ? { principalKey, deviceId } : {}),
       ...(readMarkerRoute ? { readMarkerRoute } : {}),
-      ...(restHumanSendEnabled ? { restHumanSendEnabled: true } : {}),
       ...(workItemPillsEnabled && principalKey ? { workItemPillsEnabled: true } : {}),
       ...(scrollPinnedPromptsEnabled ? { scrollPinnedPromptsEnabled: true } : {}),
       ...(longPromptClampEnabled ? { longPromptClampEnabled: true } : {}),
@@ -231,10 +220,8 @@ function loadRuntimeConfig(environment) {
     gatewayOrigin,
     gatewayMapValid: gatewayMap.valid,
     gateways: gatewayMap.gateways,
-    restHumanSendEnabled,
     workItemPillsEnabled,
     tunerEnabled,
-    markerDeviceToken,
     sessionKey,
     principalKey,
     deviceId,
@@ -260,14 +247,12 @@ export function headerChatUser(value) {
  * The service configuration a request acts under. A person from a per-person link
  * names their own Tightbeam user, which then stands in for the configured principal
  * in every Gateway request; the Gateway decides what that user may do. Without a
- * named user nothing changes. A user can be named only where posts carry it (REST
- * human send); a malformed or unusable name is refused rather than acting as the owner.
+ * named user nothing changes. A malformed or unusable name is refused rather than
+ * acting as the owner.
  */
 export function actingRuntime(runtime, supplied) {
   if (supplied === undefined) return runtime;
-  if (!chatUserId(supplied) || runtime.restHumanSendEnabled !== true) {
-    return undefined;
-  }
+  if (!chatUserId(supplied)) return undefined;
   return { ...runtime, principalKey: supplied, operatorPrincipalKey: supplied, configuredPrincipalKey: runtime.principalKey };
 }
 
@@ -801,11 +786,6 @@ export function parseServiceWebSocketTarget(rawUrl, runtime) {
       }
       return { path: '/ws/changes?protocolVersion=2', kind: 'changes', gatewayOrigin, sessionKey: sessionKeys[0] };
     }
-    if (request.pathname === '/__chat/ws' &&
-        request.searchParams.getAll('protocolVersion').length === 0 &&
-        !(runtime.restHumanSendEnabled && gatewayOrigin === runtime.gatewayOrigin)) {
-      return { path: '/ws', kind: 'human', gatewayOrigin, sessionKey: sessionKeys[0] };
-    }
     return undefined;
   } catch {
     return undefined;
@@ -1059,9 +1039,7 @@ function parseServiceAgentDispatchTarget(rawUrl, runtime) {
         [...request.searchParams.keys()].some((name) => name !== 'gateway')) return undefined;
     const gatewayOrigin = selectedGatewayOrigin(request.searchParams, runtime.gatewayOrigin);
     if (!gatewayOrigin) return undefined;
-    const gateway = runtime.gateways.get(gatewayOrigin);
-    const configuredGateway = runtime.gateways.get(runtime.gatewayOrigin);
-    if (!gateway || gateway !== configuredGateway) return undefined;
+    if (!runtime.gateways.has(gatewayOrigin)) return undefined;
     return { gatewayOrigin, path: '/agent/dispatch' };
   } catch {
     return undefined;
@@ -1222,25 +1200,16 @@ async function serviceAgentDispatch(request, response, runtime) {
     await serviceModelChoice(response, gateway, target.path, value, runtime);
     return;
   }
-  const useDeviceMarkerCredential = value.verb === 'read-marker-set' && !runtime.restHumanSendEnabled;
-  if (useDeviceMarkerCredential && (!runtime.markerDeviceToken || !runtime.operatorPrincipalKey)) {
-    jsonResponse(response, 404, { error: { code: 'not_found' } });
-    return;
-  }
-  const forwardedBody = useDeviceMarkerCredential
-    ? body
-    : Buffer.from(JSON.stringify({ ...value, asUser: runtime.principalKey }));
+  const forwardedBody = Buffer.from(JSON.stringify({ ...value, asUser: runtime.principalKey }));
 
   try {
     writeGatewayReply(response, await gatewayRequest(gateway, target.path, {
       method: 'POST',
       headers: {
-        ...(useDeviceMarkerCredential ? { authorization: `Bearer ${runtime.markerDeviceToken}` } : {}),
         'content-type': request.headers['content-type'] ?? 'application/json',
         'content-length': String(forwardedBody.length),
       },
       body: forwardedBody,
-      ...(useDeviceMarkerCredential ? { authorize: false } : {}),
     }));
   } catch {
     jsonResponse(response, 502, { error: { code: 'gateway_unavailable' } });
@@ -1316,10 +1285,6 @@ function proxyServiceWebSocket(request, socket, head, target, runtime, gateway) 
       asUser: runtime.principalKey,
       ...(target.sessionKey === undefined ? {} : { sessionKey: target.sessionKey }),
     };
-    if (target.kind === 'human') {
-      auth.deviceId = runtime.deviceId;
-      auth.subscriptions = ['chat'];
-    }
     remote.write(websocketClientTextFrame(auth));
     if (head.length) remote.write(head);
     socket.pipe(remote).pipe(socket);
@@ -1350,7 +1315,7 @@ function parseBridgeTarget(rawUrl) {
     if (forwarded.origin !== gateway || forwarded.username || forwarded.password || forwarded.hash) return undefined;
 
     const pathname = forwarded.pathname;
-    const websocket = pathname === '/ws' || pathname === '/ws/changes';
+    const websocket = pathname === '/ws/changes';
     const rest = pathname === '/version' || pathname === '/api/sessions' ||
       /^\/api\/sessions\/[^/]+(?:\/messages)?$/.test(pathname);
     if (!websocket && !rest) return undefined;
@@ -1534,8 +1499,7 @@ export function createChatServer({
   return http.createServer((request, response) => {
     const parsedRequest = new URL(request.url ?? '/', 'http://chat.invalid');
     if (parsedRequest.pathname === '/chat-config.json') {
-      const submitter = runtime.configuredTarget.restHumanSendEnabled === true
-        ? tailnetSubmitter(request.headers) : undefined;
+      const submitter = tailnetSubmitter(request.headers);
       writeJson(response, 200, {
         ...runtime.configuredTarget,
         ...(submitter ? { submitter } : {}),
@@ -1549,7 +1513,6 @@ export function createChatServer({
         sourceCommit: manifest.sourceCommit,
         gatewayCompatibility: {
           supportedVersions: manifest.gatewayCompatibility?.supportedVersions ?? [],
-          chatRestHumanSendEnabled: runtime.restHumanSendEnabled,
         },
       });
       return;

@@ -136,15 +136,15 @@ describe('per-person links', () => {
     // The link stays in the address, so a reload adopts it again.
     expect(window.location.search).toContain('person=alice-7f3c01');
     expect(window.localStorage.getItem(CHAT_PERSON_STORAGE_KEY)).toBeNull();
-    const host = browserHost({ ...configured, restHumanSendEnabled: true, readMarkerRoute: 'gateway-configured-user',
+    const host = browserHost({ ...configured, readMarkerRoute: 'gateway-configured-user',
       submitter: { identity: 'tailnet-login', displayName: 'Tailnet Name' } });
     expect(host.currentIdentity()).toMatchObject({ principalKey: 'alice-7f3c01',
       submitter: { identity: 'user:alice-7f3c01', displayName: 'Alice' } });
     expect(host.readMarkerOperatorPrincipalKey).toBe('alice-7f3c01');
   });
 
-  it('acts as the link person\'s own Tightbeam user with REST sends, ahead of tailnet attribution', () => {
-    const target = { ...configured, restHumanSendEnabled: true, readMarkerRoute: 'gateway-configured-user' as const,
+  it('acts as the link person\'s own Tightbeam user, ahead of tailnet attribution', () => {
+    const target = { ...configured, readMarkerRoute: 'gateway-configured-user' as const,
       submitter: { identity: 'tailnet-login', displayName: 'Tailnet Name' } };
     expect(browserHost(target).currentIdentity()).toMatchObject({ principalKey: 'owner',
       submitter: { identity: 'tailnet-login', displayName: 'Tailnet Name' } });
@@ -163,10 +163,6 @@ describe('per-person links', () => {
     // The person keeps their own read marker, never the owner's.
     expect(host.readMarkerRoute).toBe('gateway-configured-user');
     expect(host.readMarkerOperatorPrincipalKey).toBe('alice-7f3c01');
-    // Without REST the person cannot act as their user: no submitter travels and they keep no marker.
-    const withoutRest = browserHost({ ...configured, readMarkerRoute: 'gateway-configured-user' });
-    expect(withoutRest.currentIdentity()).toEqual({ principalKey: 'owner', deviceId: 'chat_abc123' });
-    expect(withoutRest.readMarkerRoute).toBeUndefined();
   });
 
   it('labels each person in the one shared conversation', () => {

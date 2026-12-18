@@ -193,8 +193,7 @@ export async function fetchEndedTurns(gateway: string, sessionKey: string):
 }
 
 /** Moves the shared read marker forward to `sequence`, never back, through Chat's existing routes. */
-export async function advanceSharedMarker(gateway: string, route: 'gateway-configured-user' | 'gateway-user-device',
-  userId: string, sessionKey: string, sequence: number): Promise<void> {
+export async function advanceSharedMarker(gateway: string, userId: string, sessionKey: string, sequence: number): Promise<void> {
   const scopeKey = `${sessionKey}:session-read-position`;
   for (let attempt = 0; attempt < 3; attempt++) {
     const read = await fetch(`/__chat/api/read-markers/${encodeURIComponent(scopeKey)}?${new URLSearchParams({ gateway })}`,
@@ -205,7 +204,7 @@ export async function advanceSharedMarker(gateway: string, route: 'gateway-confi
     if (current !== null && current >= sequence) return;
     const write = await fetch(`/__chat/agent/dispatch?${new URLSearchParams({ gateway })}`, {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ verb: 'read-marker-set', ...(route === 'gateway-configured-user' ? { asUser: userId } : {}),
+      body: JSON.stringify({ verb: 'read-marker-set', asUser: userId,
         params: { scopeKey, marker: String(sequence), expectedCurrent: current === null ? null : String(current) } }),
     });
     if (write.ok) return;

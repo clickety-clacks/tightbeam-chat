@@ -17,7 +17,7 @@ function tunerAdapter(target: ChatTarget, observer: { current: ChatObserver }): 
   const host = browserHost(target);
   const origin = window.location.origin;
   const { transport, profile } = createPublic019Transport({
-    baseUrl: `${origin}/__chat`, targetGateway: target.gateway, restHumanSendEnabled: target.restHumanSendEnabled, host,
+    baseUrl: `${origin}/__chat`, targetGateway: target.gateway, host,
   });
   const base = createTightbeamAdapter(transport, profile);
   return {
@@ -49,9 +49,9 @@ export function ChatPane({ target, observer, connectionDetails }: {
   useEffect(() => { observerRef.current = observer; }, [observer]);
   const adapter = useMemo(() => tunerAdapter(target, observerRef),
     // A new conversation gets its own connection, as on the root page.
-    [target.gateway, target.sessionKey, target.principalKey, target.deviceId, target.restHumanSendEnabled]);
+    [target.gateway, target.sessionKey, target.principalKey, target.deviceId]);
   return <TightbeamChat key={target.sessionKey} sessionKey={target.sessionKey} adapter={adapter}
-    submitterAttributionEnabled={target.restHumanSendEnabled === true}
+    submitterAttributionEnabled
     scrollPinnedPrompts={target.scrollPinnedPromptsEnabled === true}
     longPromptClamp={target.longPromptClampEnabled === true}
     connectionDetails={connectionDetails} />;

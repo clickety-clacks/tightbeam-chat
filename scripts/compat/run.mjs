@@ -28,7 +28,6 @@ const MODEL = 'compat-fixture';
 const REPLY = 'compatibility fixture reply';
 const CHAT = 'http://127.0.0.1:4178';
 const USER = 'compat-owner';
-const DEVICE = 'compat-device';
 const children = [];
 const steps = [];
 const log = name => fs.openSync(path.join(outDir, name), 'a');
@@ -86,39 +85,22 @@ async function assertScratch() {
   }
 }
 
-// The first device of an empty scratch org becomes its admin user.
-async function pair() {
-  const socket = new WebSocket(`${GATEWAY.replace('http', 'ws')}/ws`);
-  const result = await new Promise((resolve, reject) => {
-    socket.onopen = () => socket.send(JSON.stringify({ type: 'pair_request', protocolVersion: 1, deviceId: DEVICE,
-      claimedName: USER, deviceInfo: { platform: 'test', model: 'compat' } }));
-    socket.onmessage = event => { const frame = JSON.parse(event.data); if (frame.type === 'pair_result') resolve(frame); };
-    setTimeout(() => reject(new Error('pairing timed out')), 20_000).unref();
-  });
-  socket.close();
-  if (!result.success) throw new Error(`pairing failed: ${result.reason}`);
-  return result.token;
-}
+// On an empty local org, add-user with no selected user makes the first user, an admin.
+const addFirstUser = () => run(path.join(packageDir, 'tightbeam/bin/tightbeam'), ['add-user', USER, '--admin'],
+  { env: cliEnv, cwd: work, encoding: 'utf8', timeout: 120_000 });
 
-// History as the reader's own prompts, which Chat always shows, sent the way a client sends them.
-async function seedHistory(token, sessionKey) {
-  const socket = new WebSocket(`${GATEWAY.replace('http', 'ws')}/ws`);
-  await new Promise((resolve, reject) => {
-    socket.onopen = () => socket.send(JSON.stringify({ type: 'auth', protocolVersion: 1, deviceId: DEVICE, token,
-      subscriptions: ['chat'] }));
-    socket.onmessage = event => {
-      const frame = JSON.parse(event.data);
-      if (frame.type === 'auth_result') { if (frame.success) resolve(); else reject(new Error('seed sign-in failed')); }
-    };
-    setTimeout(() => reject(new Error('seed sign-in timed out')), 20_000).unref();
-  });
+// History as the reader's own prompts, which Chat always shows, sent through Chat's REST route as Chat sends them.
+async function seedHistory(sessionKey) {
+  const { deviceId } = await (await fetch(`${CHAT}/chat-config.json`)).json();
   for (let i = 1; i <= 30; i++) {
-    socket.send(JSON.stringify({ type: 'message', id: `c_${crypto.randomUUID()}`, sessionKey,
-      content: `history seed ${i} end` }));
+    const response = await fetch(`${CHAT}/__chat/agent/dispatch`, { method: 'POST',
+      headers: { origin: CHAT, 'content-type': 'application/json' },
+      body: JSON.stringify({ verb: 'post', sessionKey, params: { clientMessageId: `c_${crypto.randomUUID()}`,
+        deviceId, content: `history seed ${i} end`, attachments: [] } }) });
+    if (!response.ok) throw new Error(`seed post ${i} failed: HTTP ${response.status} ${await response.text()}`);
     await delay(1200);
   }
   await delay(20_000);
-  socket.close();
 }
 
 // Headless Chrome over the DevTools protocol.
@@ -199,11 +181,10 @@ let passed = false;
 try {
   await new Promise(resolve => provider.listen(25502, '127.0.0.1', resolve));
   let sessionKey;
-  let token;
   await step('start', async () => {
     const reported = await startGateway();
     if (reported.version !== version) throw new Error(`package reports ${reported.version}, expected ${version}`);
-    token = await pair();
+    await addFirstUser();
     await assertScratch();
     await cli('onboard', 'local-openai', '--name', 'compat-local', '--endpoint', 'http://127.0.0.1:25502/v1');
     // The model catalog takes a moment, and the first session installs the adapters.
@@ -211,14 +192,14 @@ try {
       '--archetype', 'default', '--host', os.hostname(), '--harness', 'pi', '--model', `compat-local/${MODEL}`,
       '--effort', 'off', '--key', 'compat-spawn')).sessionKey, 300_000, 'session');
   });
-  // More than one history page (50 rows) before Chat first loads.
-  await step('seed', () => seedHistory(token, sessionKey));
   fs.writeFileSync(path.join(root, 'map.json'),
     JSON.stringify({ version: 1, gateways: [{ origin: GATEWAY, baseDir: base }] }));
   start(process.execPath, ['server/chat-server.mjs'], { cwd: chatDir, env: { HOME: chatHome, PATH: gatewayEnv.PATH,
     CHAT_PUBLIC_ORIGIN: CHAT, CHAT_GATEWAY_MAP_FILE: path.join(root, 'map.json'), CHAT_DEFAULT_GATEWAY_ORIGIN: GATEWAY,
     CHAT_DEFAULT_SESSION_KEY: sessionKey, CHAT_DEFAULT_PRINCIPAL_KEY: USER } }, 'chat.log');
   await until(async () => (await fetch(`${CHAT}/__chat/version`)).ok, 30_000, 'Chat server');
+  // More than one history page (50 rows) before Chat first loads.
+  await step('seed', () => seedHistory(sessionKey));
   await openBrowser();
   await step('sign-in-and-load', load);
   await step('send-and-receive', () => sendAndReceive('compatibility send one'));
