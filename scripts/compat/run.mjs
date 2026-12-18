@@ -19,8 +19,8 @@ const [packageDir, chatDir, outDir, version] = process.argv.slice(2).map((value,
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-compat-'));
 const [base, home, chatHome] = ['base', 'home', 'chat-home'].map(name => path.join(root, name));
 // The packaged CLI takes its org from a .tightbeam-session above its working directory before it reads
-// TIGHTBEAM_BASE_DIR. So the CLI and Gateway run from a directory inside the scratch root, and the search
-// for a session file stops there: run from inside an agent's workdir, they still reach only this org.
+// TIGHTBEAM_BASE_DIR. So the CLI and Gateway run from a directory inside the scratch root, and the CLI's
+// search for a session file stops there: run from inside an agent's workdir, they still reach only this org.
 const work = path.join(root, 'work');
 for (const dir of [base, home, chatHome, work, outDir]) fs.mkdirSync(dir, { recursive: true });
 const GATEWAY = 'http://127.0.0.1:25501';
@@ -66,8 +66,9 @@ const provider = http.createServer(async (request, response) => {
 });
 
 const gatewayEnv = { HOME: home, LANG: 'C.UTF-8', TIGHTBEAM_BASE_DIR: base, TIGHTBEAM_PORT: '25501',
-  TIGHTBEAM_SESSION_DISCOVERY_ROOT: work, PATH: [process.env.COMPAT_TOOLS_BIN, path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin']
+  PATH: [process.env.COMPAT_TOOLS_BIN, path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin']
     .filter(Boolean).join(':') };
+const cliEnv = { ...gatewayEnv, TIGHTBEAM_SESSION_DISCOVERY_ROOT: work };
 const gatewayBin = path.join(packageDir, 'tightbeam/bin/tightbeam-gateway');
 let gateway;
 const startGateway = async () => {
@@ -76,7 +77,7 @@ const startGateway = async () => {
 };
 const stopGateway = () => run(gatewayBin, ['stop'], { env: gatewayEnv, cwd: work, timeout: 60_000 });
 const cli = async (...args) => (await run(path.join(packageDir, 'tightbeam/bin/tightbeam'), [...args, '--as-user', USER],
-  { env: gatewayEnv, cwd: work, encoding: 'utf8', timeout: 120_000 })).stdout;
+  { env: cliEnv, cwd: work, encoding: 'utf8', timeout: 120_000 })).stdout;
 
 // The first device of an empty scratch org becomes its admin user.
 async function pair() {
