@@ -39,6 +39,21 @@ npm run build
 
 `npm run build` emits the component library into `dist`. It does not build or deploy the example server. This repository is not published to npm.
 
+## Tuner on the web
+
+With `CHAT_TUNER=1`, the Chat server also serves Tuner at `/tuner`: the configured Chat user's agents beside one conversation, like the desktop and iPad Tuner apps. The flag is off by default; see [feature flags](docs/feature-flags.md). The conversation pane is this repository's Chat component, connected the same way as the root page, which stays unchanged.
+
+- **Sidebar.** Replies, Recent and Agents are collapsible sections with count pills, and each section's open state is remembered. Agents is the tree of active agents under their current parents; branches collapse. Each row shows the agent's name and, under it, the logo of the company that makes the harness it runs on now, then its archetype, model and effort. The name filter matches all query words in any order and keeps a match's ancestors visible as grey context; the archetype menu filters by one or more archetypes. Counts follow the filters.
+- **Live list.** The last list shows at once from the browser's storage and is then read again. Agents appear and disappear as they are created and retired. While the list loads a spinner shows beside Agents; if it fails, a warning icon there opens the error text with a Copy button.
+- **Replies.** A conversation enters Replies when a reply arrives while this browser is not showing it, or while a prompt sent from this browser waits for its reply (with a spinner, also shown in Recent and the tree). The conversation on screen is left out of this browser's Replies. Reading a conversation on any device clears it, through the shared read markers; each row's x dismisses it. Replies and spinners survive a reload and are caught up as soon as the change connection opens.
+- **Recent.** The last ten chosen agents; one still waiting for a reply stays listed past ten. Each row's x removes it.
+- **Spotlight.** Ctrl+Space, Cmd+K, or Ctrl+K outside the conversation searches every active agent. Ctrl+\\ toggles the sidebar and Ctrl+/ focuses its filter. The sidebar toggle floats over the conversation and its state is remembered.
+- **Narrow windows.** Below 760 px the sidebar is a drawer over the conversation that closes when you choose an agent.
+- **Status dot.** Chat's status dot opens the connection details, where Tuner shows the agent's harness with its maker's logo, model and effort; Reconnect appears when Chat is not connected.
+- The selected conversation is in the address (`/tuner?session=<session key>`), so reloads and links keep it. Colours follow the system's light or dark appearance with the shared Nordic palette.
+
+Tuner's server routes are listed in [the private server notes](docs/private-server-release.md). `scripts/compat/tuner.mjs` checks all of this in headless Chrome against a published Tightbeam on a scratch base, with the flag off and on, and keeps screenshots; the compatibility workflow runs it.
+
 ## Embed one selected session
 
 ```tsx

@@ -304,3 +304,7 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+## Harness maker logos in Tuner
+
+`examples/tuner/maker-*.svg` are the Anthropic, OpenAI, Google and Earendil marks, copied from the Tightbeam Tuner apps, where they identify the company that makes an agent's harness. They are trademarks of their owners, used only to name those companies, and are not covered by this repository's license.

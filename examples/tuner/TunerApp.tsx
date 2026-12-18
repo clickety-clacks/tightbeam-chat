@@ -1,0 +1,473 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import type { ConnectionDetailRow } from '../../src';
+import { loadConfiguredChatTarget, type ChatTarget } from '../entry';
+import { ChatPane, type ChatObserver } from './ChatPane';
+import { advanceSharedMarker, fetchMarkers, fetchRecentMessages, fetchSequences, followChanges, type FeedEvent } from './feed';
+import { MakerLogo, harnessMaker } from './MakerLogo';
+import { acceptPrompt, notePrompt, applyMarker, applyMessage, dismiss, emptyReplies, failPrompt, hasUnread, isWaiting, markSeen,
+  repliesFrom, repliesOrder, waitingSessions, type RepliesState } from './replies';
+import { agentCaption, agentTree, applySessionChange, fetchRoster, nameMatches, rosterFrom, type TunerAgent } from './roster';
+
+const RECENT_LIMIT = 10;
+const NARROW_QUERY = '(max-width: 760px)';
+const UI_KEY = 'tightbeam-tuner.ui';
+const RECENT_KEY = 'tightbeam-tuner.recent';
+const ROSTER_KEY = 'tightbeam-tuner.roster';
+const REPLIES_KEY = 'tightbeam-tuner.replies';
+
+type SectionName = 'replies' | 'recent' | 'agents';
+interface UiState {
+  readonly sidebarOpen: boolean;
+  readonly sections: Record<SectionName, boolean>;
+  readonly collapsed: readonly string[];
+  readonly archetypes: readonly string[];
+}
+const defaultUi: UiState = { sidebarOpen: true, sections: { replies: true, recent: true, agents: true }, collapsed: [], archetypes: [] };
+
+function readStored<T>(key: string, decode: (value: unknown) => T | undefined): T | undefined {
+  try {
+    const text = window.localStorage.getItem(key);
+    return text === null ? undefined : decode(JSON.parse(text));
+  } catch { return undefined; }
+}
+function writeStored(key: string, value: unknown) {
+  try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* Storage is optional. */ }
+}
+const uiFrom = (value: unknown): UiState | undefined => {
+  if (!value || typeof value !== 'object') return undefined;
+  const row = value as Partial<UiState>;
+  return { sidebarOpen: row.sidebarOpen !== false,
+    sections: { ...defaultUi.sections, ...(row.sections && typeof row.sections === 'object' ? row.sections : {}) },
+    collapsed: Array.isArray(row.collapsed) ? row.collapsed.filter(item => typeof item === 'string') : [],
+    archetypes: Array.isArray(row.archetypes) ? row.archetypes.filter(item => typeof item === 'string') : [] };
+};
+const stringList = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined;
+
+function selectedFromLocation(): string | undefined {
+  const values = new URLSearchParams(window.location.search).getAll('session');
+  return values.length === 1 && values[0].trim() ? values[0] : undefined;
+}
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const list = window.matchMedia(query);
+    const update = () => setMatches(list.matches);
+    list.addEventListener('change', update);
+    return () => list.removeEventListener('change', update);
+  }, [query]);
+  return matches;
+}
+
+/** Loads the Chat service's configured identity, then shows Tuner for it. */
+export function TunerApp() {
+  const [config, setConfig] = useState<{ target?: ChatTarget; error?: string }>({});
+  useEffect(() => {
+    const controller = new AbortController();
+    loadConfiguredChatTarget(fetch, controller.signal).then(target => setConfig({ target }),
+      (error: unknown) => setConfig({ error: error instanceof Error ? error.message : 'The Chat configuration could not be loaded.' }));
+    return () => controller.abort();
+  }, []);
+  if (config.error) return <main className="tuner-state" role="alert"><p>Tuner could not start.</p><p>{config.error}</p></main>;
+  if (!config.target) return <main className="tuner-state" aria-busy="true"><span className="tuner-spinner" aria-label="Loading" /></main>;
+  return <Tuner configured={config.target} />;
+}
+
+function Tuner({ configured }: { readonly configured: ChatTarget }) {
+  const scope = `${configured.gateway}\u0000${configured.principalKey}`;
+  const narrow = useMediaQuery(NARROW_QUERY);
+  const [ui, setUi] = useState<UiState>(() => readStored(UI_KEY, uiFrom) ?? defaultUi);
+  const [selected, setSelected] = useState<string | undefined>(selectedFromLocation);
+  const [drawerOpen, setDrawerOpen] = useState(() => !selectedFromLocation());
+  const [agents, setAgents] = useState<readonly TunerAgent[]>(() =>
+    readStored(`${ROSTER_KEY}:${scope}`, rosterFrom)?.agents ?? []);
+  const [loading, setLoading] = useState(true);
+  const [rosterError, setRosterError] = useState<string>();
+  const [errorOpen, setErrorOpen] = useState(false);
+  const [recent, setRecent] = useState<readonly string[]>(() => readStored(`${RECENT_KEY}:${scope}`, stringList) ?? []);
+  const [replies, setReplies] = useState<RepliesState>(() => readStored(`${REPLIES_KEY}:${scope}`, repliesFrom) ?? emptyReplies());
+  const [query, setQuery] = useState('');
+  const [spotlightOpen, setSpotlightOpen] = useState(() => !selectedFromLocation() && !window.matchMedia(NARROW_QUERY).matches);
+  const [archetypeMenuOpen, setArchetypeMenuOpen] = useState(false);
+  const filterInput = useRef<HTMLInputElement>(null);
+  const repliesRef = useRef(replies);
+  repliesRef.current = replies;
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
+  const recentRef = useRef(recent);
+  recentRef.current = recent;
+  // The conversation this browser shows right now; its replies are read as they arrive.
+  const shown = selected && document.visibilityState === 'visible' && (!narrow || !drawerOpen) ? selected : undefined;
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+
+  useEffect(() => writeStored(UI_KEY, ui), [ui]);
+  useEffect(() => writeStored(`${RECENT_KEY}:${scope}`, recent), [recent, scope]);
+  useEffect(() => {
+    const timer = setTimeout(() => writeStored(`${REPLIES_KEY}:${scope}`, replies), 200);
+    return () => clearTimeout(timer);
+  }, [replies, scope]);
+  useEffect(() => { if (agents.length) writeStored(`${ROSTER_KEY}:${scope}`, { agents, incompleteCount: 0 }); }, [agents, scope]);
+
+  const updateReplies = useCallback((change: (state: RepliesState) => RepliesState) => setReplies(state => change(state)), []);
+
+  // The agent list: the cached copy shows at once and every read replaces it.
+  const rosterRead = useRef<AbortController | undefined>(undefined);
+  const refreshRoster = useCallback(() => {
+    rosterRead.current?.abort();
+    const controller = new AbortController();
+    rosterRead.current = controller;
+    setLoading(true);
+    fetchRoster(configured.gateway, controller.signal).then(roster => {
+      if (controller.signal.aborted) return;
+      setAgents(roster.agents);
+      setRosterError(undefined);
+      setLoading(false);
+    }, (error: unknown) => {
+      if (controller.signal.aborted) return;
+      setRosterError(error instanceof Error ? error.message : String(error));
+      setLoading(false);
+    });
+  }, [configured.gateway]);
+  useEffect(() => { refreshRoster(); return () => rosterRead.current?.abort(); }, [refreshRoster]);
+
+  // Catch up after the change connection (re)opens: markers, then the conversations that may have moved.
+  const catchUp = useCallback(async () => {
+    const gateway = configured.gateway;
+    const user = configured.principalKey;
+    try {
+      const markers = await fetchMarkers(gateway);
+      updateReplies(state => markers.reduce((next, marker) => applyMarker(next, marker, user), state));
+    } catch { /* Markers stay as last known. */ }
+    let sequences: Record<string, number> | undefined;
+    try { sequences = await fetchSequences(gateway); } catch { /* Older Gateways have no sequence list. */ }
+    const state = repliesRef.current;
+    const listed = new Set(agentsRef.current.map(agent => agent.sessionKey));
+    const keys = new Set<string>([...waitingSessions(state)]);
+    if (sequences && state.watermarks) {
+      for (const [key, seq] of Object.entries(sequences)) if (seq > (state.watermarks[key] ?? 0)) keys.add(key);
+    }
+    for (const key of recentRef.current.slice(0, 8)) keys.add(key);
+    const wanted = [...keys].filter(key => listed.size === 0 || listed.has(key));
+    if (sequences && !state.watermarks) updateReplies(next => ({ ...next, watermarks: { ...sequences } }));
+    const queue = [...wanted];
+    const worker = async () => {
+      for (let key = queue.shift(); key !== undefined; key = queue.shift()) {
+        try {
+          const messages = await fetchRecentMessages(gateway, key);
+          const seq = sequences?.[key];
+          updateReplies(next => {
+            let result = messages.reduce((acc, message) => applyMessage(acc, message, shownRef.current), next);
+            if (seq !== undefined) result = { ...result, watermarks: { ...result.watermarks, [key]: seq } };
+            return result;
+          });
+        } catch { /* Tried again at the next catch-up. */ }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+  }, [configured.gateway, configured.principalKey, updateReplies]);
+
+  useEffect(() => {
+    let rosterTimer: ReturnType<typeof setTimeout> | undefined;
+    const stop = followChanges(configured.gateway, (event: FeedEvent) => {
+      switch (event.kind) {
+        case 'ready':
+          if (event.reconnect) refreshRoster();
+          void catchUp();
+          break;
+        case 'message':
+          updateReplies(state => applyMessage(state, event.message, shownRef.current));
+          break;
+        case 'marker':
+          updateReplies(state => applyMarker(state, event.marker, configured.principalKey));
+          break;
+        case 'session':
+          setAgents(list => applySessionChange(list, event.change, event.payload, event.sessionKey));
+          // A new agent's parent is settled by the full list.
+          if (event.spawned) { if (rosterTimer) clearTimeout(rosterTimer); rosterTimer = setTimeout(refreshRoster, 500); }
+          break;
+        default:
+      }
+    });
+    return () => { stop(); if (rosterTimer) clearTimeout(rosterTimer); };
+  }, [configured.gateway, configured.principalKey, catchUp, refreshRoster, updateReplies]);
+
+  // Seeing a conversation marks its newest reply read on this browser.
+  useEffect(() => { if (shown) updateReplies(state => markSeen(state, shown)); }, [shown, replies.latestReply[shown ?? ''], updateReplies]);
+  useEffect(() => {
+    const visible = () => setReplies(state => ({ ...state }));
+    document.addEventListener('visibilitychange', visible);
+    return () => document.removeEventListener('visibilitychange', visible);
+  }, []);
+
+  const select = useCallback((key: string, history: 'push' | 'none' = 'push') => {
+    setSelected(key);
+    setRecent(list => [key, ...list.filter(item => item !== key)]);
+    setDrawerOpen(false);
+    setSpotlightOpen(false);
+    if (history === 'push' && selectedFromLocation() !== key) {
+      const url = new URL(window.location.href);
+      url.search = new URLSearchParams({ session: key }).toString();
+      window.history.pushState(null, '', url);
+    }
+  }, []);
+  useEffect(() => {
+    const pop = () => { const key = selectedFromLocation(); setSelected(key); if (key) setRecent(list => [key, ...list.filter(item => item !== key)]); };
+    window.addEventListener('popstate', pop);
+    return () => window.removeEventListener('popstate', pop);
+  }, []);
+  useEffect(() => { if (selected) setRecent(list => list[0] === selected ? list : [selected, ...list.filter(item => item !== selected)]); }, []);
+
+  const toggleSidebar = useCallback(() => {
+    if (window.matchMedia(NARROW_QUERY).matches) setDrawerOpen(open => !open);
+    else setUi(state => ({ ...state, sidebarOpen: !state.sidebarOpen }));
+  }, []);
+  const sidebarVisible = narrow ? drawerOpen : ui.sidebarOpen;
+
+  // Shortcuts: Spotlight, the sidebar and its filter.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const inChat = event.target instanceof Element && Boolean(event.target.closest('.tuner-chat'));
+      const key = event.key.toLowerCase();
+      const spotlight = (event.metaKey && !event.ctrlKey && key === 'k') ||
+        (event.ctrlKey && !event.metaKey && (event.code === 'Space' || (key === 'k' && !inChat)));
+      if (spotlight && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        setSpotlightOpen(open => !open);
+      } else if (event.ctrlKey && !event.metaKey && !event.altKey && key === '\\') {
+        event.preventDefault();
+        toggleSidebar();
+      } else if (event.ctrlKey && !event.metaKey && !event.altKey && key === '/') {
+        event.preventDefault();
+        if (window.matchMedia(NARROW_QUERY).matches) setDrawerOpen(true);
+        else setUi(state => ({ ...state, sidebarOpen: true }));
+        setTimeout(() => filterInput.current?.focus(), 0);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [toggleSidebar]);
+
+  const observer = useMemo<ChatObserver>(() => ({
+    onSendStarted: (key, cid) => updateReplies(state => notePrompt(state, key, cid)),
+    onSendAccepted: (key, cid) => updateReplies(state => acceptPrompt(state, key, cid)),
+    onSendFailed: (_key, cid) => updateReplies(state => failPrompt(state, cid)),
+  }), [updateReplies]);
+
+  const dismissReply = useCallback((key: string) => {
+    const reply = repliesRef.current.latestReply[key];
+    updateReplies(state => dismiss(state, key));
+    if (reply !== undefined && configured.readMarkerRoute) {
+      void advanceSharedMarker(configured.gateway, configured.readMarkerRoute, configured.principalKey, key, reply).catch(() => {});
+    }
+  }, [configured.gateway, configured.principalKey, configured.readMarkerRoute, updateReplies]);
+
+  // Filters apply to every section; counts follow them.
+  const archetypes = useMemo(() => [...new Set(agents.map(agent => agent.archetype ?? 'unknown'))].sort(), [agents]);
+  const chosenArchetypes = useMemo(() => new Set(ui.archetypes.filter(item => archetypes.includes(item))), [ui.archetypes, archetypes]);
+  const filtering = query.trim() !== '' || chosenArchetypes.size > 0;
+  const matches = useCallback((agent: TunerAgent) => nameMatches(agent, query) &&
+    (chosenArchetypes.size === 0 || chosenArchetypes.has(agent.archetype ?? 'unknown')), [query, chosenArchetypes]);
+  const byKey = useMemo(() => new Map(agents.map(agent => [agent.sessionKey, agent])), [agents]);
+  const collapsed = useMemo(() => new Set(ui.collapsed), [ui.collapsed]);
+  const tree = useMemo(() => agentTree(agents, matches, filtering, collapsed), [agents, matches, filtering, collapsed]);
+  const agentCount = filtering ? agents.filter(matches).length : agents.length;
+  const repliesRows = useMemo(() => repliesOrder(replies, agents.map(agent => agent.sessionKey))
+    .filter(key => key !== shown).map(key => byKey.get(key)!).filter(matches), [replies, agents, byKey, shown, matches]);
+  const recentRows = useMemo(() => {
+    const listed = recent.filter(key => byKey.has(key));
+    const visible = listed.slice(0, RECENT_LIMIT);
+    const extra = listed.slice(RECENT_LIMIT).filter(key => isWaiting(replies, key));
+    return [...visible, ...extra].map(key => byKey.get(key)!).filter(matches);
+  }, [recent, byKey, replies, matches]);
+
+  const selectedAgent = selected ? byKey.get(selected) : undefined;
+  const target = useMemo<ChatTarget | undefined>(() => selected ? { ...configured, sessionKey: selected } : undefined,
+    [configured, selected]);
+  const connectionDetails = useMemo<ConnectionDetailRow[] | undefined>(() => selectedAgent ? [
+    { label: 'Harness', value: <span className="tuner-detail-harness"><MakerLogo harness={selectedAgent.harness} />
+      {selectedAgent.harness ?? 'Unavailable'}{harnessMaker(selectedAgent.harness) ? ` (${harnessMaker(selectedAgent.harness)!.name})` : ''}</span> },
+    { label: 'Model', value: selectedAgent.model ?? 'Unavailable' },
+    { label: 'Effort', value: selectedAgent.effort ?? 'Unavailable' },
+  ] : undefined, [selectedAgent]);
+
+  const setSection = (name: SectionName) => setUi(state => ({ ...state, sections: { ...state.sections, [name]: !state.sections[name] } }));
+  const toggleBranch = (key: string) => setUi(state => ({ ...state,
+    collapsed: state.collapsed.includes(key) ? state.collapsed.filter(item => item !== key) : [...state.collapsed, key] }));
+  const toggleArchetype = (name: string) => setUi(state => ({ ...state,
+    archetypes: state.archetypes.includes(name) ? state.archetypes.filter(item => item !== name) : [...state.archetypes, name] }));
+
+  const row = (agent: TunerAgent, extra?: { readonly depth?: number; readonly context?: boolean; readonly branch?: ReactNode;
+    readonly remove?: { readonly label: string; readonly run: () => void }; readonly unread?: boolean }) =>
+    <AgentRow key={agent.sessionKey} agent={agent} selected={agent.sessionKey === selected} waiting={isWaiting(replies, agent.sessionKey)}
+      onSelect={() => select(agent.sessionKey)} {...extra} />;
+
+  return <div className={`tuner ${narrow ? 'tuner-narrow' : 'tuner-wide'} ${sidebarVisible ? 'tuner-sidebar-open' : 'tuner-sidebar-closed'}`}>
+    <aside className="tuner-sidebar" aria-label="Agents" aria-hidden={!sidebarVisible} inert={!sidebarVisible}>
+      <div className="tuner-sidebar-tools">
+        <label className="tuner-filter">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
+          <input ref={filterInput} type="search" placeholder="Filter agents" aria-label="Filter agents by name" value={query}
+            onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setQuery(''); }} />
+        </label>
+        <div className="tuner-archetype">
+          <button type="button" className={`tuner-icon-button ${chosenArchetypes.size ? 'tuner-active' : ''}`}
+            aria-label={chosenArchetypes.size ? `Archetype filter: ${[...chosenArchetypes].join(', ')}` : 'Filter by archetype'}
+            aria-expanded={archetypeMenuOpen} onClick={() => setArchetypeMenuOpen(open => !open)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4" /></svg>
+          </button>
+          {archetypeMenuOpen && <>
+            <div className="tuner-menu-scrim" onClick={() => setArchetypeMenuOpen(false)} />
+            <div className="tuner-menu" role="group" aria-label="Archetypes"
+              onKeyDown={event => { if (event.key === 'Escape') setArchetypeMenuOpen(false); }}>
+              <button type="button" className="tuner-menu-item" onClick={() => setUi(state => ({ ...state, archetypes: [] }))}
+                aria-pressed={chosenArchetypes.size === 0}>All archetypes</button>
+              {archetypes.map(name => <button key={name} type="button" className="tuner-menu-item" aria-pressed={chosenArchetypes.has(name)}
+                onClick={() => toggleArchetype(name)}>{name}</button>)}
+            </div>
+          </>}
+        </div>
+      </div>
+      <div className="tuner-sections">
+        <Section name="Replies" count={repliesRows.length} open={ui.sections.replies} onToggle={() => setSection('replies')}>
+          {repliesRows.map(agent => row(agent, { unread: hasUnread(replies, agent.sessionKey),
+            remove: { label: `Dismiss ${agent.displayName} from Replies`, run: () => dismissReply(agent.sessionKey) } }))}
+        </Section>
+        <Section name="Recent" count={recentRows.length} open={ui.sections.recent} onToggle={() => setSection('recent')}>
+          {recentRows.map(agent => row(agent, {
+            remove: { label: `Remove ${agent.displayName} from Recent`, run: () => setRecent(list => list.filter(key => key !== agent.sessionKey)) } }))}
+        </Section>
+        <Section name="Agents" count={agentCount} open={ui.sections.agents} onToggle={() => setSection('agents')}
+          status={loading ? <span className="tuner-spinner tuner-title-spinner" role="status" aria-label="Loading agents" />
+            : rosterError ? <button type="button" className="tuner-warning" aria-label="Agents could not be loaded. Show the error"
+              onClick={() => setErrorOpen(true)}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20.5H2Z" /><path d="M12 10v4.5M12 17.4v.1" /></svg>
+            </button> : undefined}>
+          {tree.map(item => row(item.agent, { depth: item.depth, context: item.context,
+            branch: item.hasChildren ? <button type="button" className={`tuner-branch ${item.expanded ? 'tuner-expanded' : ''}`}
+              aria-label={`${item.expanded ? 'Collapse' : 'Expand'} ${item.agent.displayName}`} aria-expanded={item.expanded}
+              disabled={filtering} onClick={event => { event.stopPropagation(); toggleBranch(item.agent.sessionKey); }}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button> : undefined }))}
+        </Section>
+      </div>
+    </aside>
+    {narrow && <div className="tuner-scrim" aria-hidden="true" onClick={() => setDrawerOpen(false)} />}
+    <main className="tuner-chat" aria-label="Conversation">
+      <div className="tuner-chrome">
+        <button type="button" className="tuner-glass-button" onClick={toggleSidebar}
+          aria-label={sidebarVisible ? 'Hide agents' : 'Show agents'} aria-expanded={sidebarVisible}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3" /><path d="M9.5 4.5v15" /></svg>
+        </button>
+        <button type="button" className="tuner-glass-button" onClick={() => setSpotlightOpen(true)} aria-label="Find an agent">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
+        </button>
+      </div>
+      {target ? <ChatPane target={target} observer={observer} connectionDetails={connectionDetails} />
+        : <div className="tuner-empty"><p>Choose an agent to open its conversation.</p></div>}
+    </main>
+    {spotlightOpen && <Spotlight agents={agents} onClose={() => setSpotlightOpen(false)} onSelect={key => select(key)} />}
+    {errorOpen && rosterError && <ErrorDialog text={rosterError} onClose={() => setErrorOpen(false)} onRetry={() => { setErrorOpen(false); refreshRoster(); }} />}
+  </div>;
+}
+
+function Section({ name, count, open, onToggle, status, children }: {
+  readonly name: string; readonly count: number; readonly open: boolean; readonly onToggle: () => void;
+  readonly status?: ReactNode; readonly children: ReactNode;
+}) {
+  const id = `tuner-section-${name.toLowerCase()}`;
+  return <section className={`tuner-section ${open ? 'tuner-section-open' : ''}`} aria-labelledby={`${id}-title`}>
+    <div className="tuner-section-header">
+      <button type="button" id={`${id}-title`} className="tuner-section-title" aria-expanded={open} aria-controls={id} onClick={onToggle}>
+        <svg className="tuner-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+        <span>{name}</span>
+        <span className="tuner-count" aria-label={`${count} ${count === 1 ? 'agent' : 'agents'}`}>{count}</span>
+      </button>
+      {status}
+    </div>
+    <div className="tuner-section-body" id={id} aria-hidden={!open} inert={!open}>
+      <div className="tuner-section-rows" role="list">{children}</div>
+    </div>
+  </section>;
+}
+
+function AgentRow({ agent, selected, waiting, unread, depth = 0, context, branch, remove, onSelect }: {
+  readonly agent: TunerAgent; readonly selected: boolean; readonly waiting: boolean; readonly unread?: boolean;
+  readonly depth?: number; readonly context?: boolean; readonly branch?: ReactNode;
+  readonly remove?: { readonly label: string; readonly run: () => void }; readonly onSelect: () => void;
+}) {
+  const caption = agentCaption(agent);
+  return <div role="listitem" className={`tuner-row ${selected ? 'tuner-selected' : ''} ${context ? 'tuner-context' : ''}`}
+    style={{ '--tuner-depth': depth } as React.CSSProperties} data-session-key={agent.sessionKey}>
+    <span className="tuner-branch-slot">{branch}</span>
+    <button type="button" className="tuner-row-main" onClick={onSelect} aria-current={selected ? 'page' : undefined}>
+      <span className="tuner-row-name">{agent.displayName}</span>
+      {(caption || harnessMaker(agent.harness)) && <span className="tuner-row-caption">
+        <MakerLogo harness={agent.harness} /><span>{caption}</span>
+      </span>}
+    </button>
+    <span className="tuner-row-status">
+      {waiting ? <span className="tuner-spinner" role="status" aria-label="Waiting for a reply" />
+        : unread ? <span className="tuner-unread" role="status" aria-label="Unread reply" /> : null}
+    </span>
+    {remove && <button type="button" className="tuner-row-remove" aria-label={remove.label} onClick={remove.run}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" /></svg>
+    </button>}
+  </div>;
+}
+
+function Spotlight({ agents, onClose, onSelect }: {
+  readonly agents: readonly TunerAgent[]; readonly onClose: () => void; readonly onSelect: (key: string) => void;
+}) {
+  const [text, setText] = useState('');
+  const [active, setActive] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const results = useMemo(() => agents.filter(agent => nameMatches(agent, text)), [agents, text]);
+  useEffect(() => { input.current?.focus(); }, []);
+  useEffect(() => setActive(0), [text]);
+  useEffect(() => {
+    document.querySelector('.tuner-spotlight-result[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
+  const onKey = (event: ReactKeyboardEvent) => {
+    if (event.key === 'Escape') { event.preventDefault(); onClose(); }
+    else if (event.key === 'ArrowDown') { event.preventDefault(); setActive(index => Math.min(index + 1, results.length - 1)); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); setActive(index => Math.max(index - 1, 0)); }
+    else if (event.key === 'Enter' && results[active]) { event.preventDefault(); onSelect(results[active].sessionKey); }
+  };
+  return <div className="tuner-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="tuner-spotlight" role="dialog" aria-modal="true" aria-label="Find an agent" onKeyDown={onKey}>
+      <input ref={input} className="tuner-spotlight-input" type="text" role="combobox" aria-expanded="true"
+        aria-controls="tuner-spotlight-results" aria-activedescendant={results[active] ? `tuner-spotlight-${active}` : undefined}
+        placeholder="Find an agent" aria-label="Find an agent" value={text} onChange={event => setText(event.target.value)} />
+      <div className="tuner-spotlight-results" id="tuner-spotlight-results" role="listbox" aria-label="Agents">
+        {results.map((agent, index) => <div key={agent.sessionKey} id={`tuner-spotlight-${index}`} role="option"
+          className="tuner-spotlight-result" aria-selected={index === active}
+          onMouseMove={() => setActive(index)} onClick={() => onSelect(agent.sessionKey)}>
+          <span className="tuner-row-name">{agent.displayName}</span>
+          <span className="tuner-row-caption"><MakerLogo harness={agent.harness} /><span>{agentCaption(agent)}</span></span>
+        </div>)}
+        {!results.length && <p className="tuner-spotlight-none">No agent matches.</p>}
+      </div>
+    </div>
+  </div>;
+}
+
+function ErrorDialog({ text, onClose, onRetry }: { readonly text: string; readonly onClose: () => void; readonly onRetry: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const close = useRef<HTMLButtonElement>(null);
+  useEffect(() => { close.current?.focus(); }, []);
+  return <div className="tuner-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}
+    onKeyDown={event => { if (event.key === 'Escape') onClose(); }}>
+    <div className="tuner-dialog" role="alertdialog" aria-modal="true" aria-labelledby="tuner-error-title">
+      <h2 id="tuner-error-title">Agents could not be loaded</h2>
+      <pre className="tuner-error-text">{text}</pre>
+      <div className="tuner-dialog-actions">
+        <button type="button" onClick={() => {
+          void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false));
+        }}>{copied ? 'Copied' : 'Copy'}</button>
+        <button type="button" onClick={onRetry}>Try again</button>
+        <button ref={close} type="button" className="tuner-primary" onClick={onClose}>Close</button>
+      </div>
+    </div>
+  </div>;
+}
