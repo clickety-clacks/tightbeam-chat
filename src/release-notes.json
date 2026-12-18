@@ -4,7 +4,7 @@
     "items": [
       {
         "title": "Tuner on the web is on for everyone",
-        "description": "The Chat server now always serves Tuner at /tuner: the configured Chat user's agents as a tree beside one conversation, with Replies, Recent, a name and archetype filter, Spotlight search, live updates as agents are created, moved and retired, and a narrow-window drawer. No setting is needed. The root page is unchanged. Clearing a reply on every device uses the read-marker route, which needs a configured Chat user; without one, Tuner says so and clears replies in that browser only."
+        "description": "The Chat server now always serves Tuner at /tuner: the configured Chat user's agents as a tree beside one conversation, with Replies, Recent, a name and archetype filter, Spotlight search, live updates as agents are created, moved and retired, and a narrow-window drawer. No setting is needed. The root page is unchanged. Clearing a reply on every device uses the read-marker route, which needs a configured Chat user; without one, Tuner does not start and says why."
       },
       {
         "title": "Tuner catches up with less reading",
