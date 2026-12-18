@@ -116,6 +116,16 @@ jobs:
           jq -e '.passed == true' "compat-result/tuner-attempt-$attempt/result.json"
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
+      - name: Run native attach-time assessment against it
+        # A host composer asks about a small file and one over the delivery limit, then sends both kept.
+        # Keeps its screenshots and evidence. One retry, as above.
+        run: |
+          for attempt in 1 2; do
+            node scripts/compat/assess.mjs tightbeam chat-app "compat-result/assess-attempt-$attempt" && break
+          done
+          jq -e '.passed == true' "compat-result/assess-attempt-$attempt/result.json"
+        env:
+          COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
       - name: Nothing reached the decoy session
         if: always()
         run: |

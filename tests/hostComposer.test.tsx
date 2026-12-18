@@ -1708,6 +1708,214 @@ describe('native photo host commands', () => {
     expect(screen.queryByRole('button', { name: 'Send anyway' })).toBeNull();
   });
 
+  describe('attach-time assessment', () => {
+    const file = { filename: 'notes.txt', mimeType: 'text/plain', data: 'aGVsbG8=' };
+    const big = { filename: 'big.bin', mimeType: 'application/octet-stream', data: 'AAECAwQFBgc=' };
+    const second = 'c_223e4567-e89b-42d3-a456-426614174000';
+    function assessingTransport(mode: 'report' | 'missing' = 'report') {
+      const transport = new PhotoTransport();
+      let uploaded = 0;
+      transport.uploadAttachment = async input => {
+        transport.uploads.push(input.bytes);
+        if (transport.failUpload) throw new AttachmentUploadError('upload-failed', 'Upload interrupted');
+        uploaded++;
+        return { assetId: `asset-${uploaded}`, mimeType: input.bytes.type, filename: input.filename, size: input.bytes.size };
+      };
+      const assessed: Parameters<NonNullable<ChatTransport['assessAttachments']>>[0][] = [];
+      transport.assessAttachments = async submission => {
+        assessed.push(submission);
+        if (mode === 'missing') return undefined;
+        return { sessionKey: submission.sessionKey, clientMessageId: submission.clientMessageId,
+          maxDeliverableAttachmentBytes: 6,
+          attachments: submission.attachments!.map(item => item.size > 6
+            ? { assetId: item.assetId, assessment: 'will-not-deliver' as const,
+              reason: { code: 'over-limit', message: 'Larger than the agent can receive' } }
+            : { assetId: item.assetId, assessment: 'will-deliver' as const, reason: null }) };
+      };
+      transport.nextSend = async submission => {
+        const row = transport.addCanonical(submission);
+        return { outcome: 'accepted', messageId: row.id };
+      };
+      return { transport, assessed };
+    }
+    function assessments(events: readonly HostComposerEvent[]) {
+      return events.filter((e): e is Extract<HostComposerEvent, { event: 'attachment-assessment' }> =>
+        e.event === 'attachment-assessment');
+    }
+    async function readyWithFiles(transport: HostComposerTransport, events: HostComposerEvent[]) {
+      installDeclaration(events, [1], { capabilities: { fileAttachments: [1] } });
+      openChat(transport, 'photo-session');
+      return waitForReady(events, 'photo-session');
+    }
+
+    it('advertises attachmentAssessment only with the file attachment extension', async () => {
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(assessingTransport().transport, events);
+      expect(ready.capabilities).toMatchObject({ fileAttachments: 1, attachmentAssessment: true });
+      cleanup();
+      const plain: HostComposerEvent[] = [];
+      installDeclaration(plain);
+      openChat(assessingTransport().transport, 'photo-session');
+      expect((await waitForReady(plain, 'photo-session')).capabilities.attachmentAssessment).toBeUndefined();
+    });
+
+    it('assesses without posting, then sends the text and deliverable file while marking the over-limit file', async () => {
+      const { transport, assessed } = assessingTransport();
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(transport, events);
+      act(() => commandEntry()({ type: 'assess-attachments', lifetimeId: ready.lifetimeId, sessionKey: ready.sessionKey,
+        correlationId: correlation, selectionId: 'sel-1', attachments: [file, big] }));
+      await waitFor(() => expect(assessments(events)).toHaveLength(1));
+      const result = assessments(events)[0];
+      expect(result).toMatchObject({ version: 1, lifetimeId: ready.lifetimeId, sessionKey: ready.sessionKey,
+        correlationId: correlation, selectionId: 'sel-1', available: true, results: [
+          { attachmentIndex: 0, assessment: 'will-deliver', reason: null },
+          { attachmentIndex: 1, assessment: 'will-not-deliver', reason: { code: 'over-limit', message: 'Larger than the agent can receive' } },
+        ] });
+      expect(result.assessmentId).toMatch(/^a_/);
+      expect(result.error).toBeUndefined();
+      expect(transport.uploads).toHaveLength(2);
+      expect(assessed[0].clientMessageId).toBe(correlation);
+      expect(transport.submissions).toHaveLength(0);
+      expect(events.some(e => e.event === 'accepted' || e.event === 'failed' || e.event === 'rejected')).toBe(false);
+
+      act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'keep this text',
+        attachments: [file, big], assessmentId: result.assessmentId }));
+      await waitFor(() => expect(events.some(e => e.event === 'delivered')).toBe(true));
+      expect(events.some(e => e.event === 'failed')).toBe(false);
+      // The retained selection was reused: no re-upload and no second Gateway question.
+      expect(transport.uploads).toHaveLength(2);
+      expect(assessed).toHaveLength(1);
+      expect(transport.submissions).toHaveLength(1);
+      expect(transport.submissions[0]).toMatchObject({ content: 'keep this text', clientMessageId: correlation,
+        attachments: [{ assetId: 'asset-1', filename: 'notes.txt' }] });
+      expect(await screen.findByText(/big\.bin: Not delivered to the agent/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Send anyway' })).toBeNull();
+    });
+
+    it('ignores an assessmentId for different attachments and prepares the send afresh', async () => {
+      const { transport, assessed } = assessingTransport();
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(transport, events);
+      act(() => commandEntry()({ type: 'assess-attachments', ...ready, correlationId: correlation,
+        selectionId: 'sel-1', attachments: [file] }));
+      await waitFor(() => expect(assessments(events)).toHaveLength(1));
+      act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'changed',
+        attachments: [{ ...file, data: 'aGVsbG8h' }], assessmentId: assessments(events)[0].assessmentId }));
+      await waitFor(() => expect(events.some(e => e.event === 'delivered')).toBe(true));
+      expect(transport.uploads).toHaveLength(2);
+      expect(assessed).toHaveLength(2);
+    });
+
+    it('reports an unavailable assessment when the Gateway lacks the verb, and the send posts normally', async () => {
+      const { transport } = assessingTransport('missing');
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(transport, events);
+      act(() => commandEntry()({ type: 'assess-attachments', ...ready, correlationId: correlation,
+        selectionId: 'sel-1', attachments: [big] }));
+      await waitFor(() => expect(assessments(events)).toHaveLength(1));
+      expect(assessments(events)[0]).toMatchObject({ available: false });
+      expect(assessments(events)[0].results).toBeUndefined();
+      expect(assessments(events)[0].assessmentId).toBeUndefined();
+      expect(assessments(events)[0].error).toBeUndefined();
+      act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'text', attachments: [big] }));
+      await waitFor(() => expect(events.some(e => e.event === 'delivered')).toBe(true));
+      expect(transport.submissions[0].attachments).toHaveLength(1);
+    });
+
+    it('reports an upload failure as error detail, never as nondelivery', async () => {
+      const { transport, assessed } = assessingTransport();
+      transport.failUpload = true;
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(transport, events);
+      act(() => commandEntry()({ type: 'assess-attachments', ...ready, correlationId: correlation,
+        selectionId: 'sel-1', attachments: [file] }));
+      await waitFor(() => expect(assessments(events)).toHaveLength(1));
+      expect(assessments(events)[0]).toMatchObject({ available: false,
+        error: { code: 'upload-failed', attachmentIndex: 0 } });
+      expect(assessments(events)[0].results).toBeUndefined();
+      expect(assessed).toHaveLength(0);
+    });
+
+    it('answers a mismatched or malformed command with error detail and does not upload', async () => {
+      const { transport } = assessingTransport();
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(transport, events);
+      act(() => commandEntry()({ type: 'assess-attachments', ...ready, sessionKey: 'other', correlationId: correlation,
+        selectionId: 's1', attachments: [file] }));
+      act(() => commandEntry()({ type: 'assess-attachments', ...ready, correlationId: 'bad', selectionId: 's2', attachments: [file] }));
+      act(() => commandEntry()({ type: 'assess-attachments', ...ready, correlationId: second, selectionId: 's3', attachments: [] }));
+      expect(assessments(events).map(e => [e.selectionId, e.available, e.error?.code])).toEqual([
+        ['s1', false, 'target-mismatch'], ['s2', false, 'invalid-correlation'], ['s3', false, 'invalid-attachments']]);
+      expect(transport.uploads).toHaveLength(0);
+    });
+
+    it('never fails a native send for an over-limit file found at send time', async () => {
+      const { transport } = assessingTransport();
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(transport, events);
+      act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'just text', attachments: [big] }));
+      await waitFor(() => expect(events.some(e => e.event === 'delivered')).toBe(true));
+      expect(events.some(e => e.event === 'failed')).toBe(false);
+      expect(transport.submissions[0]).toMatchObject({ content: 'just text', attachments: [] });
+      expect(await screen.findByText(/big\.bin: Not delivered to the agent/)).toBeTruthy();
+    });
+
+    it('posts again without the files a Gateway over-limit refusal names when the assessment was unknown', async () => {
+      const { transport } = assessingTransport();
+      transport.assessAttachments = async submission => ({ sessionKey: submission.sessionKey,
+        clientMessageId: submission.clientMessageId, attachments: submission.attachments!.map(item => ({
+          assetId: item.assetId, assessment: 'unknown' as const,
+          reason: { code: 'assessment-unavailable', message: 'Attachment delivery could not be confirmed.' } })) });
+      transport.nextSend = async submission => {
+        const offending = submission.attachments!.filter(item => item.size > 6).map(item => item.assetId);
+        if (offending.length) return { outcome: 'refused', reason: 'attachment_over_limit',
+          attachmentLimitRefusal: { offendingAssetIds: offending, maxDeliverableAttachmentBytes: 6,
+            message: 'This file exceeds the delivery limit.' } };
+        const row = transport.addCanonical(submission);
+        return { outcome: 'accepted', messageId: row.id };
+      };
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(transport, events);
+      act(() => commandEntry()({ type: 'assess-attachments', ...ready, correlationId: correlation,
+        selectionId: 'sel-1', attachments: [file, big] }));
+      await waitFor(() => expect(assessments(events)).toHaveLength(1));
+      expect(assessments(events)[0].results?.map(item => item.assessment)).toEqual(['unknown', 'unknown']);
+      act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'keep this text',
+        attachments: [file, big], assessmentId: assessments(events)[0].assessmentId }));
+      await waitFor(() => expect(events.some(e => e.event === 'delivered')).toBe(true));
+      expect(events.some(e => e.event === 'failed')).toBe(false);
+      expect(transport.submissions.map(item => item.attachments?.map(ref => ref.filename)))
+        .toEqual([['notes.txt', 'big.bin'], ['notes.txt']]);
+      expect(await screen.findByText(/big\.bin: Not delivered to the agent/)).toBeTruthy();
+    });
+
+    it('recognizes a posted send with a left-out file when a reloaded page retries it', async () => {
+      const { transport } = assessingTransport();
+      // An earlier page posted only the deliverable file before the reload.
+      transport.addCanonical({ sessionKey: 'photo-session', deviceId: identity.deviceId, clientMessageId: correlation,
+        content: 'keep this text', attachments: [{ assetId: 'asset-earlier', filename: 'notes.txt', mimeType: 'text/plain', size: 5 }] });
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(transport, events);
+      act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'keep this text',
+        attachments: [file, big], retry: true }));
+      await waitFor(() => expect(events.some(e => e.event === 'delivered' || e.event === 'uncertain')).toBe(true));
+      expect(events.find(e => e.event === 'delivered' || e.event === 'uncertain')?.event).toBe('delivered');
+      expect(transport.submissions).toHaveLength(0);
+      expect(await screen.findByText(/big\.bin: Not delivered to the agent/)).toBeTruthy();
+    });
+
+    it('still fails a native send that would post nothing', async () => {
+      const { transport } = assessingTransport();
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(transport, events);
+      act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: '', attachments: [big] }));
+      await waitFor(() => expect(events.some(e => e.event === 'failed')).toBe(true));
+      expect(events.find(e => e.event === 'failed')).toMatchObject({ reason: 'refused', detail: 'attachment_over_limit' });
+      expect(transport.submissions).toHaveLength(0);
+    });
+  });
+
   it.each(['uploading', 'posted', 'reconciled'] as const)('settles photo retry after cached page hide/show while %s', async phase => {
     stubImagePreparation();
     const transport = new PhotoTransport();

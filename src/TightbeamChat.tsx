@@ -903,6 +903,8 @@ function useActivityRevealAnimation<T extends HTMLElement>(active: boolean, key:
 
 function isTranscriptImageAttachment(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  // A file left out of the post has no stored bytes to preview; it is listed with its status instead.
+  if ((value as Record<string, unknown>).notPosted === true) return false;
   const mimeType = (value as Record<string, unknown>).mimeType;
   return typeof mimeType === 'string' && /^image\/[a-z0-9.+-]+$/i.test(mimeType.trim());
 }
@@ -1475,6 +1477,23 @@ type AttachmentSendView = LocalSend & {
   readonly attachmentItems?: readonly PendingSendAttachment[];
   readonly attachmentPhase?: 'preparing' | 'assessing' | 'confirmation' | 'failed' | 'posted';
 };
+
+/** Files a native send left out because the Gateway would refuse them; known only to this page. */
+function omittedAttachmentEntries(send: LocalSend | undefined): readonly Record<string, unknown>[] {
+  if (!send?.omittedAttachments?.length || !send.attachmentItems) return [];
+  return send.omittedAttachments.flatMap(({ index, reason }) => {
+    const item = send.attachmentItems![index];
+    return item ? [Object.freeze({ filename: item.filename, mimeType: item.bytes.type || 'application/octet-stream',
+      size: item.bytes.size, notPosted: true,
+      delivery: Object.freeze({ outcome: 'not-delivered', reason: Object.freeze({ ...reason }) }) })] : [];
+  });
+}
+
+function withOmittedAttachments<T extends { readonly record: CanonicalMessage }>(bubble: T, send: LocalSend | undefined): T {
+  const omitted = omittedAttachmentEntries(send);
+  if (!omitted.length) return bubble;
+  return { ...bubble, record: { ...bubble.record, attachments: [...(bubble.record.attachments ?? []), ...omitted] } };
+}
 
 function PendingSendImages({ items }: {
   readonly items: readonly PendingSendAttachment[];
@@ -4005,7 +4024,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           const canEditResend = failedOwnPrompt && (host.composerHidden
             ? host.restoreRequested && host.ready && bubble.record.sessionKey === state.sessionKey
             : Boolean(!bubble.record.attachments?.length || send?.attachmentItems?.length));
-          return <RecordRow key={bubble.key} bubble={bubble} scrollKey={item.scrollKey}
+          return <RecordRow key={bubble.key} bubble={withOmittedAttachments(bubble, send)} scrollKey={item.scrollKey}
             renderMessage={renderMessage} agentName={agentName} registerRow={reading.registerRow}
             readAttachment={runtime.readAttachment}
             preservePosition={preserveReadingPosition} reconcileLayout={reading.reconcileViewportLayout}
@@ -4073,7 +4092,10 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
               beforeExpand={reading.preserveVisiblePosition}><MarkdownBody content={stripProvenanceMarkup(send.content)} /></PromptClamp>
               : <MarkdownBody content={stripProvenanceMarkup(send.content)} />}
           </div>
-          {attachmentItems.length > 0 && <PendingSendImages items={attachmentItems} />}
+          {attachmentItems.length > 0 && <PendingSendImages items={attachmentItems.filter((_, index) =>
+            !send.omittedAttachments?.some(item => item.index === index))} />}
+          {omittedAttachmentEntries(send).length > 0 && <AttachmentDisclosure attachments={omittedAttachmentEntries(send)}
+            preservePosition={preserveReadingPosition} reconcileLayout={reading.reconcileViewportLayout} />}
           {refusalCopy && <p className="tb-chat-send-refusal" aria-hidden="true">{refusalCopy}</p>}
           {refused && !refusalCopy && <p className="tb-chat-send-refusal" aria-hidden="true">Your message was not sent.</p>}
           {timedOut && <p className="tb-chat-send-timeout">{timeoutCopy}</p>}

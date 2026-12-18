@@ -3,6 +3,8 @@ export type { TightbeamChatProps, RenderContext, ConnectionDetailRow } from './T
 export { createTightbeamAdapter } from './runtime';
 export { HOST_COMMAND_NAME, HOST_DECLARATION_NAME } from './hostComposer';
 export type {
+  HostAttachmentAssessmentEvent,
+  HostComposerAssessAttachmentsCommand,
   HostComposerAttachment,
   HostComposerCommand,
   HostComposerCommandEntry,

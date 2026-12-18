@@ -7,6 +7,8 @@ import {
   AttachmentUploadError,
   AttachmentPreparationError,
   type AttachmentSubmissionContext,
+  type AttachmentAssessmentContext,
+  type AttachmentSelectionAssessment,
   InvalidCursorError,
   UnsupportedTargetError,
   type CanonicalMessage,
@@ -151,16 +153,54 @@ function mergeTurnEvent(previous: TurnEventRecord | undefined, incoming: TurnEve
   return previous;
 }
 
+/** The selection items a send actually posts: native sends leave out files the Gateway would refuse. */
+function postedAttachmentItems(send: LocalSend): readonly AttachmentItem[] {
+  const items = send.attachmentItems ?? [];
+  if (!send.omittedAttachments?.length) return items;
+  const omitted = new Set(send.omittedAttachments.map(item => item.index));
+  return items.filter((_, index) => !omitted.has(index));
+}
+
+/** Gateway-reported files a post would be refused for: today only over-limit files. */
+function refusedInPost(assessment: AttachmentAssessmentResult): readonly { readonly index: number; readonly reason: AttachmentDeliveryReason }[] {
+  return assessment.attachments.flatMap((item, index) =>
+    item.assessment === 'will-not-deliver' && item.reason?.code === 'over-limit'
+      ? [Object.freeze({ index, reason: item.reason })] : []);
+}
+
+/**
+ * A native send recovered after a reload knows its whole selection but not which files an earlier page left
+ * out. When the canonical row holds an ordered subset of that selection, the missing files were left out.
+ */
+function recoveredOmissions(send: LocalSend, row: CanonicalMessage): readonly number[] | undefined {
+  const items = send.attachmentItems;
+  const refs = row.attachments;
+  if (send.attachmentPhase !== 'recovering' || !send.hostSend || !items || !Array.isArray(refs) ||
+      refs.length >= items.length) return undefined;
+  const omitted: number[] = [];
+  let next = 0;
+  for (const [index, input] of items.entries()) {
+    const ref = refs[next] as Partial<AttachmentReference> | undefined;
+    if (ref && typeof ref === 'object' && typeof ref.assetId === 'string' && ref.assetId &&
+        ref.filename === input.filename && ref.mimeType === (input.bytes.type || 'application/octet-stream') &&
+        ref.size === input.bytes.size) next++;
+    else omitted.push(index);
+  }
+  return next === refs.length ? omitted : undefined;
+}
+
 function matchingAttachments(send: LocalSend, row: CanonicalMessage): boolean {
   if (!send.attachmentItems) return true;
   if (!send.attachmentsPrepared) return false;
+  if (recoveredOmissions(send, row)) return true;
   const refs = row.attachments;
-  if (!Array.isArray(refs) || refs.length !== send.attachmentItems.length) return false;
+  const posted = postedAttachmentItems(send);
+  if (!Array.isArray(refs) || refs.length !== posted.length) return false;
   return refs.every((value, index) => {
     if (!value || typeof value !== 'object') return false;
     const ref = value as Partial<AttachmentReference>;
     const expected = send.attachments?.[index];
-    const input = send.attachmentItems![index];
+    const input = posted[index];
     return typeof ref.assetId === 'string' && !!ref.assetId &&
       (expected ? ref.assetId === expected.assetId : send.attachmentPhase === 'recovering') &&
       ref.filename === (expected?.filename ?? input.filename) &&
@@ -181,8 +221,11 @@ function reconcileSend(send: LocalSend, row: CanonicalMessage): LocalSend {
     ? Object.freeze((row.attachments as readonly AttachmentReference[]).map(ref => Object.freeze({
       assetId: ref.assetId, mimeType: ref.mimeType, filename: ref.filename, size: ref.size,
     }))) : send.attachments;
+  const recovered = recoveredOmissions(send, row);
   return Object.freeze({ ...send, status: 'accepted', reconciled: true, reason: undefined,
     acceptedMessageId: row.id,
+    ...(recovered?.length ? { omittedAttachments: Object.freeze(recovered.map(index => Object.freeze({ index,
+      reason: Object.freeze({ code: 'not-posted', message: 'This file was left out of the sent message.' }) }))) } : {}),
     ...(attachments ? { attachments, postSubmitted: true, attachmentPhase: 'posted' as const } : {}) });
 }
 
@@ -404,6 +447,14 @@ class SessionRuntime implements ChatRuntime {
   /** Set between pagehide and pageshow. */
   private pageHidden = false;
   /** Sends retrying an upload (waiting or in a retried request), with the failure to report if cancelled. */
+  /** Native attach-time selections, prepared and uploaded, kept until their send or lifetime end. */
+  private readonly assessedSelections = new Map<string, {
+    readonly sessionKey: string; readonly clientMessageId: string; readonly lifetimeId: string;
+    readonly items: readonly AttachmentItem[]; readonly assessment: AttachmentAssessmentResult;
+  }>();
+  private readonly assessmentControllers = new Map<string, { readonly controller: AbortController; readonly lifetimeId: string }>();
+  /** Attach-time assessments reused by a send instead of asking the Gateway again. */
+  private readonly preassessments = new Map<string, AttachmentAssessmentResult>();
   private readonly uploadRetryWaits = new Map<string, { readonly error: AttachmentUploadError; readonly index: number }>();
   private lastBrowserRecoveryAt: number | undefined;
   private initializing = false;
@@ -2233,8 +2284,11 @@ class SessionRuntime implements ChatRuntime {
     const clientMessageId = context?.clientMessageId ?? `c_${newUuid()}`;
     if (!hostCorrelationPattern.test(clientMessageId) ||
         this.state.sends.some(send => send.clientMessageId === clientMessageId)) return null;
-    const attachmentItems = this.captureAttachments(inputs);
+    const assessed = this.takeAssessedSelection(context?.assessmentId, clientMessageId, context?.hostSend?.lifetimeId,
+      inputs.length);
+    const attachmentItems = assessed?.items ?? this.captureAttachments(inputs);
     if (!attachmentItems) return null;
+    if (assessed) this.preassessments.set(clientMessageId, assessed.assessment);
     const submitter = this.currentSubmitter();
     const send: LocalSend = Object.freeze({ sessionKey: this.sessionKey, deviceId: this.identity.deviceId,
       clientMessageId, content, submittedAt: new Date().toISOString(), status: 'pending', reconciled: false,
@@ -2242,7 +2296,7 @@ class SessionRuntime implements ChatRuntime {
       attachmentItems, attachmentPhase: 'preparing', postSubmitted: false,
       // A previewed selection is already a frozen submission snapshot. Later
       // targets may refuse its upload, but must never silently replace its bytes.
-      attachmentsPrepared: isPreparedAttachmentSelection(inputs),
+      attachmentsPrepared: assessed !== undefined || isPreparedAttachmentSelection(inputs),
       ...(context?.hostSend ? { hostSend: Object.freeze({ ...context.hostSend }) } : {}) });
     this.publish({ sends: Object.freeze([...this.state.sends, send]) });
     // Sending photos or files advances the sender's read marker like a text send.
@@ -2250,6 +2304,90 @@ class SessionRuntime implements ChatRuntime {
     void this.prepareAttachments(clientMessageId);
     return clientMessageId;
   };
+
+  /**
+   * Native attach-time assessment: prepares, uploads and asks the Gateway about a selection
+   * through the same stages as a send, without creating a send or posting anything.
+   */
+  assessAttachmentSelection = async (inputs: readonly AttachmentInput[],
+    context: AttachmentAssessmentContext): Promise<AttachmentSelectionAssessment | undefined> => {
+    if (context.expectedSessionKey !== this.sessionKey || this.disposed || !this.checkIdentity() ||
+        this.state.status !== 'ready' || !this.transport.uploadAttachment || !inputs.length ||
+        !hostCorrelationPattern.test(context.clientMessageId)) return undefined;
+    const captured = this.captureAttachments(inputs);
+    if (!captured) return undefined;
+    const key = `assess:${newUuid()}`;
+    const controller = new AbortController();
+    this.assessmentControllers.set(key, { controller, lifetimeId: context.lifetimeId });
+    const interrupted = (): AttachmentSelectionAssessment => Object.freeze({ available: false,
+      error: Object.freeze({ code: 'interrupted', message: 'Attachment assessment was interrupted.' }) });
+    let uploading: number | undefined;
+    try {
+      const prepared = isPreparedAttachmentSelection(inputs) ? captured
+        : await this.prepareAttachmentInputs(captured, controller.signal);
+      if (controller.signal.aborted || !this.checkIdentity()) return interrupted();
+      this.validateAttachments(prepared);
+      const items: AttachmentItem[] = [];
+      for (const [index, item] of prepared.entries()) {
+        uploading = index;
+        const reference = await this.uploadWithRetry(key, index, item, controller.signal);
+        if (reference === undefined || controller.signal.aborted || !this.checkIdentity()) return interrupted();
+        if (reference.mimeType !== item.bytes.type || reference.filename !== item.filename ||
+            reference.size !== item.bytes.size || !reference.assetId) {
+          throw new AttachmentUploadError('reference-mismatch', 'Attachment upload returned a different type, filename or byte count.', index);
+        }
+        items.push(Object.freeze({ ...item, status: 'ready' as const, reference: Object.freeze({ ...reference }) }));
+      }
+      uploading = undefined;
+      const attachments = Object.freeze(items.map(item => item.reference!));
+      let raw: AttachmentAssessmentResult | undefined;
+      try {
+        raw = this.transport.assessAttachments
+          ? await this.transport.assessAttachments(Object.freeze({ sessionKey: this.sessionKey,
+            clientMessageId: context.clientMessageId, attachments }), controller.signal)
+          : undefined;
+      } catch (error) {
+        if (controller.signal.aborted || !this.checkIdentity()) return interrupted();
+        return Object.freeze({ available: false,
+          error: Object.freeze({ code: 'assessment-failed', message: errorText(error) }) });
+      }
+      if (controller.signal.aborted || !this.checkIdentity()) return interrupted();
+      // The Gateway lacks the assessment verb: no report, so no warning.
+      if (raw === undefined) return Object.freeze({ available: false });
+      const assessment = normalizeAttachmentAssessment(raw, this.sessionKey, context.clientMessageId, attachments);
+      // A new selection revision for this message supersedes earlier ones.
+      for (const [id, selection] of this.assessedSelections) {
+        if (selection.clientMessageId === context.clientMessageId) this.assessedSelections.delete(id);
+      }
+      const assessmentId = `a_${newUuid()}`;
+      this.assessedSelections.set(assessmentId, Object.freeze({ sessionKey: this.sessionKey,
+        clientMessageId: context.clientMessageId, lifetimeId: context.lifetimeId,
+        items: Object.freeze(items), assessment }));
+      return Object.freeze({ available: true, assessmentId,
+        results: Object.freeze(assessment.attachments.map((item, attachmentIndex) => Object.freeze({
+          attachmentIndex, assessment: item.assessment, reason: item.reason }))) });
+    } catch (error) {
+      if (controller.signal.aborted || !this.checkIdentity()) return interrupted();
+      const index = error instanceof AttachmentPreparationError ? error.attachmentIndex
+        : error instanceof AttachmentUploadError && error.attachmentIndex !== undefined ? error.attachmentIndex : uploading;
+      const code = error instanceof AttachmentPreparationError || error instanceof AttachmentUploadError ? error.code : 'interrupted';
+      return Object.freeze({ available: false, error: Object.freeze({ code, message: errorText(error),
+        ...(index === undefined ? {} : { attachmentIndex: index }) }) });
+    } finally {
+      this.assessmentControllers.delete(key);
+    }
+  };
+
+  /** Removes and returns a retained selection that matches this exact send, if any. */
+  private takeAssessedSelection(assessmentId: string | undefined, clientMessageId: string,
+    lifetimeId: string | undefined, count: number) {
+    if (!assessmentId) return undefined;
+    const selection = this.assessedSelections.get(assessmentId);
+    if (!selection || selection.sessionKey !== this.sessionKey || selection.clientMessageId !== clientMessageId ||
+        selection.lifetimeId !== lifetimeId || selection.items.length !== count) return undefined;
+    this.assessedSelections.delete(assessmentId);
+    return selection;
+  }
 
   confirmAttachmentSend = (clientMessageId: string): boolean => {
     if (this.disposed || !this.checkIdentity() || this.state.status !== 'ready' ||
@@ -2315,6 +2453,14 @@ class SessionRuntime implements ChatRuntime {
 
   endAttachmentLifetime = (lifetimeId: string,
     reason: 'target-changed' | 'identity-changed' | 'disposed' | 'unloading'): void => {
+    for (const [key, entry] of this.assessmentControllers) {
+      if (entry.lifetimeId !== lifetimeId) continue;
+      entry.controller.abort();
+      this.assessmentControllers.delete(key);
+    }
+    for (const [id, selection] of this.assessedSelections) {
+      if (selection.lifetimeId === lifetimeId) this.assessedSelections.delete(id);
+    }
     for (const send of this.state.sends) {
       if (!send.attachmentItems || send.hostSend?.lifetimeId !== lifetimeId) continue;
       const controller = this.sendControllers.get(send.clientMessageId);
@@ -2415,7 +2561,8 @@ class SessionRuntime implements ChatRuntime {
     try {
       const original = current();
       if (!original?.attachmentItems || original.attachmentPhase === 'posted') return;
-      this.updateSend(id, send => ({ ...send, status: 'pending', reason: undefined, attachmentPhase: 'preparing', attachmentFailure: undefined }));
+      this.updateSend(id, send => ({ ...send, status: 'pending', reason: undefined, attachmentPhase: 'preparing',
+        attachmentFailure: undefined, omittedAttachments: undefined }));
       if (!original.attachmentsPrepared) {
         // Complete conversion of the entire selection before uploading even the first file.
         const prepared = await this.prepareAttachmentInputs(original.attachmentItems, controller.signal);
@@ -2447,8 +2594,13 @@ class SessionRuntime implements ChatRuntime {
         ...(ready.submitter ? { submitter: ready.submitter } : {}) });
       this.updateSend(id, send => ({ ...send, attachments, attachmentPhase: 'assessing' }));
       let assessment: AttachmentAssessmentResult | undefined;
+      const preassessed = this.preassessments.get(id);
+      this.preassessments.delete(id);
       try {
-        assessment = this.transport.assessAttachments
+        assessment = preassessed && preassessed.attachments.length === attachments.length &&
+            preassessed.attachments.every((item, index) => item.assetId === attachments[index].assetId)
+          ? preassessed
+          : this.transport.assessAttachments
           ? await this.transport.assessAttachments(submission, controller.signal)
           : undefined;
       } catch {
@@ -2465,6 +2617,19 @@ class SessionRuntime implements ChatRuntime {
       }
       assessment = normalizeAttachmentAssessment(assessment, submission.sessionKey,
         submission.clientMessageId, attachments);
+      // A native send never fails because one kept file cannot go. Post the text and the
+      // files the Gateway accepts, and keep the left-out files for the transcript mark.
+      const refused = ready.hostSend ? refusedInPost(assessment) : [];
+      if (refused.length && (ready.content.trim() || refused.length < attachments.length)) {
+        const omittedIndexes = new Set(refused.map(item => item.index));
+        const posted = Object.freeze(attachments.filter((_, index) => !omittedIndexes.has(index)));
+        const remaining: HumanSubmission = Object.freeze({ ...submission, attachments: posted });
+        this.updateSend(id, send => ({ ...send, attachments: posted, attachmentPhase: 'ready',
+          attachmentAssessment: undefined, omittedAttachments: Object.freeze(refused) }));
+        this.sendControllers.delete(id);
+        await this.post(remaining);
+        return;
+      }
       if (hasKnownOverLimit(assessment)) {
         const refusal = assessment.attachments.find(item => item.assessment === 'will-not-deliver' &&
           item.reason?.code === 'over-limit')?.reason;
@@ -2583,6 +2748,24 @@ class SessionRuntime implements ChatRuntime {
           result = { outcome: 'uncertain', reason: unconfirmedReason };
         }
         if (result.outcome === 'retryable') unconfirmedReason = result.reason ?? 'unconfirmed';
+        // A native send never fails because a kept file is over the Gateway's limit. The refusal names
+        // the files, and it recorded nothing, so post again without them and mark them not delivered.
+        const limit = result.outcome === 'refused' ? result.attachmentLimitRefusal : undefined;
+        if (limit && current.hostSend && current.attachmentItems) {
+          const offending = new Set(limit.offendingAssetIds);
+          const remaining = Object.freeze((submission.attachments ?? []).filter(item => !offending.has(item.assetId)));
+          const newlyOmitted = current.attachmentItems.flatMap((item, index) =>
+            item.reference && offending.has(item.reference.assetId) ? [Object.freeze({ index, reason: Object.freeze({
+              code: 'over-limit', message: limit.message?.trim() || 'This file exceeds the delivery limit.' }) })] : []);
+          if (newlyOmitted.length === offending.size && (remaining.length || submission.content.trim())) {
+            const omittedAttachments = Object.freeze([...(current.omittedAttachments ?? []), ...newlyOmitted]
+              .sort((left, right) => left.index - right.index));
+            submission = Object.freeze({ ...submission, attachments: remaining });
+            this.updateSend(submission.clientMessageId, send => ({ ...send, attachments: remaining,
+              omittedAttachments, attachmentAssessment: undefined }));
+            continue;
+          }
+        }
         if (submission.attachments?.length && result.outcome === 'uncertain') {
           // The post may exist. Refresh canonical state, then require an explicit
           // same-manifest retry if the bounded slice cannot establish acceptance.
@@ -2867,6 +3050,10 @@ class SessionRuntime implements ChatRuntime {
     this.connectionForRebuild = undefined;
     for (const controller of this.sendControllers.values()) controller.abort();
     this.sendControllers.clear();
+    for (const entry of this.assessmentControllers.values()) entry.controller.abort();
+    this.assessmentControllers.clear();
+    this.assessedSelections.clear();
+    this.preassessments.clear();
     this.listeners.clear();
   };
 }
