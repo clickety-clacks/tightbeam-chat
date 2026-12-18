@@ -613,6 +613,26 @@ body {
 .tb-chat-bubble-meta > .tb-chat-bubble-sender { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tb-chat-bubble-meta > .tb-chat-time { flex: 0 0 auto; margin: 0 0 0 auto; }
 .tb-chat-time { display: block; margin-top: .5rem; color: var(--tb-chat-muted); font-size: .6875rem; font-variant-numeric: tabular-nums; line-height: 1.2; text-align: end; }
+/* The reader's thumb on an agent's message, as a short reply: the answer, then one line of what it answers. */
+.tb-chat-thumb-icon { display: block; flex: 0 0 auto; width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.tb-chat-thumb-icon-nope { transform: rotate(180deg); }
+.tb-chat-thumb-answer { display: flex; align-items: center; gap: .45rem; }
+.tb-chat-thumb-answer > strong { font-weight: 700; }
+.tb-chat-thumb-answer > .tb-chat-thumb-icon > path:first-child { fill: color-mix(in srgb, currentColor 30%, transparent); }
+.tb-chat-thumb-yep > .tb-chat-thumb-icon { color: var(--tb-chat-ok); }
+.tb-chat-thumb-nope > .tb-chat-thumb-icon { color: var(--tb-chat-danger); }
+.tb-chat-thumb-changed { color: var(--tb-chat-muted); font-size: .8125rem; }
+.tb-chat-thumb-quote {
+  max-width: 19rem;
+  margin-top: .35rem;
+  padding-inline-start: .6rem;
+  border-inline-start: 3px solid var(--tb-chat-teak);
+  overflow: hidden;
+  color: var(--tb-chat-muted);
+  font-size: .8125rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .tb-chat-send-indicator { display: flex; align-items: center; min-height: .9rem; margin: .35rem 0 0; }
 .tb-chat-send-refusal { margin: .35rem 0 0; color: var(--tb-chat-danger); font-size: .82rem; }
 .tb-chat-send-uncertainty { margin: .35rem 0 0; color: var(--tb-chat-muted); font-size: .82rem; }

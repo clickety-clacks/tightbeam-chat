@@ -249,6 +249,16 @@ describe('work item pill routes', () => {
   });
 });
 
+describe('message thumbs configuration', () => {
+  it('is off unless the flag is exactly 1', async () => {
+    for (const [value, expected] of [[undefined, undefined], ['0', undefined], ['true', undefined], ['1', true]]) {
+      const chat = await service(() => ({ body: {} }), value ? { CHAT_MESSAGE_THUMBS: value } : {});
+      const { body } = await chat.get('/chat-config.json');
+      expect(body.messageThumbsEnabled).toBe(expected);
+    }
+  });
+});
+
 describe('long sent prompt clamp configuration', () => {
   it('is on unless the flag is exactly 0', async () => {
     for (const [value, expected] of [[undefined, true], ['1', true], ['true', true], ['0', undefined]]) {
