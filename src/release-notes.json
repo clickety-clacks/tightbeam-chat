@@ -21,7 +21,8 @@
       "The route /__chat/ws is removed: Chat no longer opens or proxies the Gateway's /ws socket for sending, and the /gateway/ bridge no longer forwards /ws.",
       "The field gatewayCompatibility.chatRestHumanSendEnabled is removed from the reply of /__chat/version.",
       "For apps that embed Chat: Public019Config.restHumanSendEnabled and Public019Host.openAuthenticatedHuman are removed, and the readMarkerRoute value 'gateway-user-device' is removed. createPublic019Transport now sends through REST /agent/dispatch by default, using the host's fetch, where it previously used the host's /ws connection unless restHumanSendEnabled was set."
-    ]
+    ],
+    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "325747629279deb3cac0670f6b0bed4b13fe4223", "result": "confirmed"}
   },
   {
     "version": "v0.1.153",
