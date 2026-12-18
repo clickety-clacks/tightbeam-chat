@@ -1,5 +1,29 @@
 [
   {
+    "version": "v0.1.152",
+    "items": [
+      {
+        "title": "Tuner on the web, off by default",
+        "description": "A server started with CHAT_TUNER=1 also serves Tuner at /tuner: the configured Chat user's agents as a tree beside one conversation, with Replies, Recent, a name and archetype filter, Spotlight search, live updates as agents are created, moved and retired, and a narrow-window drawer. Without the setting nothing changes: /tuner and its routes do not exist and the root page is the same. Clearing a reply on every device needs the read-marker route (a configured Chat user and either CHAT_REST_HUMAN_SEND=1 or the marker device credential)."
+      },
+      {
+        "title": "Extra rows in connection details",
+        "description": "A host page that embeds Chat can add its own rows to the connection details popup. Without them the popup is unchanged."
+      },
+      {
+        "title": "Verification",
+        "description": "The packaged Chat was run against Tightbeam 0.1.17 and 0.1.18 on an isolated scratch organization with a stand-in model in headless Chromium, for the root page and for Tuner with the setting on and off. Real WebKit, physical devices and harnesses other than the stand-in were not covered."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": [
+      "The oldest supported Tightbeam rises from 0.1.16 to 0.1.17: Tightbeam 0.1.16 is no longer supported."
+    ]
+  },
+  {
     "version": "v0.1.151",
     "items": [
       {
