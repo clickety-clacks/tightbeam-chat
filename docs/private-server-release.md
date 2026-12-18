@@ -14,7 +14,20 @@ The packaged `release.json` records supported Gateway versions. `GET /__chat/ver
 
 Chat supports the current Tightbeam release and the one before it. Outside that window Chat relies on its runtime capability checks to degrade gracefully: a missing route or field is treated as unavailable.
 
-Each tagged version states two fields in `src/release-notes.json`, and the release body carries them:
+Each entry's `items` in `src/release-notes.json` are what readers see in What's new and Settings > Release notes. An item may carry `platforms`, a list of where it is shown:
+
+- `"chat"`: the root page, including when a native app such as Tuner hosts it.
+- `"tuner-web"`: Tuner on the web at `/tuner`, never inside a native app.
+
+Leave `platforms` out to show the item everywhere, for example:
+
+```json
+{ "title": "Tuner catches up with less reading", "description": "...", "platforms": ["tuner-web"] }
+```
+
+What's new does not open for a release with no items for that page. The root page and `/tuner` each remember the last version whose notes were closed there. The release checks ignore the field.
+
+Each tagged version also states two fields, and the release body carries them:
 
 - `compatibleTightbeam`: the Tightbeam versions verified with this build, for example `["0.1.15", "0.1.16"]`. It must match the versions the package declares as supported, and the tag workflow proves it: it finds the support window in the public Tightbeam releases (the release marked latest, and the newest published build of the version numbered below it), downloads each Linux package, and runs the packaged Chat against it in headless Chrome with a stand-in model: sign-in and load, send and receive, reconnect across a Gateway restart, and paging to older history. No draft is staged unless every version passes and the notes and package claim exactly those versions. Each version gets one retry. Attachments, upgrading an existing installation, macOS and embedded hosts are not covered.
 - `breakingChanges`: `"none"`, or a list of sentences.
