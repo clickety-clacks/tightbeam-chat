@@ -39,8 +39,11 @@ const uncommented = (file, text) => printer.printFile(ts.createSourceFile(file, 
 
 /**
  * Read the contract of one source tree. `read(path)` returns a file's text, or '' when the tree lacks it;
- * `sourceFiles` lists the tree's browser sources under src/.
+ * `sourceFiles` lists the tree's browser sources, as `isBrowserSource` picks them.
  */
+/** Browser sources whose storage keys the contract covers: Chat under src/ and Tuner on the web. */
+export const isBrowserSource = file => file.startsWith('src/') || file.startsWith('examples/tuner/');
+
 export function readChatContract(read, sourceFiles) {
   const code = file => uncommented(file, read(file));
   const versionList = /supportedVersions:\s*\[([^\]]*)\]/.exec(code(VERSION_SOURCE))?.[1];

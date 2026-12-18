@@ -3,5 +3,9 @@
   { "key": "tightbeam-chat.person", "value": "{\"id\":\"ada-7f3c01\",\"displayName\":\"Ada Lovelace\",\"gateway\":\"https://gateway.example\",\"sessionKey\":\"agent:example:main\"}" },
   { "key": "tightbeam-chat.release-notes.seen-version", "value": "v0.1.114" },
   { "key": "tb-chat-work-items-hidden", "value": "1" },
-  { "key": "tb-chat:dismissed-prompt:agent%3Aexample%3Amain", "value": "true" }
+  { "key": "tb-chat:dismissed-prompt:agent%3Aexample%3Amain", "value": "true" },
+  { "key": "tightbeam-tuner.ui", "value": "{\"sidebarOpen\":false,\"sections\":{\"replies\":true,\"recent\":false,\"agents\":true},\"collapsed\":[\"agent:example:main\"],\"archetypes\":[\"default\"]}" },
+  { "key": "tightbeam-tuner.recent:https://gateway.example\u0000ada-7f3c01", "value": "[\"agent:example:helper\",\"agent:example:main\"]" },
+  { "key": "tightbeam-tuner.roster:https://gateway.example\u0000ada-7f3c01", "value": "{\"agents\":[{\"sessionKey\":\"agent:example:main\",\"displayName\":\"Release coordinator\",\"parent\":null,\"archetype\":\"default\",\"harness\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\"},{\"sessionKey\":\"agent:example:helper\",\"displayName\":\"Docs writer\",\"parent\":\"agent:example:main\",\"archetype\":\"default\",\"harness\":\"codex\",\"model\":\"gpt-5.5\",\"effort\":null}],\"incompleteCount\":1}" },
+  { "key": "tightbeam-tuner.replies:https://gateway.example\u0000ada-7f3c01", "value": "{\"version\":1,\"latestReply\":{\"agent:example:helper\":12},\"latestReplyAt\":{\"agent:example:helper\":1765000000000},\"latestAssistant\":{\"agent:example:helper\":12,\"agent:example:main\":7},\"serverMarker\":{\"agent:example:helper\":{\"marker\":9,\"updatedAt\":1764990000000}},\"localMarker\":{\"agent:example:main\":7},\"pending\":{\"cid-2\":{\"sessionKey\":\"agent:example:main\",\"acceptedAt\":1765000100000,\"promptSeq\":8,\"assistantAtAcceptance\":7}},\"promptSeq\":{\"agent:example:main\":{\"cid-2\":8}},\"completed\":{\"agent:example:helper\":[\"cid-1\"]},\"submitted\":{\"cid-2\":\"agent:example:main\"},\"watermarks\":{\"agent:example:helper\":12,\"agent:example:main\":8}}" }
 ]

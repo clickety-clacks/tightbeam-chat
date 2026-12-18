@@ -4,44 +4,16 @@ import { loadConfiguredChatTarget, type ChatTarget } from '../entry';
 import { ChatPane, type ChatObserver } from './ChatPane';
 import { advanceSharedMarker, fetchMarkers, fetchRecentMessages, fetchSequences, followChanges, type FeedEvent } from './feed';
 import { MakerLogo, harnessMaker } from './MakerLogo';
-import { acceptPrompt, notePrompt, applyMarker, applyMessage, dismiss, emptyReplies, failPrompt, hasUnread, isWaiting, markSeen,
-  repliesFrom, repliesOrder, waitingSessions, type RepliesState } from './replies';
-import { agentCaption, agentTree, applySessionChange, fetchRoster, nameMatches, rosterFrom, type TunerAgent } from './roster';
+import { acceptPrompt, advanceWatermark, notePrompt, applyMarker, applyMessage, dismiss, emptyReplies, failPrompt, hasUnread, isWaiting,
+  markSeen, pruneReplies, repliesOrder, settleBySequence, type RepliesState } from './replies';
+import { agentCaption, agentTree, applySessionChange, fetchRoster, nameMatches, type TunerAgent } from './roster';
+import { defaultUi, readRecent, readReplies, readRoster, readUi, storageScope, writeRecent, writeReplies, writeRoster, writeUi,
+  type SectionName, type UiState } from './storage';
 
 const RECENT_LIMIT = 10;
 const NARROW_QUERY = '(max-width: 760px)';
-const UI_KEY = 'tightbeam-tuner.ui';
-const RECENT_KEY = 'tightbeam-tuner.recent';
-const ROSTER_KEY = 'tightbeam-tuner.roster';
-const REPLIES_KEY = 'tightbeam-tuner.replies';
-
-type SectionName = 'replies' | 'recent' | 'agents';
-interface UiState {
-  readonly sidebarOpen: boolean;
-  readonly sections: Record<SectionName, boolean>;
-  readonly collapsed: readonly string[];
-  readonly archetypes: readonly string[];
-}
-const defaultUi: UiState = { sidebarOpen: true, sections: { replies: true, recent: true, agents: true }, collapsed: [], archetypes: [] };
-
-function readStored<T>(key: string, decode: (value: unknown) => T | undefined): T | undefined {
-  try {
-    const text = window.localStorage.getItem(key);
-    return text === null ? undefined : decode(JSON.parse(text));
-  } catch { return undefined; }
-}
-function writeStored(key: string, value: unknown) {
-  try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* Storage is optional. */ }
-}
-const uiFrom = (value: unknown): UiState | undefined => {
-  if (!value || typeof value !== 'object') return undefined;
-  const row = value as Partial<UiState>;
-  return { sidebarOpen: row.sidebarOpen !== false,
-    sections: { ...defaultUi.sections, ...(row.sections && typeof row.sections === 'object' ? row.sections : {}) },
-    collapsed: Array.isArray(row.collapsed) ? row.collapsed.filter(item => typeof item === 'string') : [],
-    archetypes: Array.isArray(row.archetypes) ? row.archetypes.filter(item => typeof item === 'string') : [] };
-};
-const stringList = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined;
+/** Recent conversations whose new messages are read after a reload, as the desktop app does. */
+const RECENT_CATCH_UP = 8;
 
 function selectedFromLocation(): string | undefined {
   const values = new URLSearchParams(window.location.search).getAll('session');
@@ -74,18 +46,22 @@ export function TunerApp() {
 }
 
 function Tuner({ configured }: { readonly configured: ChatTarget }) {
-  const scope = `${configured.gateway}\u0000${configured.principalKey}`;
+  const scope = storageScope(configured.gateway, configured.principalKey);
+  const store = window.localStorage;
   const narrow = useMediaQuery(NARROW_QUERY);
-  const [ui, setUi] = useState<UiState>(() => readStored(UI_KEY, uiFrom) ?? defaultUi);
+  const [ui, setUi] = useState<UiState>(() => readUi(store) ?? defaultUi);
   const [selected, setSelected] = useState<string | undefined>(selectedFromLocation);
   const [drawerOpen, setDrawerOpen] = useState(() => !selectedFromLocation());
-  const [agents, setAgents] = useState<readonly TunerAgent[]>(() =>
-    readStored(`${ROSTER_KEY}:${scope}`, rosterFrom)?.agents ?? []);
+  const [cachedRoster] = useState(() => readRoster(store, scope));
+  const [agents, setAgents] = useState<readonly TunerAgent[]>(() => cachedRoster?.agents ?? []);
+  const [incompleteCount, setIncompleteCount] = useState(() => cachedRoster?.incompleteCount ?? 0);
   const [loading, setLoading] = useState(true);
+  // Whether a list has been shown yet, from storage or the server; until then Spotlight shows loading.
+  const [listKnown, setListKnown] = useState(() => Boolean(cachedRoster));
   const [rosterError, setRosterError] = useState<string>();
   const [errorOpen, setErrorOpen] = useState(false);
-  const [recent, setRecent] = useState<readonly string[]>(() => readStored(`${RECENT_KEY}:${scope}`, stringList) ?? []);
-  const [replies, setReplies] = useState<RepliesState>(() => readStored(`${REPLIES_KEY}:${scope}`, repliesFrom) ?? emptyReplies());
+  const [recent, setRecent] = useState<readonly string[]>(() => readRecent(store, scope) ?? []);
+  const [replies, setReplies] = useState<RepliesState>(() => readReplies(store, scope) ?? emptyReplies());
   const [query, setQuery] = useState('');
   const [spotlightOpen, setSpotlightOpen] = useState(() => !selectedFromLocation() && !window.matchMedia(NARROW_QUERY).matches);
   const [archetypeMenuOpen, setArchetypeMenuOpen] = useState(false);
@@ -101,15 +77,30 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
   const shownRef = useRef(shown);
   shownRef.current = shown;
 
-  useEffect(() => writeStored(UI_KEY, ui), [ui]);
-  useEffect(() => writeStored(`${RECENT_KEY}:${scope}`, recent), [recent, scope]);
+  useEffect(() => writeUi(store, ui), [store, ui]);
+  useEffect(() => writeRecent(store, scope, recent), [store, recent, scope]);
   useEffect(() => {
-    const timer = setTimeout(() => writeStored(`${REPLIES_KEY}:${scope}`, replies), 200);
+    const timer = setTimeout(() => writeReplies(store, scope, replies), 200);
     return () => clearTimeout(timer);
-  }, [replies, scope]);
-  useEffect(() => { if (agents.length) writeStored(`${ROSTER_KEY}:${scope}`, { agents, incompleteCount: 0 }); }, [agents, scope]);
+  }, [store, replies, scope]);
+  useEffect(() => { if (listKnown) writeRoster(store, scope, { agents, incompleteCount }); }, [store, agents, incompleteCount, listKnown, scope]);
 
   const updateReplies = useCallback((change: (state: RepliesState) => RepliesState) => setReplies(state => change(state)), []);
+
+  // An agent that is retired, or missing from a fresh list, closes its conversation if it is on screen.
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const closeIfShowing = useCallback((key: string) => {
+    if (selectedRef.current !== key) return;
+    selectedRef.current = undefined;
+    setSelected(undefined);
+    if (window.matchMedia(NARROW_QUERY).matches) setDrawerOpen(true);
+    if (selectedFromLocation() !== undefined) {
+      const url = new URL(window.location.href);
+      url.search = '';
+      window.history.replaceState(null, '', url);
+    }
+  }, []);
 
   // The agent list: the cached copy shows at once and every read replaces it.
   const rosterRead = useRef<AbortController | undefined>(undefined);
@@ -121,6 +112,13 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
     fetchRoster(configured.gateway, controller.signal).then(roster => {
       if (controller.signal.aborted) return;
       setAgents(roster.agents);
+      setIncompleteCount(roster.incompleteCount);
+      setListKnown(true);
+      // Nothing is kept for agents that have left the list.
+      const listed = new Set(roster.agents.map(agent => agent.sessionKey));
+      setReplies(state => pruneReplies(state, listed));
+      setRecent(list => list.every(key => listed.has(key)) ? list : list.filter(key => listed.has(key)));
+      if (selectedRef.current && !listed.has(selectedRef.current)) closeIfShowing(selectedRef.current);
       setRosterError(undefined);
       setLoading(false);
     }, (error: unknown) => {
@@ -128,39 +126,51 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
       setRosterError(error instanceof Error ? error.message : String(error));
       setLoading(false);
     });
-  }, [configured.gateway]);
+  }, [configured.gateway, closeIfShowing]);
   useEffect(() => { refreshRoster(); return () => rosterRead.current?.abort(); }, [refreshRoster]);
 
-  // Catch up after the change connection (re)opens: markers, then the conversations that may have moved.
+  // Catch up after the change connection (re)opens, from each conversation's newest message number. A
+  // conversation's messages are read only when it moved while this page was away and the number alone
+  // cannot say what happened: a waiting prompt whose place is unknown, one of the recent conversations,
+  // or one the reader has read on another device since.
   const catchUp = useCallback(async () => {
     const gateway = configured.gateway;
     const user = configured.principalKey;
+    const markersBefore = repliesRef.current.serverMarker;
     try {
       const markers = await fetchMarkers(gateway);
       updateReplies(state => markers.reduce((next, marker) => applyMarker(next, marker, user), state));
     } catch { /* Markers stay as last known. */ }
-    let sequences: Record<string, number> | undefined;
-    try { sequences = await fetchSequences(gateway); } catch { /* Older Gateways have no sequence list. */ }
+    let sequences: Record<string, number>;
+    try { sequences = await fetchSequences(gateway); } catch { return; /* Older Gateways have no sequence list. */ }
     const state = repliesRef.current;
+    if (!state.watermarks) { updateReplies(next => ({ ...next, watermarks: { ...sequences } })); return; }
     const listed = new Set(agentsRef.current.map(agent => agent.sessionKey));
-    const keys = new Set<string>([...waitingSessions(state)]);
-    if (sequences && state.watermarks) {
-      for (const [key, seq] of Object.entries(sequences)) if (seq > (state.watermarks[key] ?? 0)) keys.add(key);
-    }
-    for (const key of recentRef.current.slice(0, 8)) keys.add(key);
-    const wanted = [...keys].filter(key => listed.size === 0 || listed.has(key));
-    if (sequences && !state.watermarks) updateReplies(next => ({ ...next, watermarks: { ...sequences } }));
+    const recentKeys = new Set(recentRef.current.slice(0, RECENT_CATCH_UP));
+    const markerMoved = (key: string) => state.serverMarker[key] !== undefined &&
+      state.serverMarker[key]!.updatedAt !== markersBefore[key]?.updatedAt;
+    const moved = Object.entries(sequences).filter(([key, seq]) =>
+      seq > (state.watermarks![key] ?? 0) && (listed.size === 0 || listed.has(key)));
+    const reading = new Set(moved.filter(([key, seq]) => isWaiting(state, key)
+      ? settleBySequence(state, key, seq, 0) === undefined : recentKeys.has(key) || markerMoved(key)).map(([key]) => key));
+    const now = Date.now();
+    updateReplies(next => {
+      let result = next;
+      for (const [key, seq] of moved) {
+        if (!reading.has(key) && isWaiting(result, key)) result = settleBySequence(result, key, seq, now) ?? result;
+      }
+      const watermarks = { ...result.watermarks };
+      for (const [key, seq] of Object.entries(sequences)) if (!reading.has(key) && seq > (watermarks[key] ?? -Infinity)) watermarks[key] = seq;
+      return { ...result, watermarks };
+    });
+    const wanted = [...reading];
     const queue = [...wanted];
     const worker = async () => {
       for (let key = queue.shift(); key !== undefined; key = queue.shift()) {
         try {
           const messages = await fetchRecentMessages(gateway, key);
-          const seq = sequences?.[key];
-          updateReplies(next => {
-            let result = messages.reduce((acc, message) => applyMessage(acc, message, shownRef.current), next);
-            if (seq !== undefined) result = { ...result, watermarks: { ...result.watermarks, [key]: seq } };
-            return result;
-          });
+          const seq = sequences[key];
+          updateReplies(next => advanceWatermark(messages.reduce((acc, message) => applyMessage(acc, message, shownRef.current), next), key, seq));
         } catch { /* Tried again at the next catch-up. */ }
       }
     };
@@ -176,13 +186,15 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
           void catchUp();
           break;
         case 'message':
-          updateReplies(state => applyMessage(state, event.message, shownRef.current));
+          updateReplies(state => advanceWatermark(applyMessage(state, event.message, shownRef.current),
+            event.message.sessionKey, event.message.seq));
           break;
         case 'marker':
           updateReplies(state => applyMarker(state, event.marker, configured.principalKey));
           break;
         case 'session':
           setAgents(list => applySessionChange(list, event.change, event.payload, event.sessionKey));
+          if (event.change === 'retired') closeIfShowing(event.sessionKey);
           // A new agent's parent is settled by the full list.
           if (event.spawned) { if (rosterTimer) clearTimeout(rosterTimer); rosterTimer = setTimeout(refreshRoster, 500); }
           break;
@@ -190,7 +202,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
       }
     });
     return () => { stop(); if (rosterTimer) clearTimeout(rosterTimer); };
-  }, [configured.gateway, configured.principalKey, catchUp, refreshRoster, updateReplies]);
+  }, [configured.gateway, configured.principalKey, catchUp, closeIfShowing, refreshRoster, updateReplies]);
 
   // Seeing a conversation marks its newest reply read on this browser.
   useEffect(() => { if (shown) updateReplies(state => markSeen(state, shown)); }, [shown, replies.latestReply[shown ?? ''], updateReplies]);
@@ -274,7 +286,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
   const tree = useMemo(() => agentTree(agents, matches, filtering, collapsed), [agents, matches, filtering, collapsed]);
   const agentCount = filtering ? agents.filter(matches).length : agents.length;
   const repliesRows = useMemo(() => repliesOrder(replies, agents.map(agent => agent.sessionKey))
-    .filter(key => key !== shown).map(key => byKey.get(key)!).filter(matches), [replies, agents, byKey, shown, matches]);
+    .filter(key => key !== shown || isWaiting(replies, key)).map(key => byKey.get(key)!).filter(matches), [replies, agents, byKey, shown, matches]);
   const recentRows = useMemo(() => {
     const listed = recent.filter(key => byKey.has(key));
     const visible = listed.slice(0, RECENT_LIMIT);
@@ -339,6 +351,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
             remove: { label: `Remove ${agent.displayName} from Recent`, run: () => setRecent(list => list.filter(key => key !== agent.sessionKey)) } }))}
         </Section>
         <Section name="Agents" count={agentCount} open={ui.sections.agents} onToggle={() => setSection('agents')}
+          note={incompleteCount > 0 ? incompleteMessage(incompleteCount) : undefined}
           status={loading ? <span className="tuner-spinner tuner-title-spinner" role="status" aria-label="Loading agents" />
             : rosterError ? <button type="button" className="tuner-warning" aria-label="Agents could not be loaded. Show the error"
               onClick={() => setErrorOpen(true)}>
@@ -366,14 +379,17 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
       {target ? <ChatPane target={target} observer={observer} connectionDetails={connectionDetails} />
         : <div className="tuner-empty"><p>Choose an agent to open its conversation.</p></div>}
     </main>
-    {spotlightOpen && <Spotlight agents={agents} onClose={() => setSpotlightOpen(false)} onSelect={key => select(key)} />}
+    {spotlightOpen && <Spotlight agents={agents} loading={!listKnown} incompleteCount={incompleteCount} onClose={() => setSpotlightOpen(false)} onSelect={key => select(key)} />}
     {errorOpen && rosterError && <ErrorDialog text={rosterError} onClose={() => setErrorOpen(false)} onRetry={() => { setErrorOpen(false); refreshRoster(); }} />}
   </div>;
 }
 
-function Section({ name, count, open, onToggle, status, children }: {
+/** The desktop app's words for agents the list could not read. */
+const incompleteMessage = (count: number) => `Incomplete roster: ${count} unreadable ${count === 1 ? 'entry' : 'entries'}.`;
+
+function Section({ name, count, open, onToggle, status, note, children }: {
   readonly name: string; readonly count: number; readonly open: boolean; readonly onToggle: () => void;
-  readonly status?: ReactNode; readonly children: ReactNode;
+  readonly status?: ReactNode; readonly note?: string; readonly children: ReactNode;
 }) {
   const id = `tuner-section-${name.toLowerCase()}`;
   return <section className={`tuner-section ${open ? 'tuner-section-open' : ''}`} aria-labelledby={`${id}-title`}>
@@ -386,7 +402,10 @@ function Section({ name, count, open, onToggle, status, children }: {
       {status}
     </div>
     <div className="tuner-section-body" id={id} aria-hidden={!open} inert={!open}>
-      <div className="tuner-section-rows" role="list">{children}</div>
+      <div className="tuner-section-rows">
+        {note && <p className="tuner-incomplete">{note}</p>}
+        <div role="list">{children}</div>
+      </div>
     </div>
   </section>;
 }
@@ -416,8 +435,8 @@ function AgentRow({ agent, selected, waiting, unread, depth = 0, context, branch
   </div>;
 }
 
-function Spotlight({ agents, onClose, onSelect }: {
-  readonly agents: readonly TunerAgent[]; readonly onClose: () => void; readonly onSelect: (key: string) => void;
+function Spotlight({ agents, loading, incompleteCount, onClose, onSelect }: {
+  readonly agents: readonly TunerAgent[]; readonly loading: boolean; readonly incompleteCount: number; readonly onClose: () => void; readonly onSelect: (key: string) => void;
 }) {
   const [text, setText] = useState('');
   const [active, setActive] = useState(0);
@@ -446,8 +465,10 @@ function Spotlight({ agents, onClose, onSelect }: {
           <span className="tuner-row-name">{agent.displayName}</span>
           <span className="tuner-row-caption"><MakerLogo harness={agent.harness} /><span>{agentCaption(agent)}</span></span>
         </div>)}
-        {!results.length && <p className="tuner-spotlight-none">No agent matches.</p>}
+        {loading ? <p className="tuner-spotlight-none" role="status"><span className="tuner-spinner" aria-hidden="true" />Loading agents…</p>
+          : !results.length && <p className="tuner-spotlight-none">No agent matches.</p>}
       </div>
+      {incompleteCount > 0 && <p className="tuner-incomplete">{incompleteMessage(incompleteCount)}</p>}
     </div>
   </div>;
 }

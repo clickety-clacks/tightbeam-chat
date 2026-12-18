@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   checkReleaseStatement,
   detectBreakingChanges,
+  isBrowserSource,
   previousReleaseTag,
   readChatContract,
   releaseStatement,
@@ -14,8 +15,8 @@ import {
 
 const root = process.cwd();
 const read = file => fs.existsSync(path.join(root, file)) ? fs.readFileSync(path.join(root, file), 'utf8') : '';
-const sources = () => fs.readdirSync(path.join(root, 'src'), { recursive: true }).map(file => `src/${file}`)
-  .filter(file => /\.tsx?$/.test(file));
+const sources = () => ['src', 'examples/tuner'].flatMap(dir => fs.readdirSync(path.join(root, dir), { recursive: true })
+  .map(file => `${dir}/${file}`)).filter(file => isBrowserSource(file) && /\.tsx?$/.test(file));
 
 const contract = {
   supportedVersions: ['0.1.16'],
@@ -47,6 +48,7 @@ describe('release contract', () => {
     expect(current.storageKeys).toEqual([
       'tb-chat-work-items-hidden', 'tb-chat:dismissed-prompt:',
       'tightbeam-chat.person', 'tightbeam-chat.release-notes.seen-version', 'tightbeam-chat.submitter.display-name',
+      'tightbeam-tuner.recent', 'tightbeam-tuner.replies', 'tightbeam-tuner.roster', 'tightbeam-tuner.ui',
     ]);
     // Every key the source declares has a stored value held true by the browser storage test.
     for (const key of current.storageKeys) {
