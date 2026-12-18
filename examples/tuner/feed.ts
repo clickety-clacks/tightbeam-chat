@@ -172,6 +172,26 @@ export async function fetchMessagesAfter(gateway: string, sessionKey: string, af
   }
 }
 
+/**
+ * Which of a conversation's newest turns have ended, and the newest turn number, through Chat's
+ * existing route. Turns in one conversation run one at a time, so any later turn means an earlier one ended.
+ */
+export async function fetchEndedTurns(gateway: string, sessionKey: string):
+  Promise<{ readonly ended: ReadonlySet<number>; readonly newest: number | undefined }> {
+  const query = new URLSearchParams({ gateway, limit: '50', tail: 'true' });
+  const body = await getJson(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}/turns?${query}`) as { items?: unknown[] };
+  const ended = new Set<number>();
+  let newest: number | undefined;
+  for (const item of body.items ?? []) {
+    const turn = item as { seq?: unknown; endedAt?: unknown; sessionKey?: unknown };
+    if (!Number.isSafeInteger(turn.seq) || (turn.sessionKey !== undefined && turn.sessionKey !== sessionKey)) continue;
+    const seq = turn.seq as number;
+    newest = Math.max(newest ?? seq, seq);
+    if (typeof turn.endedAt === 'number') ended.add(seq);
+  }
+  return { ended, newest };
+}
+
 /** Moves the shared read marker forward to `sequence`, never back, through Chat's existing routes. */
 export async function advanceSharedMarker(gateway: string, route: 'gateway-configured-user' | 'gateway-user-device',
   userId: string, sessionKey: string, sequence: number): Promise<void> {

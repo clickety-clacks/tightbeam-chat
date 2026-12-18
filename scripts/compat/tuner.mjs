@@ -38,7 +38,7 @@ async function until(check, ms, label) {
   let last;
   for (;;) {
     try { const value = await check(); if (value) return value; } catch (error) { last = error; }
-    if (Date.now() > end) throw new Error(`timed out: ${label}${last ? ` (${last.message})` : ''}`);
+    if (Date.now() > end) throw new Error(`timed out: ${typeof label === 'function' ? await label() : label}${last ? ` (${last.message})` : ''}`);
     await delay(250);
   }
 }
@@ -221,11 +221,14 @@ const savedReplies = page => page.evaluate(`(() => { const key = Object.keys(loc
 const agentPrompt = (key, text) => cli('wake', '--session', key, '--prompt', text, '--as', 'test:coord');
 const agentOutputAfter = async (key, seq) => (await messagesOf(key)).some(m => m.role === 'assistant' && m.seq > seq && !m.turnIncludesHuman);
 const newestSeq = async key => (await messagesOf(key)).at(-1)?.seq ?? 0;
-// Every conversation-message read the page makes from now on.
-function countMessageReads(page) {
+const turnsOf = async key => (await (await fetch(`${CHAT}/__chat/api/sessions/${encodeURIComponent(key)}/turns?${
+  new URLSearchParams({ gateway: GATEWAY, limit: '50', tail: 'true' })}`)).json()).items ?? [];
+// Every conversation read (messages, or turns too) the page makes from now on.
+function countMessageReads(page, what = 'messages') {
   const reads = [];
+  const pattern = new RegExp(`/__chat/api/sessions/[^/]+/(${what})\\?`);
   const stop = page.on('Network.requestWillBeSent', params => {
-    if (/\/__chat\/api\/sessions\/[^/]+\/messages\?/.test(params.request.url)) reads.push(params.request.url);
+    if (pattern.test(params.request.url)) reads.push(params.request.url);
   });
   return { reads, stop };
 }
@@ -455,6 +458,53 @@ try {
     await until(async () => (await row(page, 'Replies', 'Busy agent'))?.unread, 60_000, 'the real answer arrives unread after reopening');
     await asOwner('retire', '--session', sessions.busy);
     await until(async () => !(await row(page, 'Agents', 'Busy agent')), 30_000, 'the busy agent leaves');
+  });
+
+  await step('reload-after-live-activity-reads-nothing', page, async () => {
+    const quiet = async () => !Object.values((await sidebar(page)).Agents.rows).some(item => item.spinner);
+    await until(quiet, 90_000, 'no prompt waiting');
+    // Settle anything that arrived while an earlier catch-up ran.
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.coordinator)}`);
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'Connected');
+    await delay(3000);
+    // Activity this page sees live: a reply on screen, and another agent's turn elsewhere.
+    const docsBefore = await newestSeq(sessions.docs);
+    await agentPrompt(sessions.docs, 'please wait 1 then answer the agent');
+    await send(page, 'please wait 2 then answer', 'Release coordinator');
+    await until(async () => (await row(page, 'Replies', 'Release coordinator'))?.spinner, 10_000, 'waiting on screen');
+    await until(async () => !(await row(page, 'Replies', 'Release coordinator')), 60_000, 'the reply read on screen');
+    await until(() => agentOutputAfter(sessions.docs, docsBefore), 60_000, 'the other agent\'s turn answers');
+    const newest = { [sessions.coordinator]: await newestSeq(sessions.coordinator), [sessions.docs]: await newestSeq(sessions.docs) };
+    let marks;
+    await until(async () => { marks = (await savedReplies(page))?.watermarks;
+      return Object.entries(newest).every(([key, seq]) => marks?.[key] === seq); }, 10_000,
+      () => `live messages move the saved marks (newest ${JSON.stringify(newest)}, saved ${JSON.stringify(marks)})`);
+    await page.call('Network.enable');
+    const counted = countMessageReads(page, 'messages|turns');
+    await page.go(`${CHAT}/tuner`);
+    await until(async () => (await row(page, 'Agents', 'Docs writer')), 15_000, 'the list after reload');
+    await delay(4000);
+    counted.stop();
+    await page.call('Network.disable');
+    if (counted.reads.length) throw new Error(`a reload after live activity read: ${counted.reads.join(', ')}`);
+  });
+
+  await step('silent-ended-turn-clears-on-reload', page, async () => {
+    await clickRow(page, 'Agents', 'Docs writer');
+    await send(page, 'please wait 40 then answer', 'Docs writer');
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.spinner, 20_000, 'Docs writer waiting');
+    await clickRow(page, 'Agents', 'Release coordinator');
+    await delay(1500);
+    await page.go('about:blank');
+    // The turn ends without writing anything while the page is closed.
+    const running = await until(async () => (await turnsOf(sessions.docs)).find(turn => turn.status === 'running'), 20_000, 'the turn runs');
+    await asOwner('cancel-turn', '--session', sessions.docs);
+    await until(async () => (await turnsOf(sessions.docs)).find(turn => turn.seq === running.seq)?.endedAt, 20_000, 'the turn ends');
+    if ((await messagesOf(sessions.docs)).at(-1)?.role === 'assistant') throw new Error('the canceled turn wrote a message');
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.coordinator)}`);
+    await until(async () => { const docs = await row(page, 'Agents', 'Docs writer'); return docs && !docs.spinner; },
+      15_000, 'the spinner clears after reopening');
+    if ((await row(page, 'Replies', 'Docs writer'))?.unread) throw new Error('a turn that wrote nothing shows unread');
   });
 
   await step('live-roster', page, async () => {

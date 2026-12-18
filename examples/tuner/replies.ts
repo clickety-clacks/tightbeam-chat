@@ -161,6 +161,10 @@ export function notePrompt(state: RepliesState, key: string, cid: string): Repli
   return { ...state, submitted: Object.fromEntries(entries.slice(Math.max(0, entries.length - RETAINED_PROMPTS))) };
 }
 
+/** The turns of a conversation with a waiting prompt whose turn is known. */
+export const knownPromptTurns = (state: RepliesState, key: string) => Object.values(state.pending)
+  .filter(prompt => prompt.sessionKey === key && prompt.turnSeq !== undefined).map(prompt => prompt.turnSeq!);
+
 /** A turn that ended answers the prompt that started it, whether or not it wrote a reply. */
 export function endTurn(state: RepliesState, key: string, turnSeq: number): RepliesState {
   let next = state;
@@ -235,12 +239,12 @@ export function markerFrom(value: unknown): RepliesMarker | undefined {
 }
 
 /**
- * Moves a conversation's high-water mark: to `seq` after a complete read, or one step for the next
- * message seen live, so a gap the change connection missed is still read at the next catch-up.
+ * Moves a conversation's high-water mark to `seq`: after a complete read, or for a message seen live
+ * once this connection has caught up, when every later message reaches the page through the feed.
  */
-export function advanceWatermark(state: RepliesState, key: string, seq: number, live = false): RepliesState {
+export function advanceWatermark(state: RepliesState, key: string, seq: number): RepliesState {
   const current = state.watermarks?.[key] ?? 0;
-  if (!state.watermarks || current >= seq || (live && seq !== current + 1)) return state;
+  if (!state.watermarks || current >= seq) return state;
   return { ...state, watermarks: { ...state.watermarks, [key]: seq } };
 }
 
