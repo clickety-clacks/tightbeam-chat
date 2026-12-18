@@ -1,5 +1,28 @@
 [
   {
+    "version": "v0.1.153",
+    "items": [
+      {
+        "title": "Check files before sending from a host composer",
+        "description": "A native host composer (such as Tuner) can ask Chat to check the files a person has attached before they send. Chat prepares and uploads the files, asks Tightbeam whether each one will reach the agent, and answers with a result per file; it never posts the message. The send can then reuse the checked files instead of uploading them again. If the connected Tightbeam cannot check files, Chat answers that the check is unavailable and the send works as before. The web composer is unchanged."
+      },
+      {
+        "title": "A file too large to deliver no longer fails the message",
+        "description": "When a native host sends a message with a file that is over Tightbeam's delivery limit, Chat leaves that file out and sends the text and the other files. The conversation shows the left-out file as \"Not delivered to the agent\". That mark lasts only while the page stays loaded; after a reload or on another device, the sent message simply shows the files that were sent. A message with no text whose only files are over the limit still fails, because nothing is left to send."
+      },
+      {
+        "title": "Verification",
+        "description": "The packaged Chat was run against Tightbeam 0.1.17 and 0.1.18 on an isolated scratch organization with a stand-in model in headless Chromium: a host composer checked a small file and a 26 MB file, Tightbeam reported the large file over the limit, and sending both delivered the text and the small file with the large file marked not delivered. Real WebKit, physical devices, the Tuner app itself and harnesses other than the stand-in were not covered."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "reviewer:chat-attach-assessment", "commit": "baad813eeb59f6b318671829eb68f7470b55c87e", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.152",
     "items": [
       {
