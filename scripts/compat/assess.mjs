@@ -233,7 +233,7 @@ try {
     evidence.sendOutcome = settled;
     if (settled.event !== 'delivered') throw new Error(`send ended ${JSON.stringify(settled)}`);
     // The canonical row: the text and only the deliverable file.
-    const rows = await evaluate(`fetch('/__chat/api/sessions/${encodeURIComponent(sessionKey)}/messages?limit=20&tail=true')
+    const rows = await evaluate(`fetch('/__chat/api/sessions/${encodeURIComponent(sessionKey)}/messages?limit=50&tail=true')
       .then(response => response.json())`);
     const row = rows.items?.find(item => item.clientMessageId === CORRELATION);
     evidence.canonicalRow = row && { content: row.content, attachments: row.attachments?.map(item =>
