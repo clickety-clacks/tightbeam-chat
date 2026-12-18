@@ -1,5 +1,19 @@
 [
   {
+    "version": "v0.1.157",
+    "items": [
+      {
+        "title": "No visible changes",
+        "description": "This release contains groundwork that is off by default. Chat and Tuner look and work as they did in v0.1.156."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.156",
     "items": [
       {
