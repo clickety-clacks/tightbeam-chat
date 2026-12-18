@@ -284,6 +284,31 @@ export interface AttachmentSubmissionContext {
   readonly expectedSessionKey: string;
   readonly clientMessageId: string;
   readonly hostSend?: HostSendContext;
+  /** A selection retained by assessAttachmentSelection for this same correlation; reused instead of re-uploading. */
+  readonly assessmentId?: string;
+}
+
+/** Context for an attach-time assessment of a native composer selection. */
+export interface AttachmentAssessmentContext {
+  readonly expectedSessionKey: string;
+  /** The logical message ID the later send will use. */
+  readonly clientMessageId: string;
+  readonly lifetimeId: string;
+}
+
+/** Outcome of preparing, uploading and assessing a selection without posting. */
+export interface AttachmentSelectionAssessment {
+  /** True only when the Gateway answered the assessment verb. */
+  readonly available: boolean;
+  readonly results?: readonly {
+    readonly attachmentIndex: number;
+    readonly assessment: AttachmentAssessmentValue;
+    readonly reason: AttachmentDeliveryReason | null;
+  }[];
+  /** Present with an available result: names the retained prepared selection for a later send. */
+  readonly assessmentId?: string;
+  /** Operational preparation, upload or assessment failure; never a delivery prediction. */
+  readonly error?: { readonly code: string; readonly message: string; readonly attachmentIndex?: number };
 }
 
 /** Only restrictions actually supplied by the selected transport are advertised. */
@@ -474,6 +499,11 @@ export interface LocalSend extends HumanSubmission {
   readonly attachmentAssessment?: AttachmentAssessmentResult;
   /** Gateway's authoritative post-time refusal when the advisory assessment became stale. */
   readonly attachmentLimitRefusal?: AttachmentLimitRefusal;
+  /**
+   * Native sends only: selection items the Gateway reported it would refuse to accept in a post,
+   * left out so the text and remaining files still send. Page-local; the Gateway never saw them.
+   */
+  readonly omittedAttachments?: readonly { readonly index: number; readonly reason: AttachmentDeliveryReason }[];
   /** True only after the transport started the REST send request. */
   readonly postSubmitted?: boolean;
   /** Gateway message ID named by a recorded or duplicate REST send result. */
@@ -606,6 +636,9 @@ export interface ChatRuntime {
   send(content: string, clientMessageId?: string, hostSend?: HostSendContext): string | null;
   /** Prepare the whole selection before enabling Send; preview and submit the exact returned list. */
   prepareAttachmentInputs?(inputs: readonly AttachmentInput[], signal: AbortSignal): Promise<readonly AttachmentInput[]>;
+  /** Prepare, upload and assess a native selection without posting; resolves undefined when it cannot start. */
+  assessAttachmentSelection?(inputs: readonly AttachmentInput[], context: AttachmentAssessmentContext):
+    Promise<AttachmentSelectionAssessment | undefined>;
   sendAttachments?(content: string, inputs: readonly AttachmentInput[], context?: AttachmentSubmissionContext): string | null;
   /** Continue a non-size delivery warning after the user explicitly proceeds. */
   confirmAttachmentSend?(clientMessageId: string): boolean;

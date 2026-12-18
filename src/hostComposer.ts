@@ -1,4 +1,5 @@
-import type { AttachmentCapabilities, AttachmentInput, ChatRuntime, HostSendSignal, RuntimeState } from './types';
+import type { AttachmentCapabilities, AttachmentDeliveryReason, AttachmentAssessmentValue, AttachmentInput, ChatRuntime,
+  HostSendSignal, RuntimeState } from './types';
 import { isSettingsCommand } from './settingsCommand';
 import { newUuid } from './uuid';
 import { isPaddedBase64 } from './base64';
@@ -14,7 +15,8 @@ export type HostComposerEvent =
   | { readonly event: 'declined'; readonly reason: 'malformed-declaration' | 'unsupported-version' }
   | { readonly event: 'ready'; readonly version: 1; readonly lifetimeId: string; readonly sessionKey: string;
       readonly gatewayOrigin: string; readonly agentDisplayName: string;
-      readonly capabilities: { readonly text: true; readonly reconnect: true; readonly attachments?: AttachmentCapabilities; readonly fileAttachments?: 1 } }
+      readonly capabilities: { readonly text: true; readonly reconnect: true; readonly attachments?: AttachmentCapabilities;
+        readonly fileAttachments?: 1; readonly attachmentAssessment?: true } }
   | { readonly event: 'connection'; readonly version: 1; readonly lifetimeId: string; readonly state: HostConnectionState }
   | { readonly event: 'unavailable'; readonly version: 1; readonly lifetimeId: string; readonly reason: string }
   | { readonly event: 'overlay'; readonly version: 1; readonly lifetimeId: string; readonly open: boolean }
@@ -32,7 +34,26 @@ export type HostComposerEvent =
   | HostRestoreRequestedEvent
   | { readonly event: 'draft-insert-requested'; readonly version: 1; readonly lifetimeId: string;
       readonly sessionKey: string; readonly text: string }
-  | HostAgentModelEvent;
+  | HostAgentModelEvent
+  | HostAttachmentAssessmentEvent;
+
+/**
+ * Answer to one assess-attachments command. `results` and `assessmentId` come only from an
+ * actual Gateway assessment; `error` reports an operational failure, never a delivery prediction.
+ */
+export interface HostAttachmentAssessmentEvent {
+  readonly event: 'attachment-assessment';
+  readonly version: 1;
+  readonly lifetimeId: unknown;
+  readonly sessionKey: unknown;
+  readonly correlationId: unknown;
+  readonly selectionId: string;
+  readonly available: boolean;
+  readonly results?: readonly { readonly attachmentIndex: number; readonly assessment: AttachmentAssessmentValue;
+    readonly reason: AttachmentDeliveryReason | null }[];
+  readonly assessmentId?: string;
+  readonly error?: { readonly code: string; readonly message: string; readonly attachmentIndex?: number };
+}
 
 /** Optional host events a declaration can opt into; each lists the event versions the host handles. */
 export const HOST_RESTORE_REQUESTED_EVENT = 'restore-requested';
@@ -108,6 +129,17 @@ export interface HostComposerSendCommand {
   readonly content: unknown;
   readonly retry?: unknown;
   readonly attachments?: unknown;
+  /** From an attachment-assessment event for this correlation and the same attachments. */
+  readonly assessmentId?: unknown;
+}
+
+export interface HostComposerAssessAttachmentsCommand {
+  readonly type: 'assess-attachments';
+  readonly lifetimeId: unknown;
+  readonly sessionKey: unknown;
+  readonly correlationId: unknown;
+  readonly selectionId: unknown;
+  readonly attachments: unknown;
 }
 
 export interface HostComposerReconnectCommand {
@@ -116,7 +148,7 @@ export interface HostComposerReconnectCommand {
   readonly sessionKey: unknown;
 }
 
-export type HostComposerCommand = HostComposerSendCommand | HostComposerReconnectCommand;
+export type HostComposerCommand = HostComposerSendCommand | HostComposerReconnectCommand | HostComposerAssessAttachmentsCommand;
 export type HostComposerCommandEntry = (command: HostComposerCommand) => void;
 
 export interface HostComposerSnapshot {
@@ -146,6 +178,9 @@ interface Lifetime {
   ready: boolean;
   hasBeenReady: boolean;
   advertisedFileAttachments: boolean;
+  advertisedAttachmentAssessment: boolean;
+  /** Assessed selections by assessmentId: the correlation and exact manifest they were made for. */
+  readonly assessments: Map<string, { readonly correlationId: string; readonly manifest: string }>;
   /** Last agent-model value sent; undefined until the first send for this lifetime. */
   lastModel?: string | null;
   connectionState?: HostConnectionState;
@@ -326,6 +361,8 @@ export class HostComposerBridge {
       ready: false,
       hasBeenReady: false,
       advertisedFileAttachments: false,
+      advertisedAttachmentAssessment: false,
+      assessments: new Map(),
       unavailableReason: undefined,
       unsubscribe: () => {},
     };
@@ -376,6 +413,7 @@ export class HostComposerBridge {
         lifetime.ready = true;
         const files = this.fileCapabilities(lifetime.runtime);
         lifetime.advertisedFileAttachments = files !== undefined;
+        lifetime.advertisedAttachmentAssessment = files !== undefined && Boolean(lifetime.runtime.assessAttachmentSelection);
         const attachments = this.photoCapabilities(lifetime.runtime) ??
           (files ? Object.freeze({ ...files, mediaTypes: Object.freeze([]) }) : undefined);
         this.emit({
@@ -383,7 +421,8 @@ export class HostComposerBridge {
           gatewayOrigin, agentDisplayName: state.agentDisplayName ?? state.session?.displayName ?? '',
           capabilities: Object.freeze({ text: true, reconnect: true,
             ...(attachments ? { attachments } : {}),
-            ...(files ? { fileAttachments: 1 as const } : {}) }),
+            ...(files ? { fileAttachments: 1 as const } : {}),
+            ...(lifetime.advertisedAttachmentAssessment ? { attachmentAssessment: true as const } : {}) }),
         });
         lifetime.hasBeenReady = true;
         this.emitModel(lifetime, state, true);
@@ -485,8 +524,62 @@ export class HostComposerBridge {
     }));
   }
 
+  private manifestOf(inputs: readonly AttachmentInput[], raw: unknown): string {
+    return JSON.stringify(inputs.map((input, index) => ({ filename: input.filename,
+      mimeType: input.bytes.type, data: (raw as HostComposerAttachment[])[index].data })));
+  }
+
+  private assess(command: HostComposerAssessAttachmentsCommand): void {
+    const selectionId = command.selectionId;
+    if (typeof selectionId !== 'string' || !selectionId.trim()) return;
+    const base = { event: 'attachment-assessment', version: 1, lifetimeId: command.lifetimeId,
+      sessionKey: command.sessionKey, correlationId: command.correlationId, selectionId } as const;
+    const refuse = (code: string, message: string) => this.emit({ ...base, available: false,
+      error: Object.freeze({ code, message }) });
+    const lifetime = this.current;
+    if (!lifetime?.ready) return refuse('not-ready', 'Chat is not ready for this conversation.');
+    if (command.lifetimeId !== lifetime.lifetimeId || command.sessionKey !== lifetime.sessionKey) {
+      return refuse('target-mismatch', 'The command names a different lifetime or conversation.');
+    }
+    const assessSelection = lifetime.runtime.assessAttachmentSelection;
+    if (!lifetime.advertisedAttachmentAssessment || !assessSelection || !this.canUseFileAttachments(lifetime)) {
+      return refuse('unsupported', 'Attachment assessment is not available in this lifetime.');
+    }
+    const correlationId = command.correlationId;
+    if (typeof correlationId !== 'string' || !correlationPattern.test(correlationId)) {
+      return refuse('invalid-correlation', 'The correlation ID is invalid.');
+    }
+    if (lifetime.runtime.getSnapshot().sends.some(send => send.clientMessageId === correlationId)) {
+      return refuse('correlation-conflict', 'A message with this correlation was already sent.');
+    }
+    let inputs: readonly AttachmentInput[];
+    try { inputs = this.decodeAttachments(command.attachments, correlationId, lifetime); }
+    catch { return refuse('invalid-attachments', 'The attachments are malformed or unsupported.'); }
+    if (!inputs.length) return refuse('invalid-attachments', 'No attachments to assess.');
+    const manifest = this.manifestOf(inputs, command.attachments);
+    void assessSelection.call(lifetime.runtime, inputs, { expectedSessionKey: lifetime.sessionKey,
+      clientMessageId: correlationId, lifetimeId: lifetime.lifetimeId }).then(result => {
+      if (this.disposed || this.current !== lifetime) return;
+      if (!result) return refuse('not-ready', 'Chat could not start this assessment.');
+      if (result.assessmentId) {
+        for (const [id, entry] of lifetime.assessments) {
+          if (entry.correlationId === correlationId) lifetime.assessments.delete(id);
+        }
+        lifetime.assessments.set(result.assessmentId, Object.freeze({ correlationId, manifest }));
+      }
+      this.emit({ ...base, available: result.available,
+        ...(result.results ? { results: result.results } : {}),
+        ...(result.assessmentId ? { assessmentId: result.assessmentId } : {}),
+        ...(result.error ? { error: result.error } : {}) });
+    }, () => {
+      if (this.disposed || this.current !== lifetime) return;
+      refuse('interrupted', 'Attachment assessment was interrupted.');
+    });
+  }
+
   private receive(command: HostComposerCommand): void {
     if (this.disposed || !isObject(command)) return;
+    if (command.type === 'assess-attachments') return this.assess(command);
     if (command.type === 'reconnect') {
       const lifetime = this.current;
       if (!lifetime?.ready) return;
@@ -524,8 +617,7 @@ export class HostComposerBridge {
     let inputs: readonly AttachmentInput[];
     try { inputs = this.decodeAttachments(command.attachments, correlationId, lifetime); }
     catch { return reject('invalid-attachments'); }
-    const manifest = JSON.stringify(inputs.map((input, index) => ({ filename: input.filename,
-      mimeType: input.bytes.type, data: (command.attachments as HostComposerAttachment[])[index].data })));
+    const manifest = this.manifestOf(inputs, command.attachments);
     let manifests = this.manifests.get(lifetime.runtime);
     if (!manifests) { manifests = new Map(); this.manifests.set(lifetime.runtime, manifests); }
 
@@ -554,7 +646,13 @@ export class HostComposerBridge {
     this.publish();
     const hostSend = { lifetimeId: lifetime.lifetimeId, attempt: attempt.number } as const;
     if (inputs.length) {
-      const context = { expectedSessionKey: lifetime.sessionKey, clientMessageId: correlationId, hostSend };
+      // Reuse an attach-time selection only for this exact correlation and attachment manifest.
+      const assessed = typeof command.assessmentId === 'string' ? lifetime.assessments.get(command.assessmentId) : undefined;
+      const assessmentId = !retry && assessed?.correlationId === correlationId && assessed.manifest === manifest
+        ? command.assessmentId as string : undefined;
+      if (assessmentId) lifetime.assessments.delete(assessmentId);
+      const context = { expectedSessionKey: lifetime.sessionKey, clientMessageId: correlationId, hostSend,
+        ...(assessmentId ? { assessmentId } : {}) };
       if (retry) {
         const operation = priorSend
           ? lifetime.runtime.retryAttachmentSend!(correlationId, context)

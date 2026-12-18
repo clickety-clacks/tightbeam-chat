@@ -215,7 +215,7 @@ A user retry repeats the exact content and ordered filename/MIME/byte manifest w
 
 Photo attempts use the same accepted/delivered/failed/uncertain events as text. Preparation and upload failures add `failed` reasons `image-unreadable` and `upload-failed`, with `detail` and optional zero-based `attachmentIndex`. Accepted means Gateway acknowledgement; delivered means canonical reconciliation, not agent reading.
 
-Without the file attachment extension below, this version accepts JPEG/PNG only. There is no native attach-time assessment command. Without the Gateway assessment verb, or when a host-send assessment is unknown or fails, photos post normally with no new assessment warning or confirmation. Native sends never enter the hidden web-composer confirmation step.
+Without the file attachment extension below, this version accepts JPEG/PNG only. Without the Gateway assessment verb, or when a host-send assessment is unknown or fails, photos post normally with no new assessment warning or confirmation. Native sends never enter the hidden web-composer confirmation step. A native send never fails only because the Gateway reports that a kept file would be refused in the post (today, `over-limit`): Chat posts the text and the other files, leaves that file out, and marks it in the transcript (see [Attach-time assessment](#attach-time-assessment)). A send that would then post nothing, because it has no text and every file was left out, still fails with `refused` and detail `attachment_over_limit`.
 
 ### Optional file attachment extension
 
@@ -224,6 +224,50 @@ Host composer version stays 1. The host declares `capabilities: { fileAttachment
 `ready.capabilities.attachments` continues to describe legacy photo media types and supplied limits. Its count, per-item and total limits apply across the entire selection, including mixed files and photos. The existing preparation and upload path applies target constraints. Files use the same format handling as web selection, with non-image bytes preserved. No extra bridge-specific size limit is advertised. Mixed paste retains normal text and stages attachments in order for explicit send. Rejecting an attachment must leave the host draft intact.
 
 With old Chat, the file capability is absent. Keep the normal text and JPEG/PNG paths and keep any unsupported file draft available to edit, without silently sending only its text. With old hosts, Chat retains the old photo-only behavior. Restore sends the complete ordered manifest only when Chat holds it and the current host supports those attachment types. Otherwise Chat restores text with `attachmentsUnavailable: true`. A restore does not send. Existing target, lifetime, correlation and retry rules apply to files.
+
+### Attach-time assessment
+
+A host with the file attachment extension can ask, while the person is still composing, whether each attached file will reach the agent. Chat adds `ready.capabilities.attachmentAssessment: true` when `fileAttachments: 1` is advertised and this Chat implements the command. It says Chat can ask; it does not promise the Gateway can answer.
+
+```js
+window.__TIGHTBEAM_CHAT_COMMAND__({
+  type: 'assess-attachments',
+  lifetimeId, sessionKey,
+  correlationId: 'c_<uuid-v4>',   // the logical message ID the later send will use
+  selectionId: 'sel-3',           // unique for this ordered selection revision
+  attachments: [{ filename: 'notes.pdf', mimeType: 'application/pdf', data: rawBase64 }],
+});
+```
+
+`attachments` uses the same envelope and validation as `send`. Chat prepares and uploads the files through the same stages as a send, then asks the Gateway about them. It never posts a message and never emits `accepted`, `delivered`, `failed` or `uncertain` for this command. Chat answers each command with one event:
+
+```js
+{
+  event: 'attachment-assessment', version: 1,
+  lifetimeId, sessionKey, correlationId, selectionId,   // echoed from the command
+  available: true,
+  results: [
+    { attachmentIndex: 0, assessment: 'will-deliver', reason: null },
+    { attachmentIndex: 1, assessment: 'will-not-deliver', reason: { code: 'over-limit', message: '…' } },
+  ],
+  assessmentId: 'a_<uuid>',
+}
+```
+
+- `available: true` means the Gateway answered. Each `assessment` is `will-deliver`, `will-not-deliver` or `unknown`, and `reason` is the Gateway's `{ code, message }` or `null`. `will-not-deliver` comes only from an actual Gateway report.
+- `available: false` with no `results` means there is no report: the Gateway lacks the assessment verb, or the work could not finish. Show no warning in that case.
+- `error: { code, message, attachmentIndex? }` appears only with `available: false`, when preparation, upload or the assessment request failed, or the command itself was refused (`not-ready`, `target-mismatch`, `unsupported`, `invalid-correlation`, `correlation-conflict`, `invalid-attachments`, `interrupted`). It is operational detail, never a delivery prediction. A command without a nonblank string `selectionId` gets no answer.
+- Apply an event only when `lifetimeId`, `sessionKey`, `correlationId` and `selectionId` match the current draft and selection. Ignore results for an earlier `selectionId`; a newer assessment for the same `correlationId` replaces the older one.
+
+When the person sends, include `assessmentId` from the latest available result for that correlation, with the unchanged `attachments` array:
+
+```js
+{ type: 'send', lifetimeId, sessionKey, correlationId, content, attachments, assessmentId }
+```
+
+Chat then reuses the files it already prepared and uploaded and the Gateway's answer, instead of uploading and asking again. An `assessmentId` is used once, and only when the correlation and the exact ordered filename/MIME/byte manifest match the assessed selection in the same lifetime. Otherwise Chat ignores it and prepares the send as usual; the send is not rejected. A retry (`retry: true`) ignores it. A lifetime end discards retained selections.
+
+The send never pauses or asks for confirmation. Files the Gateway reported it would refuse in the post (today, `over-limit`) are left out of the post so the text and the other files still send. Each left-out file is shown on that message as "Not delivered to the agent" with the Gateway's reason. Chat keeps this mark only while the page is loaded, because the Gateway never received the file. After a reload, that message shows only the files that were posted. Other `will-not-deliver` files are posted, and the Gateway's own per-file delivery report marks them in the transcript.
 
 
 ## Agent model
