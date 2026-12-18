@@ -1,6 +1,6 @@
 // End-to-end check of Tuner on the web against one published Tightbeam package, on an isolated scratch
-// base with a stand-in model and headless Chrome. Runs Chat with CHAT_TUNER off, then on, and keeps
-// screenshots of what it saw. No secrets and no network model.
+// base with a stand-in model and headless Chrome. Checks Chat at / is unchanged, then Tuner at
+// /tuner, and keeps screenshots of what it saw. No secrets and no network model.
 // Usage: node scripts/compat/tuner.mjs <tightbeam package dir> <chat app dir> <out dir>
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -253,19 +253,11 @@ try {
   fs.writeFileSync(path.join(root, 'map.json'), JSON.stringify({ version: 1, gateways: [{ origin: GATEWAY, baseDir: base }] }));
 
   const page = await openBrowser('one');
-  await step('flag-off', page, async () => {
+  await step('root-unchanged', page, async () => {
     await startChat({});
     const tuner = await fetch(`${CHAT}/tuner`);
-    const roster = await fetch(`${CHAT}/__chat/api/tuner/roster`);
-    if (tuner.status !== 404 || roster.status !== 404) throw new Error(`with the flag off /tuner is ${tuner.status}, the roster ${roster.status}`);
+    if (tuner.status !== 200) throw new Error(`/tuner is ${tuner.status}`);
     await page.view(1280, 800, false);
-    await page.go(`${CHAT}/`);
-    await until(async () => /Connected/.test(await status(page)), 30_000, 'Chat at / connects');
-    if (await page.evaluate(`!!document.querySelector('.tuner')`)) throw new Error('Tuner showed up at /');
-  });
-
-  await step('root-unchanged-with-flag-on', page, async () => {
-    await startChat({ CHAT_TUNER: '1' });
     await page.go(`${CHAT}/`);
     await until(async () => /Connected/.test(await status(page)), 30_000, 'Chat at / connects');
     await closeChatDialogs(page);
@@ -496,6 +488,35 @@ try {
     await until(async () => { const docs = await row(page, 'Agents', 'Docs writer'); return docs && !docs.spinner; },
       15_000, 'the spinner clears after reopening');
     if ((await row(page, 'Replies', 'Docs writer'))?.unread) throw new Error('a turn that wrote nothing shows unread');
+  });
+
+  await step('failed-read-keeps-the-reply', page, async () => {
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.coordinator)}`);
+    await clickRow(page, 'Agents', 'Docs writer');
+    await send(page, 'please wait 4 before answering', 'Docs writer');
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.spinner, 20_000, 'Docs writer waiting');
+    await delay(500);
+    await page.go('about:blank');
+    await until(async () => (await messagesOf(sessions.docs)).at(-1)?.role === 'assistant', 60_000, 'the reply while the page is closed');
+    // Reopen while every read of that conversation fails, then let a message arrive live.
+    let failed = 0;
+    const docs = `/sessions/${encodeURIComponent(sessions.docs)}/messages?`;
+    const stop = page.on('Fetch.requestPaused', params => params.request.url.includes(docs)
+      ? (failed++, page.call('Fetch.failRequest', { requestId: params.requestId, errorReason: 'Failed' }))
+      : page.call('Fetch.continueRequest', { requestId: params.requestId }));
+    await page.call('Fetch.enable', { patterns: [{ urlPattern: '*/__chat/api/sessions/*', requestStage: 'Request' }] });
+    await page.go(`${CHAT}/tuner`);
+    await until(() => failed > 0, 15_000, 'the conversation read fails');
+    await delay(1500);
+    const before = await newestSeq(sessions.docs);
+    await agentPrompt(sessions.docs, 'please wait 1 then answer the agent');
+    await until(() => agentOutputAfter(sessions.docs, before), 60_000, 'a live message in that conversation');
+    await delay(1500);
+    stop();
+    await page.call('Fetch.disable');
+    await page.go(`${CHAT}/tuner`);
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.unread, 15_000, 'the reply shows unread once the read succeeds');
+    await page.key('Escape', 'Escape', 27);
   });
 
   await step('live-roster', page, async () => {
