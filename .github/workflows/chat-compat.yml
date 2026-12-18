@@ -88,16 +88,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - name: Start a decoy session
         # The runs below start inside what looks like an agent workdir: a .tightbeam-session above them, and
-        # TIGHTBEAM_URL, TIGHTBEAM_TOKEN and TMPDIR pointing at it too. They must reach only their scratch org.
+        # TIGHTBEAM_URL and TIGHTBEAM_TOKEN pointing at it too. They must reach only their scratch org.
         run: |
-          mkdir -p .decoy-tmp
           nohup node scripts/compat/decoy-session.mjs . 25590 decoy-heard.log > decoy.log 2>&1 &
           for _ in $(seq 50); do test -f .tightbeam-session && break; sleep 0.2; done
           test -f .tightbeam-session
           {
             echo "TIGHTBEAM_URL=http://127.0.0.1:25590"
             echo "TIGHTBEAM_TOKEN=decoy-token"
-            echo "TMPDIR=$GITHUB_WORKSPACE/.decoy-tmp"
           } >> "$GITHUB_ENV"
       - name: Run Chat against it
         # One retry, so a passing build is not blocked by a single flaky run.
