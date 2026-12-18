@@ -1,0 +1,390 @@
+// End-to-end check of Tuner on the web against one published Tightbeam package, on an isolated scratch
+// base with a stand-in model and headless Chrome. Runs Chat with CHAT_TUNER off, then on, and keeps
+// screenshots of what it saw. No secrets and no network model.
+// Usage: node scripts/compat/tuner.mjs <tightbeam package dir> <chat app dir> <out dir>
+import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+const [packageDir, chatDir, outDir] = process.argv.slice(2).map(value => path.resolve(value));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tuner-e2e-'));
+const [base, home, chatHome] = ['base', 'home', 'chat-home'].map(name => path.join(root, name));
+for (const dir of [base, home, chatHome, outDir]) fs.mkdirSync(dir, { recursive: true });
+const GATEWAY = 'http://127.0.0.1:25501';
+const MODEL = 'compat-fixture';
+const REPLY = 'tuner fixture reply';
+const CHAT = 'http://127.0.0.1:4178';
+const USER = 'compat-owner';
+const children = [];
+const steps = [];
+const log = name => fs.openSync(path.join(outDir, name), 'a');
+const start = (command, args, options, logName) => {
+  const out = log(logName);
+  const child = spawn(command, args, { ...options, stdio: ['ignore', out, out] });
+  children.push(child);
+  return child;
+};
+async function until(check, ms, label) {
+  const end = Date.now() + ms;
+  let last;
+  for (;;) {
+    try { const value = await check(); if (value) return value; } catch (error) { last = error; }
+    if (Date.now() > end) throw new Error(`timed out: ${label}${last ? ` (${last.message})` : ''}`);
+    await delay(250);
+  }
+}
+
+// Stand-in OpenAI-compatible model: one fixed reply, after "wait N" seconds when the prompt asks.
+const provider = http.createServer(async (request, response) => {
+  if (request.method === 'GET' && request.url === '/v1/models') {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    return response.end(JSON.stringify({ object: 'list',
+      data: [{ object: 'model', id: MODEL, owned_by: 'scratch', context_window: 32768 }] }));
+  }
+  if (request.method !== 'POST' || request.url !== '/v1/chat/completions') return response.writeHead(404).end();
+  let body = '';
+  for await (const chunk of request) body += chunk;
+  const wait = /please wait (\d+)/.exec(body);
+  if (wait) await delay(Number(wait[1]) * 1000);
+  const envelope = { id: 'fixture', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: MODEL };
+  const send = value => response.write(`data: ${JSON.stringify({ ...envelope, ...value })}\n\n`);
+  response.writeHead(200, { 'content-type': 'text/event-stream' });
+  send({ choices: [{ index: 0, delta: { role: 'assistant', content: REPLY }, finish_reason: null }] });
+  send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+  return response.end('data: [DONE]\n\n');
+});
+
+const gatewayEnv = { HOME: home, LANG: 'C.UTF-8', TIGHTBEAM_BASE_DIR: base, TIGHTBEAM_PORT: '25501',
+  PATH: [process.env.COMPAT_TOOLS_BIN, path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin']
+    .filter(Boolean).join(':') };
+const gatewayBin = path.join(packageDir, 'tightbeam/bin/tightbeam-gateway');
+let gateway;
+const startGateway = async () => {
+  gateway = start(gatewayBin, ['start'], { env: gatewayEnv, detached: true }, 'gateway.log');
+  return until(async () => (await fetch(`${GATEWAY}/version`)).json(), 90_000, 'Gateway start');
+};
+const stopGateway = async () => {
+  await run(gatewayBin, ['stop'], { env: gatewayEnv, timeout: 60_000 });
+  await until(() => fetch(`${GATEWAY}/version`).then(() => false, () => true), 90_000, 'Gateway stop');
+};
+const cli = async (...args) => (await run(path.join(packageDir, 'tightbeam/bin/tightbeam'), args,
+  { env: gatewayEnv, encoding: 'utf8', timeout: 120_000 })).stdout;
+const asOwner = (...args) => cli(...args, '--as-user', USER);
+
+async function pair() {
+  const socket = new WebSocket(`${GATEWAY.replace('http', 'ws')}/ws`);
+  const result = await new Promise((resolve, reject) => {
+    socket.onopen = () => socket.send(JSON.stringify({ type: 'pair_request', protocolVersion: 1, deviceId: 'compat-device',
+      claimedName: USER, deviceInfo: { platform: 'test', model: 'compat' } }));
+    socket.onmessage = event => { const frame = JSON.parse(event.data); if (frame.type === 'pair_result') resolve(frame); };
+    setTimeout(() => reject(new Error('pairing timed out')), 20_000).unref();
+  });
+  socket.close();
+  if (!result.success) throw new Error(`pairing failed: ${result.reason}`);
+}
+const spawnAgent = (display, name, key, as) => until(async () => JSON.parse(await cli('spawn', '--display', display,
+  '--name', name, '--archetype', 'default', '--host', os.hostname(), '--harness', 'pi', '--model', `compat-local/${MODEL}`,
+  '--effort', 'off', '--key', key, ...(as ? ['--as', as] : ['--as-user', USER]))).sessionKey, 300_000, `spawn ${display}`);
+
+let chat;
+async function startChat(extra) {
+  if (chat) { chat.kill('SIGKILL'); await delay(500); }
+  chat = start(process.execPath, ['server/chat-server.mjs'], { cwd: chatDir, env: { HOME: chatHome, PATH: gatewayEnv.PATH,
+    CHAT_PUBLIC_ORIGIN: CHAT, CHAT_GATEWAY_MAP_FILE: path.join(root, 'map.json'), CHAT_DEFAULT_GATEWAY_ORIGIN: GATEWAY,
+    CHAT_DEFAULT_SESSION_KEY: sessions.coordinator, CHAT_DEFAULT_PRINCIPAL_KEY: USER, CHAT_REST_HUMAN_SEND: '1', ...extra } },
+  'chat.log');
+  await until(async () => (await fetch(`${CHAT}/__chat/version`)).ok, 30_000, 'Chat server');
+}
+
+// Headless Chrome over the DevTools protocol; each browser is its own device with its own storage.
+const chromeBin = process.env.CHROME_BIN ?? 'google-chrome';
+async function openBrowser(name) {
+  const profile = path.join(root, `chrome-${name}`);
+  start(chromeBin, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
+    '--no-default-browser-check', '--window-size=1280,800',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1', 'about:blank'], {}, `chrome-${name}.log`);
+  const port = await until(() => fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0],
+    30_000, 'Chrome');
+  const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json())
+    .find(item => item.type === 'page'), 10_000, 'Chrome page');
+  const devtools = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { devtools.onopen = resolve; devtools.onerror = reject; });
+  let sequence = 0;
+  const waiting = new Map();
+  devtools.onmessage = event => {
+    const message = JSON.parse(event.data);
+    waiting.get(message.id)?.(message);
+    waiting.delete(message.id);
+  };
+  const call = (method, params = {}) => new Promise(resolve => {
+    const id = ++sequence;
+    waiting.set(id, resolve);
+    devtools.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async expression => {
+    const reply = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (reply.error || reply.result?.exceptionDetails) throw new Error(`page evaluation failed: ${expression.slice(0, 80)}`);
+    return reply.result.result.value;
+  };
+  await call('Page.enable');
+  const page = {
+    evaluate,
+    async view(width, height, dark) {
+      await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false });
+      await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
+    },
+    async go(url) { await call('Page.navigate', { url }); await delay(500); },
+    async shot(name) {
+      await delay(400);
+      const shot = await call('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(outDir, `${name}.png`), Buffer.from(shot.result.data, 'base64'));
+    },
+    async click(selector) {
+      await until(() => evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return false; el.click(); return true; })()`), 15_000, `click ${selector}`);
+    },
+    async key(key, code, keyCode, modifiers = 0, text) {
+      for (const type of ['rawKeyDown', ...(text ? ['char'] : []), 'keyUp']) {
+        await call('Input.dispatchKeyEvent', { type, key, code, modifiers, windowsVirtualKeyCode: keyCode,
+          ...(text && type !== 'keyUp' ? { text } : {}) });
+      }
+    },
+    type: text => call('Input.insertText', { text }),
+  };
+  return page;
+}
+
+// What the page shows, read from the DOM.
+const sidebar = page => page.evaluate(`Object.fromEntries([...document.querySelectorAll('.tuner-section')].map(section => [
+  section.querySelector('.tuner-section-title span').textContent,
+  { count: Number(section.querySelector('.tuner-count').textContent),
+    rows: [...section.querySelectorAll('.tuner-row')].map(row => ({ name: row.querySelector('.tuner-row-name').textContent,
+      depth: Number(row.style.getPropertyValue('--tuner-depth') || 0), spinner: !!row.querySelector('.tuner-row-status .tuner-spinner'),
+      unread: !!row.querySelector('.tuner-unread'), caption: row.querySelector('.tuner-row-caption')?.textContent ?? '',
+      logo: row.querySelector('.tuner-maker')?.getAttribute('aria-label') ?? '' })) }]))`);
+const row = async (page, section, name) => (await sidebar(page))[section]?.rows.find(item => item.name === name);
+const status = page => page.evaluate(`document.querySelector('.tb-chat-status-control')?.getAttribute('aria-label') ?? ''`);
+const chatText = page => page.evaluate(`[...document.querySelectorAll('[role=log] article')].map(a => a.textContent).join('\\n')`);
+const clickRow = (page, section, name) => until(() => page.evaluate(`(() => {
+  const section = [...document.querySelectorAll('.tuner-section')].find(item => item.querySelector('.tuner-section-title span').textContent === ${JSON.stringify(section)});
+  const row = [...section.querySelectorAll('.tuner-row')].find(item => item.querySelector('.tuner-row-name').textContent === ${JSON.stringify(name)});
+  if (!row) return false; row.querySelector('.tuner-row-main').click(); return true; })()`), 15_000, `row ${name}`);
+async function send(page, text, agent) {
+  if (agent) await until(() => page.evaluate(`document.querySelector('.tb-chat textarea')?.getAttribute('aria-label') === ${JSON.stringify(`Message to ${agent}`)}`),
+    30_000, `the composer for ${agent}`);
+  await until(async () => /Connected/.test(await status(page)), 30_000, 'Connected');
+  await page.evaluate(`document.querySelector('.tb-chat textarea').focus()`);
+  await page.type(text);
+  await delay(200);
+  await page.key('Enter', 'Enter', 13, 0, '\r');
+}
+const closeChatDialogs = page => page.evaluate(`[...document.querySelectorAll('.tb-chat [role=dialog] button')]
+  .find(b => /close/i.test(b.getAttribute('aria-label') ?? ''))?.click()`);
+
+async function step(name, page, body) {
+  try {
+    await body();
+    steps.push({ name, passed: true });
+  } catch (error) {
+    steps.push({ name, passed: false, error: String(error?.message ?? error) });
+    try { await page?.shot(`failed-${name}`); } catch { /* no page to capture */ }
+    throw error;
+  } finally {
+    process.stdout.write(`${JSON.stringify(steps.at(-1) ?? { name })}\n`);
+  }
+}
+
+const sessions = {};
+let passed = false;
+try {
+  await new Promise(resolve => provider.listen(25502, '127.0.0.1', resolve));
+  await step('start', null, async () => {
+    await startGateway();
+    await pair();
+    await asOwner('onboard', 'local-openai', '--name', 'compat-local', '--endpoint', 'http://127.0.0.1:25502/v1');
+    sessions.coordinator = await spawnAgent('Release coordinator', 'test:coord', 'tuner-1');
+    sessions.docs = await spawnAgent('Docs writer', 'test:docs', 'tuner-2');
+    sessions.checker = await spawnAgent('Build checker', 'test:check', 'tuner-3', 'test:coord');
+  });
+  fs.writeFileSync(path.join(root, 'map.json'), JSON.stringify({ version: 1, gateways: [{ origin: GATEWAY, baseDir: base }] }));
+
+  const page = await openBrowser('one');
+  await step('flag-off', page, async () => {
+    await startChat({});
+    const tuner = await fetch(`${CHAT}/tuner`);
+    const roster = await fetch(`${CHAT}/__chat/api/tuner/roster`);
+    if (tuner.status !== 404 || roster.status !== 404) throw new Error(`with the flag off /tuner is ${tuner.status}, the roster ${roster.status}`);
+    await page.view(1280, 800, false);
+    await page.go(`${CHAT}/`);
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'Chat at / connects');
+    if (await page.evaluate(`!!document.querySelector('.tuner')`)) throw new Error('Tuner showed up at /');
+  });
+
+  await step('root-unchanged-with-flag-on', page, async () => {
+    await startChat({ CHAT_TUNER: '1' });
+    await page.go(`${CHAT}/`);
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'Chat at / connects');
+    await closeChatDialogs(page);
+    if (await page.evaluate(`!!document.querySelector('.tuner')`)) throw new Error('Tuner showed up at /');
+    await send(page, 'root page send');
+    await until(async () => (await chatText(page)).includes(REPLY), 60_000, 'a reply at /');
+  });
+
+  await step('tree-and-spotlight', page, async () => {
+    await page.go(`${CHAT}/tuner`);
+    await until(() => page.evaluate(`document.querySelectorAll('.tuner-spotlight-result').length === 3`), 30_000, 'Spotlight lists every agent');
+    const agents = (await sidebar(page)).Agents;
+    const checker = agents.rows.find(item => item.name === 'Build checker');
+    if (agents.count !== 3 || checker?.depth !== 1) throw new Error(`tree: ${JSON.stringify(agents)}`);
+    if (!checker.caption.includes('default • compat-local/compat-fixture off') || checker.logo !== 'Earendil') {
+      throw new Error(`caption: ${JSON.stringify(checker)}`);
+    }
+    await page.shot('spotlight-open-light');
+    await page.type('writer doc');
+    await until(() => page.evaluate(`document.querySelectorAll('.tuner-spotlight-result').length === 1`), 5_000, 'words in any order');
+    await page.key('Enter', 'Enter', 13, 0, '\r');
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'the chosen chat connects');
+    const search = await page.evaluate('location.search');
+    if (new URLSearchParams(search).get('session') !== sessions.docs) throw new Error(`URL: ${search}`);
+    await page.go(`${CHAT}/tuner${search}`);
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'the chat reopens after reload');
+    if (await page.evaluate(`!!document.querySelector('.tuner-spotlight')`)) throw new Error('Spotlight opened over a selected chat');
+    // Ctrl+Space opens Spotlight from anywhere.
+    await page.evaluate(`document.activeElement?.blur()`);
+    await page.key(' ', 'Space', 32, 2);
+    await until(() => page.evaluate(`!!document.querySelector('.tuner-spotlight')`), 5_000, 'Ctrl+Space opens Spotlight');
+    await page.key('Escape', 'Escape', 27);
+  });
+
+  await step('filters', page, async () => {
+    await page.evaluate(`(() => { const input = document.querySelector('.tuner-filter input');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'checker');
+      input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await until(async () => {
+      const agents = (await sidebar(page)).Agents;
+      return agents.count === 1 && agents.rows.length === 2 && agents.rows[0].name === 'Release coordinator';
+    }, 5_000, 'a match keeps its parent as context');
+    await page.evaluate(`(() => { const input = document.querySelector('.tuner-filter input');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '');
+      input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await until(async () => (await sidebar(page)).Agents.rows.length === 3, 5_000, 'the filter clears');
+  });
+
+  await step('waiting-and-replies', page, async () => {
+    await send(page, 'please wait 25 before answering', 'Docs writer');
+    await until(async () => (await row(page, 'Agents', 'Docs writer'))?.spinner && (await row(page, 'Recent', 'Docs writer'))?.spinner,
+      20_000, 'a spinner in Recent and the tree');
+    if (await row(page, 'Replies', 'Docs writer')) throw new Error('the chat on screen is listed in Replies');
+    await clickRow(page, 'Agents', 'Release coordinator');
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.spinner, 10_000, 'the waiting chat in Replies');
+    await send(page, 'please wait 2 then answer', 'Release coordinator');
+    await until(async () => (await chatText(page)).includes(REPLY), 60_000, 'a reply on screen');
+    await page.shot('replies-waiting-desktop-light');
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.unread, 60_000, 'the reply arrives unread');
+    // Another waiting chat, so Replies shows a spinner beside the unread reply.
+    await clickRow(page, 'Agents', 'Build checker');
+    await send(page, 'please wait 30 before answering', 'Build checker');
+    await clickRow(page, 'Agents', 'Release coordinator');
+    await until(async () => (await row(page, 'Replies', 'Build checker'))?.spinner, 20_000, 'Build checker waiting');
+    await page.shot('replies-spinner-and-unread-desktop-light');
+    await page.view(1280, 800, true);
+    await page.shot('replies-spinner-and-unread-desktop-dark');
+    await page.view(1280, 800, false);
+  });
+
+  await step('survives-reload', page, async () => {
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.coordinator)}`);
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.unread && (await row(page, 'Replies', 'Build checker'))?.spinner,
+      15_000, 'Replies and spinners after reload');
+  });
+
+  const other = await openBrowser('two');
+  await step('cleared-on-another-device', other, async () => {
+    await other.view(1280, 800, false);
+    await other.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.docs)}`);
+    await until(async () => /Connected/.test(await status(other)), 30_000, 'the other device opens the chat');
+    await until(async () => !(await row(page, 'Replies', 'Docs writer')), 30_000, 'reading on another device clears Replies here');
+  });
+
+  await step('status-menu', page, async () => {
+    await page.click('.tb-chat-status-control');
+    await until(() => page.evaluate(`(() => { const popup = document.querySelector('.tb-chat-status-popup');
+      return popup && /Effort\\s*off/.test(popup.textContent) && /Harness\\s*pi \\(Earendil\\)/.test(popup.textContent) &&
+        !!popup.querySelector('.tuner-maker'); })()`), 10_000, 'harness, logo, model and effort in the status menu');
+    await page.shot('status-menu-open-light');
+    await page.view(1280, 800, true);
+    await page.shot('status-menu-open-dark');
+    await page.view(1280, 800, false);
+    await page.click('.tb-chat-status-popup button[aria-label="Close connection details"]');
+  });
+
+  await step('live-roster', page, async () => {
+    sessions.fresh = await spawnAgent('Fresh helper', 'test:fresh', 'tuner-4', 'test:coord');
+    await until(async () => (await row(page, 'Agents', 'Fresh helper'))?.depth === 1, 30_000, 'a new agent appears under its parent');
+    await asOwner('retire', '--session', sessions.fresh);
+    await until(async () => !(await row(page, 'Agents', 'Fresh helper')), 30_000, 'a retired agent disappears');
+  });
+
+  await step('dismiss-and-remove', page, async () => {
+    await until(async () => (await row(page, 'Replies', 'Build checker'))?.unread, 60_000, 'Build checker replies');
+    await page.evaluate(`[...document.querySelectorAll('.tuner-row')].find(r => r.closest('.tuner-section').querySelector('.tuner-section-title span').textContent === 'Replies' && r.textContent.includes('Build checker')).querySelector('.tuner-row-remove').click()`);
+    await until(async () => !(await row(page, 'Replies', 'Build checker')), 5_000, 'x dismisses a reply');
+    await page.evaluate(`[...document.querySelectorAll('.tuner-row')].find(r => r.closest('.tuner-section').querySelector('.tuner-section-title span').textContent === 'Recent' && r.textContent.includes('Build checker')).querySelector('.tuner-row-remove').click()`);
+    await until(async () => !(await row(page, 'Recent', 'Build checker')), 5_000, 'x removes from Recent');
+  });
+
+  await step('narrow-drawer', page, async () => {
+    await page.view(390, 844, false);
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.coordinator)}`);
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'Connected');
+    if (await page.evaluate(`document.querySelector('.tuner').classList.contains('tuner-sidebar-open')`)) throw new Error('drawer open over a chosen chat');
+    await page.click('.tuner-chrome button[aria-label="Show agents"]');
+    await until(() => page.evaluate(`document.querySelector('.tuner').classList.contains('tuner-sidebar-open')`), 5_000, 'the drawer opens');
+    await page.shot('narrow-drawer-open-light');
+    await page.view(390, 844, true);
+    await page.shot('narrow-drawer-open-dark');
+    await clickRow(page, 'Agents', 'Docs writer');
+    await until(() => page.evaluate(`document.querySelector('.tuner').classList.contains('tuner-sidebar-closed')`), 5_000, 'choosing closes the drawer');
+    await page.shot('narrow-chat-dark');
+    await page.view(390, 844, false);
+    await page.shot('narrow-chat-light');
+    await page.view(1280, 800, false);
+  });
+
+  await step('sidebar-toggle-remembered', page, async () => {
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.coordinator)}`);
+    await page.click('.tuner-chrome button[aria-label="Hide agents"]');
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.coordinator)}`);
+    await until(() => page.evaluate(`document.querySelector('.tuner')?.classList.contains('tuner-sidebar-closed')`), 10_000, 'still hidden after reload');
+    await page.shot('desktop-sidebar-hidden-light');
+    await page.click('.tuner-chrome button[aria-label="Show agents"]');
+  });
+
+  await step('roster-error', page, async () => {
+    await stopGateway();
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.coordinator)}`);
+    await until(async () => (await sidebar(page)).Agents?.count === 3, 10_000, 'the cached list shows at once');
+    await page.click('.tuner-warning');
+    await until(() => page.evaluate(`/HTTP|Could not/.test(document.querySelector('.tuner-error-text')?.textContent ?? '') &&
+      [...document.querySelectorAll('.tuner-dialog button')].some(b => b.textContent === 'Copy')`), 30_000, 'the error dialog');
+    await page.shot('agents-error-dialog-light');
+    await page.view(1280, 800, true);
+    await page.shot('agents-error-dialog-dark');
+    await startGateway();
+  });
+  passed = true;
+} catch (error) {
+  process.stderr.write(`${error?.message ?? error}\n`);
+} finally {
+  fs.writeFileSync(path.join(outDir, 'result.json'), `${JSON.stringify({ passed, steps }, null, 2)}\n`);
+  try { await run(gatewayBin, ['stop'], { env: gatewayEnv, timeout: 60_000 }); } catch { /* already stopped */ }
+  for (const child of children) child.kill('SIGKILL');
+  provider.close();
+  process.exit(passed ? 0 : 1);
+}

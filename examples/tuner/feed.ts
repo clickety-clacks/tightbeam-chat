@@ -1,0 +1,169 @@
+import { markerFrom, messageFrom, type RepliesMarker, type RepliesMessage } from './replies';
+
+/** What the Tuner change connection reports, already decoded. */
+export type FeedEvent =
+  | { readonly kind: 'ready'; readonly reconnect: boolean }
+  | { readonly kind: 'message'; readonly message: RepliesMessage }
+  | { readonly kind: 'marker'; readonly marker: RepliesMarker }
+  | { readonly kind: 'session'; readonly sessionKey: string; readonly change: 'upsert' | 'retired';
+      readonly spawned: boolean; readonly payload: Record<string, unknown> }
+  | { readonly kind: 'down' };
+
+const CLASSES = ['message.created', 'read_marker.updated', 'session.spawned', 'session.updated',
+  'session.harness_changed', 'session.retired'];
+const HEARTBEAT_TIMEOUT_MS = 90_000;
+
+/**
+ * Follows the reader's messages, read markers and agent changes over the Chat server's
+ * Tuner change connection, reconnecting with growing pauses while the page is open.
+ */
+export function followChanges(gateway: string, onEvent: (event: FeedEvent) => void): () => void {
+  let stopped = false;
+  let socket: WebSocket | undefined;
+  let retry = 1;
+  let readyOnce = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let quietTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const quiet = () => {
+    if (quietTimer) clearTimeout(quietTimer);
+    quietTimer = setTimeout(() => socket?.close(), HEARTBEAT_TIMEOUT_MS);
+  };
+  const open = () => {
+    if (stopped) return;
+    const url = new URL('/__chat/api/tuner/changes', window.location.origin);
+    url.searchParams.set('gateway', gateway);
+    url.searchParams.set('protocolVersion', '2');
+    url.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const current = new WebSocket(url);
+    socket = current;
+    let ready = false;
+    quiet();
+    current.onmessage = (event) => {
+      quiet();
+      let frame: Record<string, unknown>;
+      try { frame = JSON.parse(String(event.data)); } catch { return; }
+      if (frame.type === 'auth_result') {
+        if (frame.success !== true) { current.close(); return; }
+        current.send(JSON.stringify({ type: 'subscribe', protocolVersion: 2, subscriptionId: 'tuner',
+          filters: { classes: CLASSES } }));
+        return;
+      }
+      if (frame.type === 'subscription_ready' && frame.subscriptionId === 'tuner') {
+        if (ready) return;
+        ready = true;
+        retry = 1;
+        onEvent({ kind: 'ready', reconnect: readyOnce });
+        readyOnce = true;
+        return;
+      }
+      if (frame.type === 'error') { current.close(); return; }
+      if (frame.type !== 'change' && typeof frame.class !== 'string') return;
+      const payload = frame.payload && typeof frame.payload === 'object' ? frame.payload as Record<string, unknown> : {};
+      const refs = frame.refs && typeof frame.refs === 'object' ? frame.refs as Record<string, unknown> : {};
+      switch (frame.class) {
+        case 'message.created': {
+          const message = messageFrom(payload);
+          if (message) onEvent({ kind: 'message', message });
+          break;
+        }
+        case 'read_marker.updated': {
+          const marker = markerFrom(payload);
+          if (marker) onEvent({ kind: 'marker', marker });
+          break;
+        }
+        case 'session.spawned':
+        case 'session.updated':
+        case 'session.harness_changed':
+        case 'session.retired': {
+          const sessionKey = typeof payload.sessionKey === 'string' ? payload.sessionKey
+            : typeof refs.sessionKey === 'string' ? refs.sessionKey : undefined;
+          if (sessionKey) onEvent({ kind: 'session', sessionKey, payload,
+            change: frame.class === 'session.retired' ? 'retired' : 'upsert', spawned: frame.class === 'session.spawned' });
+          break;
+        }
+        default:
+      }
+    };
+    current.onclose = () => {
+      if (socket !== current) return;
+      socket = undefined;
+      if (quietTimer) clearTimeout(quietTimer);
+      if (stopped) return;
+      onEvent({ kind: 'down' });
+      retryTimer = setTimeout(open, retry * 1000);
+      retry = Math.min(retry * 2, 30);
+    };
+  };
+  open();
+  return () => {
+    stopped = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    if (quietTimer) clearTimeout(quietTimer);
+    socket?.close();
+  };
+}
+
+async function getJson(path: string): Promise<unknown> {
+  const response = await fetch(path, { cache: 'no-store', credentials: 'same-origin' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+/** Every read marker of the reader, following the pages. */
+export async function fetchMarkers(gateway: string): Promise<RepliesMarker[]> {
+  const markers: RepliesMarker[] = [];
+  const seen = new Set<string>();
+  let after: string | undefined;
+  for (;;) {
+    const query = new URLSearchParams({ gateway, ...(after ? { after } : {}) });
+    const body = await getJson(`/__chat/api/tuner/read-markers?${query}`) as {
+      items?: unknown[]; page?: { hasMoreAfter?: boolean; newestCursor?: string | null } };
+    for (const item of body.items ?? []) { const marker = markerFrom(item); if (marker) markers.push(marker); }
+    const cursor = body.page?.newestCursor;
+    if (!body.page?.hasMoreAfter || !cursor || seen.has(cursor)) return markers;
+    seen.add(cursor);
+    after = cursor;
+  }
+}
+
+/** Each conversation's newest message number. */
+export async function fetchSequences(gateway: string): Promise<Record<string, number>> {
+  const body = await getJson(`/__chat/api/tuner/message-sequences?${new URLSearchParams({ gateway })}`) as { items?: unknown[] };
+  const result: Record<string, number> = {};
+  for (const item of body.items ?? []) {
+    const row = item as { sessionKey?: unknown; latestMessageSeq?: unknown };
+    if (typeof row?.sessionKey === 'string' && Number.isSafeInteger(row.latestMessageSeq)) result[row.sessionKey] = row.latestMessageSeq as number;
+  }
+  return result;
+}
+
+/** The newest page of one conversation's messages, through Chat's existing route. */
+export async function fetchRecentMessages(gateway: string, sessionKey: string): Promise<RepliesMessage[]> {
+  const query = new URLSearchParams({ gateway, limit: '50', tail: 'true' });
+  const body = await getJson(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}/messages?${query}`) as { items?: unknown[] };
+  return (body.items ?? []).map(messageFrom).filter((message): message is RepliesMessage =>
+    Boolean(message) && message!.sessionKey === sessionKey);
+}
+
+/** Moves the shared read marker forward to `sequence`, never back, through Chat's existing routes. */
+export async function advanceSharedMarker(gateway: string, route: 'gateway-configured-user' | 'gateway-user-device',
+  userId: string, sessionKey: string, sequence: number): Promise<void> {
+  const scopeKey = `${sessionKey}:session-read-position`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const read = await fetch(`/__chat/api/read-markers/${encodeURIComponent(scopeKey)}?${new URLSearchParams({ gateway })}`,
+      { cache: 'no-store', credentials: 'same-origin' });
+    let current: number | null = null;
+    if (read.ok) current = markerFrom((await read.json() as { item?: unknown }).item)?.marker ?? null;
+    else if (read.status !== 404) return;
+    if (current !== null && current >= sequence) return;
+    const write = await fetch(`/__chat/agent/dispatch?${new URLSearchParams({ gateway })}`, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ verb: 'read-marker-set', ...(route === 'gateway-configured-user' ? { asUser: userId } : {}),
+        params: { scopeKey, marker: String(sequence), expectedCurrent: current === null ? null : String(current) } }),
+    });
+    if (write.ok) return;
+    const error = await write.json().catch(() => undefined) as { error?: { code?: string } } | undefined;
+    if (error?.error?.code !== 'read_marker_conflict') return;
+  }
+}

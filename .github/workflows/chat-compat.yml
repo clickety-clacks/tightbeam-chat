@@ -16,6 +16,8 @@ on:
   pull_request:
     paths:
       - scripts/compat/**
+      - examples/tuner/**
+      - examples/tuner.html
       - .github/workflows/chat-compat.yml
 
 permissions:
@@ -92,6 +94,15 @@ jobs:
           done
           cp "compat-result/attempt-$attempt/result.json" compat-result/result.json
           jq -e '.passed == true' compat-result/result.json
+        env:
+          COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
+      - name: Run Tuner against it
+        # Tuner on the web with CHAT_TUNER off and on; keeps its screenshots. One retry, as above.
+        run: |
+          for attempt in 1 2; do
+            node scripts/compat/tuner.mjs tightbeam chat-app "compat-result/tuner-attempt-$attempt" && break
+          done
+          jq -e '.passed == true' "compat-result/tuner-attempt-$attempt/result.json"
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
       - if: always()
