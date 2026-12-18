@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import type { ConnectionDetailRow } from '../../src';
 import { loadConfiguredChatTarget, type ChatTarget } from '../entry';
 import { ChatPane, type ChatObserver } from './ChatPane';
-import { advanceSharedMarker, fetchMarkers, fetchMessagesAfter, fetchSequences, followChanges, type FeedEvent } from './feed';
+import { advanceSharedMarker, fetchEndedTurns, fetchMarkers, fetchMessagesAfter, fetchSequences, followChanges, type FeedEvent } from './feed';
 import { MakerLogo, harnessMaker } from './MakerLogo';
 import { acceptPrompt, advanceWatermark, notePrompt, applyMarker, applyMessage, dismiss, emptyReplies, failPrompt, hasUnread, isWaiting,
-  endTurn, markSeen, pruneReplies, repliesOrder, type RepliesState } from './replies';
+  endTurn, knownPromptTurns, markSeen, pruneReplies, repliesOrder, type RepliesState } from './replies';
 import { agentCaption, agentTree, applySessionChange, fetchRoster, nameMatches, type TunerAgent } from './roster';
 import { defaultUi, readRecent, readReplies, readRoster, readUi, storageScope, writeRecent, writeReplies, writeRoster, writeUi,
   type SectionName, type UiState } from './storage';
@@ -130,7 +130,11 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
   // Catch up after the change connection (re)opens. Each conversation's newest message number says
   // which ones moved since this browser last saw them; only those are read, and each only back to the
   // last message seen, so the work follows what happened while the page was away, not the org's size.
-  const catchUp = useCallback(async () => {
+  // Once it finishes, messages seen live move the marks too, so a reload does not read them again; a
+  // gap in the change connection reopens it, and the next catch-up reads whatever was missed.
+  const caughtUp = useRef(0);
+  const connection = useRef(0);
+  const catchUp = useCallback(async (generation: number) => {
     const gateway = configured.gateway;
     const user = configured.principalKey;
     try {
@@ -143,14 +147,26 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
     const listed = new Set(agentsRef.current.map(agent => agent.sessionKey));
     const inList = (key: string) => listed.size === 0 || listed.has(key);
     // The first visit only records where every conversation stands.
-    if (sequences && !state.watermarks) { updateReplies(next => ({ ...next, watermarks: { ...sequences } })); return; }
+    if (sequences && !state.watermarks) {
+      updateReplies(next => ({ ...next, watermarks: { ...sequences } }));
+      if (connection.current === generation) caughtUp.current = generation;
+      return;
+    }
+    // A prompt sent while its agent was busy is first seen without its turn, which is only known once
+    // that turn starts; its conversation is read again from the prompt until the turn is known.
+    const readFrom: Record<string, number> = {};
+    for (const prompt of Object.values(state.pending)) {
+      if (prompt.turnSeq !== undefined || prompt.promptSeq === undefined) continue;
+      readFrom[prompt.sessionKey] = Math.min(readFrom[prompt.sessionKey] ?? Infinity, prompt.promptSeq - 1);
+    }
     const wanted = sequences
-      ? Object.entries(sequences).filter(([key, seq]) => seq > (state.watermarks?.[key] ?? 0) && inList(key)).map(([key]) => key)
+      ? Object.entries(sequences).filter(([key, seq]) => (seq > (state.watermarks?.[key] ?? 0) || key in readFrom) && inList(key)).map(([key]) => key)
       : [...new Set(Object.values(state.pending).map(prompt => prompt.sessionKey))].filter(inList);
     const queue = [...wanted];
     const worker = async () => {
       for (let key = queue.shift(); key !== undefined; key = queue.shift()) {
-        const { messages, complete } = await fetchMessagesAfter(gateway, key, repliesRef.current.watermarks?.[key] ?? 0);
+        const after = Math.min(repliesRef.current.watermarks?.[key] ?? 0, readFrom[key] ?? Infinity);
+        const { messages, complete } = await fetchMessagesAfter(gateway, key, after);
         const seq = sequences?.[key];
         updateReplies(next => {
           const result = messages.reduce((acc, message) => applyMessage(acc, message, shownRef.current), next);
@@ -159,6 +175,18 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
       }
     };
     await Promise.all([worker(), worker()]);
+    // A turn can end without writing anything; the conversation's turns say whether a waiting prompt's turn is over.
+    const waiting = [...new Set(Object.values(repliesRef.current.pending).map(prompt => prompt.sessionKey))]
+      .filter(key => inList(key) && knownPromptTurns(repliesRef.current, key).length > 0);
+    await Promise.all(waiting.map(async key => {
+      try {
+        const { ended, newest } = await fetchEndedTurns(gateway, key);
+        updateReplies(next => knownPromptTurns(next, key)
+          .filter(turnSeq => ended.has(turnSeq) || (newest !== undefined && turnSeq < newest))
+          .reduce((acc, turnSeq) => endTurn(acc, key, turnSeq), next));
+      } catch { /* The prompt keeps waiting until its turn is seen to end. */ }
+    }));
+    if (connection.current === generation) caughtUp.current = generation;
   }, [configured.gateway, configured.principalKey, updateReplies]);
 
   useEffect(() => {
@@ -167,12 +195,19 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
       switch (event.kind) {
         case 'ready':
           if (event.reconnect) refreshRoster();
-          void catchUp();
+          void catchUp(++connection.current).catch(() => undefined);
           break;
-        case 'message':
-          updateReplies(state => advanceWatermark(applyMessage(state, event.message, shownRef.current),
-            event.message.sessionKey, event.message.seq, true));
+        case 'down':
+          connection.current++;
           break;
+        case 'message': {
+          const live = caughtUp.current === connection.current;
+          updateReplies(state => {
+            const next = applyMessage(state, event.message, shownRef.current);
+            return live ? advanceWatermark(next, event.message.sessionKey, event.message.seq) : next;
+          });
+          break;
+        }
         case 'turn-ended':
           updateReplies(state => endTurn(state, event.sessionKey, event.turnSeq));
           break;
