@@ -26,7 +26,8 @@ import { ReleaseNotesDialog, type ChatOverlay } from './ReleaseNotesDialog';
 import { WorkItems } from './WorkItemStrip';
 import { appendWorkItemId, isWorkItemId } from './workItemId';
 import { mentionedWorkItems } from './workItemMentions';
-import { CHAT_RELEASE_VERSION, RELEASE_NOTES, recordSeenReleaseVersion, releaseNotesForBuild, unseenReleaseNotes } from './releaseNotes';
+import { CHAT_RELEASE_VERSION, RELEASE_NOTES, recordSeenReleaseVersion, releaseNotesForBuild, unseenReleaseNotes,
+  type ReleaseNotesPlatform } from './releaseNotes';
 import { MarkdownImagePreview, MessageAttachments } from './MessageAttachments';
 import { isSettingsCommand } from './settingsCommand';
 import type { PersonLinkTarget } from './personLink';
@@ -85,6 +86,11 @@ export interface TightbeamChatProps {
    * Chat's own (Gateway, Session, Agent, Model, Harness) shows the host's value in its place.
    */
   readonly connectionDetails?: readonly ConnectionDetailRow[];
+  /**
+   * Which release notes What's new and Settings show besides the common ones: 'chat' (the
+   * default) or 'tuner-web' for Tuner on the web. A page with a native host always shows 'chat'.
+   */
+  readonly releaseNotesPlatform?: ReleaseNotesPlatform;
   /** Change when the host changes principal or transport lifetime. */
   readonly identityKey?: string;
   readonly renderMessage?: (record: ConversationRecord, context: RenderContext) => ReactNode | undefined;
@@ -2699,7 +2705,8 @@ const KEYBOARD_SETTLE_MS = 1000;
 
 function ChatBody({ runtime, renderMessage, className, hostBridge, configuredConversationHref, activitySummaries,
   submitterAttributionEnabled, personLinkTarget, sessionNotFoundText = SESSION_NOT_FOUND_TEXT, scrollPinnedPrompts, longPromptClamp,
-  recoverySnapshot, sessionModelChoice, connectionDetails }: {
+  recoverySnapshot, sessionModelChoice, connectionDetails, releaseNotesPlatform = 'chat' }: {
+  releaseNotesPlatform?: ReleaseNotesPlatform;
   connectionDetails?: readonly ConnectionDetailRow[];
   activitySummaries?: ActivitySummaryTransport;
   sessionModelChoice?: SessionModelChoiceTransport;
@@ -2969,10 +2976,11 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     update();
     return () => observer?.disconnect();
   }, [host.composerHidden, reading.reconcileViewportLayout]);
+  const notesPlatform = host.optedIn ? 'chat' : releaseNotesPlatform;
   const recordWhatsNewSeen = useCallback(() => {
     if (!CHAT_RELEASE_VERSION || typeof window === 'undefined') return;
-    try { recordSeenReleaseVersion(window.localStorage, CHAT_RELEASE_VERSION); } catch { /* Storage may be unavailable. */ }
-  }, []);
+    try { recordSeenReleaseVersion(window.localStorage, CHAT_RELEASE_VERSION, notesPlatform); } catch { /* Storage may be unavailable. */ }
+  }, [notesPlatform]);
   const openSettings = useCallback(() => {
     const current = overlayRef.current;
     if (current?.kind === 'settings') return;
@@ -2996,7 +3004,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     if (overlayRef.current?.kind === 'whats-new') recordWhatsNewSeen();
     setOverlayState(null);
   }, [recordWhatsNewSeen, setOverlayState]);
-  const bundledNotes = useMemo(() => releaseNotesForBuild(CHAT_RELEASE_VERSION, RELEASE_NOTES), []);
+  const bundledNotes = useMemo(() => releaseNotesForBuild(CHAT_RELEASE_VERSION, RELEASE_NOTES, notesPlatform), [notesPlatform]);
   const lastPointerInChat = useRef(false);
   const keyboardActions = useRef({ optedIn: host.optedIn, composerHidden: host.composerHidden, scrollBy: reading.scrollBy });
   keyboardActions.current = { optedIn: host.optedIn, composerHidden: host.composerHidden, scrollBy: reading.scrollBy };
@@ -3590,10 +3598,10 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     }
     if (typeof window === 'undefined' || overlayRef.current) return;
     try {
-      const entries = unseenReleaseNotes(window.localStorage, CHAT_RELEASE_VERSION, RELEASE_NOTES);
+      const entries = unseenReleaseNotes(window.localStorage, CHAT_RELEASE_VERSION, RELEASE_NOTES, notesPlatform);
       if (entries?.length) setOverlayState({ kind: 'whats-new', entries });
     } catch { /* Storage may be unavailable. */ }
-  }, [host.optedIn, setOverlayState]);
+  }, [host.optedIn, notesPlatform, setOverlayState]);
 
   useLayoutEffect(() => {
     const isOpen = overlay !== null;
@@ -4250,7 +4258,7 @@ function detailRows(own: readonly ConnectionDetailRow[], host: readonly Connecti
 /** One host-selected session. Changing selection/identity disposes the old runtime. */
 export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage, className,
   configuredConversationHref, submitterAttributionEnabled, personLinkTarget, sessionNotFoundText, scrollPinnedPrompts,
-  longPromptClamp, connectionDetails }: TightbeamChatProps) {
+  longPromptClamp, connectionDetails, releaseNotesPlatform }: TightbeamChatProps) {
   const key = `${sessionKey}\u0000${identityKey || ''}`;
   const recoverySnapshot = useRef<ChatRecoverySnapshot>({ key, draft: '', editRevision: 0,
     submittedRevisions: new Map(), scrollTop: 0, followLatest: true, hasReadingPosition: false });
@@ -4308,6 +4316,7 @@ export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage,
       scrollPinnedPrompts={scrollPinnedPrompts === true}
       longPromptClamp={longPromptClamp === true}
       activitySummaries={adapter.activitySummaries} recoverySnapshot={recoverySnapshot.current}
-      sessionModelChoice={adapter.sessionModelChoice} connectionDetails={connectionDetails} />
+      sessionModelChoice={adapter.sessionModelChoice} connectionDetails={connectionDetails}
+      releaseNotesPlatform={releaseNotesPlatform} />
   </TranscriptRenderBoundary>;
 }

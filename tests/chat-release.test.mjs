@@ -346,7 +346,7 @@ async function createPackageSourceFixture(rootDir) {
   ];
   await fs.mkdir(path.join(rootDir, 'src'), { recursive: true });
   await fs.writeFile(path.join(rootDir, 'src/release-notes.json'), JSON.stringify(['v1.2.3', 'v1.2.4'].map(version =>
-    ({ version, items: [], compatibleTightbeam: ['0.1.17', '0.1.18'], breakingChanges: 'none' }))));
+    ({ version, items: [{ title: 'T', description: 'D', platforms: ['tuner-web'] }], compatibleTightbeam: ['0.1.17', '0.1.18'], breakingChanges: 'none' }))));
   for (const relative of files) {
     const filename = path.join(rootDir, relative);
     await fs.mkdir(path.dirname(filename), { recursive: true });
