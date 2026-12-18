@@ -1010,7 +1010,7 @@ describe('private direct-entry Chat service bridge', () => {
     expect(chatRequests.every((request) => !request.pathname.endsWith('/__chat/version'))).toBe(true);
   });
 
-  it('routes mapped aliases only to their explicitly provisioned Gateway and keeps unavailable selections exact', async () => {
+  it('routes reads and sends for mapped aliases only to their explicitly provisioned Gateway and keeps unavailable selections exact', async () => {
     const mapWarnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
     function fixtureGateway(name) {
       const seen = [];
@@ -1023,6 +1023,11 @@ describe('private direct-entry Chat service bridge', () => {
           response.writeHead(200, { 'content-type': 'application/json' });
           response.end(JSON.stringify({ version: '0.1.11', build: 3390,
             sha: name === 'selected-gateway' ? name : '306f423d', protocolVersion: 1 }));
+        } else if (request.url === '/agent/dispatch') {
+          const { sessionKey, params } = JSON.parse(body);
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ result: { outcome: 'recorded', sessionKey, deviceId: params.deviceId,
+            clientMessageId: params.clientMessageId, messageId: `${name}-message`, turnSeq: 1 } }));
         } else if (request.url.startsWith(`/api/sessions/${encodeURIComponent(LINKED_SESSION)}/messages?`)) {
           response.writeHead(200, { 'content-type': 'application/json' });
           response.end(JSON.stringify({ schemaVersion: 1, resource: 'transcript messages', items: [],
@@ -1124,6 +1129,20 @@ describe('private direct-entry Chat service bridge', () => {
       expect(invalid.status).toBe(404);
     }
     expect(selectedFixture.seen).toHaveLength(3);
+
+    // A prompt goes to the linked conversation's own Gateway, with that Gateway's credential.
+    const { transport } = createPublic019Transport({ baseUrl: `${chatOrigin}/__chat`, host: {
+      currentIdentity: () => ({ principalKey: PRINCIPAL, deviceId: 'chat_fixture' }),
+      openAuthenticatedChanges: async () => { throw new Error('not used'); },
+      fetch: (url, init) => fetch(`${url}?${selectedQuery}`, { ...init, headers: { ...init.headers, origin: chatOrigin } }),
+    } });
+    await expect(transport.sendHuman({ sessionKey: LINKED_SESSION, deviceId: 'chat_fixture', clientMessageId: 'c_second',
+      content: 'to the second Gateway' }, new AbortController().signal))
+      .resolves.toEqual({ outcome: 'accepted', messageId: 'selected-gateway-message' });
+    expect(selectedFixture.seen).toHaveLength(4);
+    expect(selectedFixture.seen[3]).toMatchObject({ method: 'POST', url: '/agent/dispatch', authorization: 'Bearer selected-token' });
+    expect(JSON.parse(selectedFixture.seen[3].body)).toEqual({ verb: 'post', asUser: PRINCIPAL, sessionKey: LINKED_SESSION,
+      params: { clientMessageId: 'c_second', deviceId: 'chat_fixture', content: 'to the second Gateway', attachments: [] } });
 
     for (const gateway of [unavailableOrigin, 'https://unmapped.example']) {
       const unavailable = await fetch(

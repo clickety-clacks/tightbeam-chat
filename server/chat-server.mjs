@@ -1039,9 +1039,7 @@ function parseServiceAgentDispatchTarget(rawUrl, runtime) {
         [...request.searchParams.keys()].some((name) => name !== 'gateway')) return undefined;
     const gatewayOrigin = selectedGatewayOrigin(request.searchParams, runtime.gatewayOrigin);
     if (!gatewayOrigin) return undefined;
-    const gateway = runtime.gateways.get(gatewayOrigin);
-    const configuredGateway = runtime.gateways.get(runtime.gatewayOrigin);
-    if (!gateway || gateway !== configuredGateway) return undefined;
+    if (!runtime.gateways.has(gatewayOrigin)) return undefined;
     return { gatewayOrigin, path: '/agent/dispatch' };
   } catch {
     return undefined;
