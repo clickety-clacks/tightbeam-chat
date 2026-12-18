@@ -490,6 +490,35 @@ try {
     if ((await row(page, 'Replies', 'Docs writer'))?.unread) throw new Error('a turn that wrote nothing shows unread');
   });
 
+  await step('failed-read-keeps-the-reply', page, async () => {
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.coordinator)}`);
+    await clickRow(page, 'Agents', 'Docs writer');
+    await send(page, 'please wait 4 before answering', 'Docs writer');
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.spinner, 20_000, 'Docs writer waiting');
+    await delay(500);
+    await page.go('about:blank');
+    await until(async () => (await messagesOf(sessions.docs)).at(-1)?.role === 'assistant', 60_000, 'the reply while the page is closed');
+    // Reopen while every read of that conversation fails, then let a message arrive live.
+    let failed = 0;
+    const docs = `/sessions/${encodeURIComponent(sessions.docs)}/messages?`;
+    const stop = page.on('Fetch.requestPaused', params => params.request.url.includes(docs)
+      ? (failed++, page.call('Fetch.failRequest', { requestId: params.requestId, errorReason: 'Failed' }))
+      : page.call('Fetch.continueRequest', { requestId: params.requestId }));
+    await page.call('Fetch.enable', { patterns: [{ urlPattern: '*/__chat/api/sessions/*', requestStage: 'Request' }] });
+    await page.go(`${CHAT}/tuner`);
+    await until(() => failed > 0, 15_000, 'the conversation read fails');
+    await delay(1500);
+    const before = await newestSeq(sessions.docs);
+    await agentPrompt(sessions.docs, 'please wait 1 then answer the agent');
+    await until(() => agentOutputAfter(sessions.docs, before), 60_000, 'a live message in that conversation');
+    await delay(1500);
+    stop();
+    await page.call('Fetch.disable');
+    await page.go(`${CHAT}/tuner`);
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.unread, 15_000, 'the reply shows unread once the read succeeds');
+    await page.key('Escape', 'Escape', 27);
+  });
+
   await step('live-roster', page, async () => {
     sessions.fresh = await spawnAgent('Fresh helper', 'test:fresh', 'tuner-4', 'test:coord');
     await until(async () => (await row(page, 'Agents', 'Fresh helper'))?.depth === 1, 30_000, 'a new agent appears under its parent');
