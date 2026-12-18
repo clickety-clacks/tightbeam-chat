@@ -82,6 +82,17 @@ const cli = async (...args) => (await run(path.join(packageDir, 'tightbeam/bin/t
   { env: cliEnv, cwd: work, encoding: 'utf8', timeout: 120_000 })).stdout;
 const asOwner = (...args) => cli(...args, '--as-user', USER);
 
+// Stops the run before anything writes unless the CLI is on the scratch Gateway with an empty org.
+async function assertScratch() {
+  const identity = await cli('identity', 'current').then(out => `found a session: ${out.trim()}`,
+    error => /no \.tightbeam-session marker/.test(String(error.stderr)) ? undefined : String(error.stderr || error.message));
+  if (identity) throw new Error(`refusing to continue: the CLI is not on the scratch Gateway (${identity})`);
+  const listed = JSON.parse(await asOwner('list'));
+  if (listed.sessions?.length > 1 || JSON.stringify(listed.hosts) !== JSON.stringify([os.hostname()])) {
+    throw new Error(`refusing to continue: the CLI sees ${listed.sessions?.length} sessions on ${JSON.stringify(listed.hosts)}, not the empty scratch org`);
+  }
+}
+
 async function pair() {
   const socket = new WebSocket(`${GATEWAY.replace('http', 'ws')}/ws`);
   const result = await new Promise((resolve, reject) => {
@@ -212,6 +223,7 @@ try {
   await step('start', null, async () => {
     await startGateway();
     await pair();
+    await assertScratch();
     await asOwner('onboard', 'local-openai', '--name', 'compat-local', '--endpoint', 'http://127.0.0.1:25502/v1');
     sessions.coordinator = await spawnAgent('Release coordinator', 'test:coord', 'tuner-1');
     sessions.docs = await spawnAgent('Docs writer', 'test:docs', 'tuner-2');

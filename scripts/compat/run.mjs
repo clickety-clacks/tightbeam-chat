@@ -78,6 +78,13 @@ const startGateway = async () => {
 const stopGateway = () => run(gatewayBin, ['stop'], { env: gatewayEnv, cwd: work, timeout: 60_000 });
 const cli = async (...args) => (await run(path.join(packageDir, 'tightbeam/bin/tightbeam'), [...args, '--as-user', USER],
   { env: cliEnv, cwd: work, encoding: 'utf8', timeout: 120_000 })).stdout;
+// Stops the run before anything writes unless the CLI is on the scratch Gateway with an empty org.
+async function assertScratch() {
+  const listed = JSON.parse(await cli('list'));
+  if (listed.sessions?.length > 1 || JSON.stringify(listed.hosts) !== JSON.stringify([os.hostname()])) {
+    throw new Error(`refusing to continue: the CLI sees ${listed.sessions?.length} sessions on ${JSON.stringify(listed.hosts)}, not the empty scratch org`);
+  }
+}
 
 // The first device of an empty scratch org becomes its admin user.
 async function pair() {
@@ -197,6 +204,7 @@ try {
     const reported = await startGateway();
     if (reported.version !== version) throw new Error(`package reports ${reported.version}, expected ${version}`);
     token = await pair();
+    await assertScratch();
     await cli('onboard', 'local-openai', '--name', 'compat-local', '--endpoint', 'http://127.0.0.1:25502/v1');
     // The model catalog takes a moment, and the first session installs the adapters.
     sessionKey = await until(async () => JSON.parse(await cli('spawn', '--display', 'Compat agent', '--name', 'test:compat',
