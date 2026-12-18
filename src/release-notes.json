@@ -1,5 +1,29 @@
 [
   {
+    "version": "v0.1.154",
+    "items": [
+      {
+        "title": "Messages are always sent over REST",
+        "description": "Chat sends your prompts through the Gateway's REST dispatch route and no longer uses the Gateway's older WebSocket connection to send. Read position is saved the same way, with the Chat service's own Gateway credential. Sender names on prompts and per-person links now work without a setting to turn them on."
+      },
+      {
+        "title": "Verification",
+        "description": "The built Chat was run in headless Chromium against the published Tightbeam 0.1.17+7967 and 0.1.18+7996 packages, each on its own scratch organization with a stand-in model. On both, sign-in and load, sending and receiving, reconnecting across a Gateway restart, paging to older history and every Tuner check passed, including clearing Replies on another device. Physical devices and native apps were not tested."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": [
+      "The setting CHAT_REST_HUMAN_SEND is removed: human sends and read-marker writes always use the Gateway's REST /agent/dispatch route.",
+      "The setting CHAT_READ_MARKER_DEVICE_CREDENTIAL_FILE is removed, along with the bin/pair-marker-device.mjs helper that paired its device: read-marker writes use the Gateway CLI credential and name the configured Chat user.",
+      "The route /__chat/ws is removed: Chat no longer opens or proxies the Gateway's /ws socket for sending, and the /gateway/ bridge no longer forwards /ws.",
+      "The field gatewayCompatibility.chatRestHumanSendEnabled is removed from the reply of /__chat/version.",
+      "For apps that embed Chat: Public019Config.restHumanSendEnabled and Public019Host.openAuthenticatedHuman are removed, and the readMarkerRoute value 'gateway-user-device' is removed. createPublic019Transport now sends through REST /agent/dispatch by default, using the host's fetch, where it previously used the host's /ws connection unless restHumanSendEnabled was set."
+    ]
+  },
+  {
     "version": "v0.1.153",
     "items": [
       {

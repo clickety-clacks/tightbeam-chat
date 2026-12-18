@@ -15,7 +15,7 @@ import ts from 'typescript';
 const VERSION = /^\d+\.\d+\.\d+$/;
 const TAG = /^v\d+\.\d+\.\d+$/;
 
-const ENV_SOURCES = ['server/chat-server.mjs', 'bin/activity-summaries.mjs', 'scripts/pair-marker-device.mjs'];
+const ENV_SOURCES = ['server/chat-server.mjs', 'bin/activity-summaries.mjs'];
 const ROUTE_SOURCE = 'server/chat-server.mjs';
 const VERSION_SOURCE = 'scripts/package-chat-release.mjs';
 

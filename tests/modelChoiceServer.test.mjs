@@ -99,7 +99,7 @@ describe('model choice dispatch', () => {
   });
 
   it('names the acting person, not the owner, as asUser', async () => {
-    const chat = await service({ environment: { CHAT_REST_HUMAN_SEND: '1' } });
+    const chat = await service();
     await chat.dispatch(choice({ action: 'set_model', model: 'm' }),
       { 'x-tightbeam-chat-user': encodeURIComponent('Alice Smith') });
     expect(chat.seen.map(({ body }) => body.asUser)).toEqual(['Alice Smith']);

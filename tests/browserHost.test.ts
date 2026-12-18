@@ -62,7 +62,7 @@ describe('Chat entry selection', () => {
     });
   });
 
-  it.each(['gateway-configured-user', 'gateway-user-device'] as const)(
+  it.each(['gateway-configured-user'] as const)(
     'keeps the %s marker route scoped to its Gateway', readMarkerRoute => {
       const withMarkers = { ...configured, principalKey: 'fixture-principal', readMarkerRoute };
       const sameGateway = resolveEntrySelection(
@@ -112,17 +112,14 @@ describe('Chat entry selection', () => {
 });
 
 describe('private browser entry and same-origin gateway bridge', () => {
-  it('uses a remembered display name only as a fallback and keeps attribution disabled by default', () => {
+  it('uses a remembered display name only as a fallback for submitter attribution', () => {
     window.localStorage.clear();
-    const disabled = browserHost(configured);
-    expect(disabled.currentIdentity()).toEqual({ principalKey: configured.principalKey, deviceId: configured.deviceId });
-
-    const enabled = browserHost({ ...configured, restHumanSendEnabled: true });
-    expect(enabled.currentIdentity()).toEqual({ principalKey: configured.principalKey, deviceId: configured.deviceId });
+    const host = browserHost(configured);
+    expect(host.currentIdentity()).toEqual({ principalKey: configured.principalKey, deviceId: configured.deviceId });
     window.localStorage.setItem('tightbeam-chat.submitter.display-name', 'Saved name');
-    expect(enabled.currentIdentity()).toMatchObject({ submitter: { identity: null, displayName: 'Saved name' } });
+    expect(host.currentIdentity()).toMatchObject({ submitter: { identity: null, displayName: 'Saved name' } });
 
-    const supplied = browserHost({ ...configured, restHumanSendEnabled: true,
+    const supplied = browserHost({ ...configured,
       submitter: { identity: 'tailnet-login', displayName: 'Request name' } });
     expect(supplied.currentIdentity()).toMatchObject({
       submitter: { identity: 'tailnet-login', displayName: 'Request name' },
@@ -130,7 +127,7 @@ describe('private browser entry and same-origin gateway bridge', () => {
   });
 
   it('exposes the configured marker route without forwarding browser credentials', async () => {
-    for (const readMarkerRoute of ['gateway-configured-user', 'gateway-user-device'] as const) {
+    for (const readMarkerRoute of ['gateway-configured-user'] as const) {
       const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(new Response('{}', { status: 200 }));
       vi.stubGlobal('fetch', fetchSpy);
       const host = browserHost({ ...configured, principalKey: 'fixture-principal', readMarkerRoute });
@@ -189,12 +186,9 @@ describe('private browser entry and same-origin gateway bridge', () => {
       path: '/api/sessions/current',
     });
     expect(parseGatewayBridgeTarget('/gateway/https%3A%2F%2Fgateway.example%3A8443/admin')).toBeUndefined();
-    expect(parseGatewayBridgeTarget('/gateway/https%3A%2F%2Fgateway.example%3A8443/ws')).toEqual({
-      gateway, path: '/ws',
-    });
-    expect(gatewayBridgeUrl(page, gateway, '/ws', 'websocket').href)
-      .toBe('wss://chat.private.example/gateway/https%3A%2F%2Fgateway.example%3A8443/ws');
-    expect(() => gatewayBridgeUrl(page, gateway, '/ws/admin', 'websocket')).toThrow('only Chat feeds and human sends');
+    expect(parseGatewayBridgeTarget('/gateway/https%3A%2F%2Fgateway.example%3A8443/ws')).toBeUndefined();
+    expect(() => gatewayBridgeUrl(page, gateway, '/ws', 'websocket')).toThrow('only Chat feeds');
+    expect(() => gatewayBridgeUrl(page, gateway, '/ws/admin', 'websocket')).toThrow('only Chat feeds');
   });
 
   it('allows only matching browser origins at the bridge', () => {
@@ -202,26 +196,6 @@ describe('private browser entry and same-origin gateway bridge', () => {
     expect(sameOriginBridgeOrigin('http://chat.private.example', 'https://chat.private.example/')).toBe(false);
     expect(sameOriginBridgeOrigin('https://other.example', 'https://chat.private.example/')).toBe(false);
     expect(sameOriginBridgeOrigin('not an origin', 'https://chat.private.example/')).toBe(false);
-  });
-
-  it('opens the prior authenticated human-send socket only after auth and sync complete', async () => {
-    vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
-    const host = browserHost({ ...configured, gateway: 'https://gateway.example' });
-    const opening = host.openAuthenticatedHuman(new AbortController().signal);
-    const socket = FakeWebSocket.instances[0]!;
-    socket.open();
-    socket.frame({ type: 'auth_result', success: true, userId: configured.principalKey,
-      sessionId: `conn_${configured.deviceId}`, sessionKeys: [configured.sessionKey] });
-    socket.frame({ type: 'sync_complete' });
-
-    const channel = await opening;
-    expect(new URL(socket.url).pathname).toBe('/__chat/ws');
-    channel.send({ type: 'message', id: 'c_test', sessionKey: configured.sessionKey, content: 'hello' });
-    expect(JSON.parse(socket.sent[0]!)).toEqual({
-      type: 'message', id: 'c_test', sessionKey: configured.sessionKey, content: 'hello',
-    });
-    channel.close();
-    expect(socket.closed).toBe(true);
   });
 
   it('treats a non-authentication socket error as a local feature failure', async () => {

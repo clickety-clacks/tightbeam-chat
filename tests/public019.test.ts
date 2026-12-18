@@ -52,7 +52,6 @@ function setup(heartbeatTimeoutMs?: number, observedVersion = version, historyIt
   turnItems: unknown[] = [], turnStatus = 200, railDenials?: unknown,
   markerOperatorPrincipalKey?: string, markerIdentity: { principalKey: string; deviceId: string } = identity) {
   const changes = new Channel();
-  const humanSend = new Channel();
   const paths: string[] = [];
   const dispatches: Record<string, unknown>[] = [];
   const dispatchResponses: Response[] = [];
@@ -105,14 +104,12 @@ function setup(heartbeatTimeoutMs?: number, observedVersion = version, historyIt
       tools.autoReady = true;
       return tools;
     },
-    openAuthenticatedHuman: async () => humanSend,
   };
   const { transport, profile } = createPublic019Transport({
     baseUrl: 'https://host.example', host,
-    restHumanSendEnabled: true,
     responseTimeoutMs: 1000, heartbeatTimeoutMs,
   });
-  return { transport, profile, paths, changes, humanSend, dispatches, dispatchResponses, host };
+  return { transport, profile, paths, changes, dispatches, dispatchResponses, host };
 }
 
 describe('Gateway wire mapping and behavior checks', () => {
@@ -123,22 +120,20 @@ describe('Gateway wire mapping and behavior checks', () => {
     if (decoded.kind === 'message') expect(decoded.raw.submitter).toEqual(submitter);
   });
 
-  it('keeps the authenticated WebSocket human-send path as the default', async () => {
+  it('sends human prompts through REST dispatch with no send option', async () => {
     const candidate = setup();
     const { transport } = createPublic019Transport({ baseUrl: 'https://host.example', host: candidate.host });
-    const submission = { sessionKey, deviceId: 'device-1', clientMessageId: 'c_legacy', content: 'legacy send',
+    const deviceId = candidate.host.currentIdentity().deviceId;
+    const submission = { sessionKey, deviceId, clientMessageId: 'c_rest', content: 'rest send',
       attachments: [{ assetId: 'asset_fixture', mimeType: 'image/png', filename: 'plot.png', size: 12 }] };
     const submitted = vi.fn();
-    const result = transport.sendHuman(submission, new AbortController().signal, submitted);
 
-    await vi.waitFor(() => expect(candidate.humanSend.sent).toHaveLength(1));
-    expect(candidate.humanSend.sent[0]).toEqual({ type: 'message', id: 'c_legacy', sessionKey,
-      content: 'legacy send', attachments: submission.attachments });
-    expect(candidate.dispatches).toEqual([]);
+    await expect(transport.sendHuman(submission, new AbortController().signal, submitted))
+      .resolves.toEqual({ outcome: 'accepted', messageId: 'message-c_rest' });
+    expect(candidate.dispatches).toEqual([{ verb: 'post', asUser: candidate.host.currentIdentity().principalKey,
+      sessionKey, params: { clientMessageId: 'c_rest', deviceId, content: 'rest send',
+        attachments: submission.attachments } }]);
     expect(submitted).toHaveBeenCalledOnce();
-    candidate.humanSend.emit({ type: 'ack', id: 'c_legacy' });
-    await expect(result).resolves.toEqual({ outcome: 'accepted' });
-    expect(candidate.humanSend.closed).toBe(true);
   });
 
   it('keeps marker transport unavailable without a declared configured-user route', () => {
@@ -222,22 +217,6 @@ describe('Gateway wire mapping and behavior checks', () => {
     expect(new URL(requestUrl).pathname).toBe(`/api/roles/${encodeURIComponent(roleName)}`);
   });
 
-  it('omits configured-user identity from device-authenticated marker writes', async () => {
-    const candidate = setup(undefined, version, [item], [], 200, undefined, operatorPrincipalKey);
-    const host: Public019Host = {
-      ...candidate.host,
-      readMarkerRoute: 'gateway-user-device',
-      currentIdentity: () => ({ principalKey: operatorPrincipalKey, deviceId: 'fixture-device' }),
-    };
-    const { transport } = createPublic019Transport({ baseUrl: 'https://host.example', host });
-    const result = await transport.writeReadMarker!({ userId: operatorPrincipalKey, scopeKey: 'scope',
-      sequence: '9', expectedCurrent: null }, new AbortController().signal);
-
-    expect(result).toBe('written');
-    expect(candidate.dispatches).toEqual([{ verb: 'read-marker-set',
-      params: { scopeKey: 'scope', marker: '9', expectedCurrent: null } }]);
-  });
-
   it('encodes the full scope key and retains the higher marker after a conditional-write conflict', async () => {
     const scopeKey = 'agent:sample assistant with space:session-read-position';
     const requests: Array<{ input: string; init: RequestInit }> = [];
@@ -260,7 +239,6 @@ describe('Gateway wire mapping and behavior checks', () => {
         throw new Error(`Unexpected marker request: ${init.method} ${url.pathname}`);
       },
       openAuthenticatedChanges: async () => new Channel(),
-      openAuthenticatedHuman: async () => new Channel(),
     };
     const { transport } = createPublic019Transport({ baseUrl: 'https://gateway.example', host });
     const port = { readReadMarker: transport.readReadMarker!, writeReadMarker: transport.writeReadMarker! };
@@ -314,7 +292,6 @@ describe('Gateway wire mapping and behavior checks', () => {
         throw new Error(`Unexpected marker request: ${init.method} ${url.pathname}`);
       },
       openAuthenticatedChanges: async () => new Channel(),
-      openAuthenticatedHuman: async () => new Channel(),
     };
     const { transport } = createPublic019Transport({ baseUrl: 'https://gateway.example', host });
 
@@ -848,10 +825,8 @@ describe('Gateway wire mapping and behavior checks', () => {
       tools.autoReady = true;
       return tools;
     },
-    openAuthenticatedHuman: async () => new Channel(),
     };
-    const { transport, profile } = createPublic019Transport({ baseUrl: 'https://host.example', host,
-      restHumanSendEnabled: true });
+    const { transport, profile } = createPublic019Transport({ baseUrl: 'https://host.example', host });
     const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
     await vi.waitFor(() => expect(changes.sent).toHaveLength(2));
     changes.emit({ type: 'subscription_ready', subscriptionId: 'chat:s-public' });
@@ -1916,7 +1891,6 @@ describe('tool-call contract and transition category', () => {
           page: { oldestCursor: older ? 'end' : 'opaque-next', hasMoreBefore: !older } }));
       },
       openAuthenticatedChanges: async () => { const channel = new Channel(); channel.autoReady = true; channels.push(channel); return channel; },
-      openAuthenticatedHuman: async () => new Channel(),
     };
     const { transport } = createPublic019Transport({ baseUrl: 'https://host.example', host });
     const controller = new AbortController();
@@ -1987,7 +1961,6 @@ describe('tool-call contract and transition category', () => {
       openAuthenticatedChanges: async () => {
         const channel = new Channel(); channel.autoReady = true; channels.push(channel); return channel;
       },
-      openAuthenticatedHuman: async () => new Channel(),
     };
     const { transport } = createPublic019Transport({ baseUrl: 'https://host.example', host });
     const callbacks = { onNotice: vi.fn(), onDoubt: vi.fn() };

@@ -45,7 +45,7 @@ for (const [engine, browserType] of [['chromium', chromium], ['webkit', webkit]]
       requests.push({ method: req.method, path: p, query: u.search });
       if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
       if (p === '/chat-config.json') return json(res, { gateway: 'http://fixture.invalid', sessionKey: key,
-        principalKey: user, deviceId: device, restHumanSendEnabled: true, workItemPillsEnabled: true });
+        principalKey: user, deviceId: device, workItemPillsEnabled: true });
       if (p === '/__chat/version') return json(res, { product: 'tightbeam-chat', tag: 'fixture' });
       if (p.endsWith('/version')) return json(res, { server: 'tightbeam', version: '0.1.17', build: 7873, protocolVersion: 1 });
       if (p.endsWith('/filed-work-items')) {

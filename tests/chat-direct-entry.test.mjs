@@ -184,7 +184,7 @@ describe('private direct-entry Chat service bridge', () => {
     const seen = [];
     let supported = false;
     let versionReads = 0;
-    const humanFrames = [];
+    const humanPosts = [];
     const gateway = http.createServer(async (request, response) => {
       if (request.method === 'GET' && request.url === '/version') {
         response.setHeader('content-type', 'application/json');
@@ -198,9 +198,15 @@ describe('private direct-entry Chat service bridge', () => {
       const chunks = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      response.setHeader('content-type', 'application/json');
+      if (body.verb === 'post') {
+        humanPosts.push({ authorization: request.headers.authorization, body });
+        response.end(JSON.stringify({ result: { outcome: 'recorded', sessionKey: body.sessionKey,
+          deviceId: body.params.deviceId, clientMessageId: body.params.clientMessageId, messageId: 'm_posted', turnSeq: 1 } }));
+        return;
+      }
       seen.push({ url: request.url, authorization: request.headers.authorization,
         cliVersion: request.headers['x-tightbeam-cli-version'], body });
-      response.setHeader('content-type', 'application/json');
       if (request.headers['x-tightbeam-cli-version'] !== '0.1.14') {
         response.writeHead(426).end(JSON.stringify({ error: { code: 'incompatible_cli' } }));
         return;
@@ -228,11 +234,6 @@ describe('private direct-entry Chat service bridge', () => {
     await listen(chat, chatPort);
     const { transport } = createPublic019Transport({ baseUrl: `${chatOrigin}/__chat`, host: {
       currentIdentity: () => ({ principalKey: 'caller-value', deviceId: 'fixture-device' }),
-      openAuthenticatedHuman: async () => {
-        let onFrame;
-        return { listen: handler => { onFrame = handler; return () => {}; }, close: () => {},
-          send: frame => { humanFrames.push(frame); queueMicrotask(() => onFrame({ type: 'ack', id: frame.id })); } };
-      },
       fetch: (input, init) => fetch(input, { ...init, headers: { ...init?.headers, origin: chatOrigin } }),
     } });
     const request = { sessionKey: SESSION, clientMessageId: 'c_12345678-1234-4234-8234-123456789012',
@@ -250,7 +251,7 @@ describe('private direct-entry Chat service bridge', () => {
         mimeType: input.bytes.type, size: input.bytes.size }),
     }, profile).open(SESSION);
     // Image conversion is covered separately; this node test exercises the
-    // runtime, real HTTP bridge, Gateway-version exchange and WS send adapter.
+    // runtime, real HTTP bridge, Gateway-version exchange and REST send.
     runtime.prepareAttachmentInputs = async inputs => inputs;
     const phases = [];
     const stop = runtime.subscribe(() => phases.push(runtime.getSnapshot().sends[0]?.attachmentPhase));
@@ -265,8 +266,10 @@ describe('private direct-entry Chat service bridge', () => {
       await vi.waitFor(() => expect(runtime.getSnapshot().sends[0]?.status).toBe('accepted'));
       expect(runtime.getSnapshot().sends[0].attachmentAssessment).toBeUndefined();
       expect(phases).not.toContain('confirmation');
-      expect(humanFrames).toEqual([{ type: 'message', id: request.clientMessageId, sessionKey: SESSION,
-        content: 'keep this caption', attachments: [{ assetId: 'asset-photo', filename: 'photo.png', mimeType: 'image/png', size: 8 }] }]);
+      expect(humanPosts).toEqual([{ authorization: `Bearer ${TOKEN}`, body: { verb: 'post', asUser: PRINCIPAL,
+        sessionKey: SESSION, params: { clientMessageId: request.clientMessageId, deviceId: 'fixture-device',
+          content: 'keep this caption',
+          attachments: [{ assetId: 'asset-photo', filename: 'photo.png', mimeType: 'image/png', size: 8 }] } } }]);
     } finally { stop(); runtime.dispose(); }
     expect(versionReads).toBe(2);
     expect(seen.map(row => row.cliVersion)).toEqual(['0.1.13', '0.1.14']);
@@ -376,7 +379,6 @@ describe('private direct-entry Chat service bridge', () => {
         CHAT_DEFAULT_GATEWAY_ORIGIN: gatewayOrigin,
         CHAT_DEFAULT_SESSION_KEY: SESSION,
         CHAT_DEFAULT_PRINCIPAL_KEY: PRINCIPAL,
-        CHAT_REST_HUMAN_SEND: '1',
         TIGHTBEAM_BASE_DIR: gatewayBaseDir,
         TIGHTBEAM_HOME: alternateBaseDir,
       },
@@ -413,7 +415,7 @@ describe('private direct-entry Chat service bridge', () => {
     const chatReleaseResponse = await fetch(`${chatOrigin}/__chat/version`);
     expect(await chatReleaseResponse.json()).toEqual({
       product: 'tightbeam-chat', tag: 'v0.1.2', sourceCommit: '1234567890abcdef1234567890abcdef12345678',
-      gatewayCompatibility: { supportedVersions: [], chatRestHumanSendEnabled: true },
+      gatewayCompatibility: { supportedVersions: [] },
     });
     const selectedGateway = `?gateway=${encodeURIComponent(gatewayOrigin)}`;
     const versionResponse = await fetch(`${chatOrigin}/__chat/gateway/version`, { headers: { origin: chatOrigin } });
@@ -600,7 +602,6 @@ describe('private direct-entry Chat service bridge', () => {
         CHAT_DEFAULT_GATEWAY_ORIGIN: gatewayOrigin,
         CHAT_DEFAULT_SESSION_KEY: scopeKey.slice(0, -':session-read-position'.length),
         CHAT_DEFAULT_PRINCIPAL_KEY: OPERATOR_PRINCIPAL,
-        CHAT_REST_HUMAN_SEND: '1',
         TIGHTBEAM_BASE_DIR: gatewayBaseDir,
       },
     });
@@ -609,7 +610,7 @@ describe('private direct-entry Chat service bridge', () => {
     const configResponse = await fetch(`${chatOrigin}/chat-config.json`);
     const configText = await configResponse.text();
     expect(JSON.parse(configText)).toMatchObject({ readMarkerRoute: 'gateway-configured-user',
-      restHumanSendEnabled: true, principalKey: OPERATOR_PRINCIPAL });
+      principalKey: OPERATOR_PRINCIPAL });
 
     const encodedScopeKey = encodeURIComponent(scopeKey);
     const markerRead = await fetch(`${chatOrigin}/__chat/api/read-markers/${encodedScopeKey}`, {
@@ -700,125 +701,6 @@ describe('private direct-entry Chat service bridge', () => {
       .map((row) => row.body)).toEqual([forwardedPost, forwardedPost]);
   });
 
-  it('uses the pre-REST device credential for marker writes when the shared flag is off', async () => {
-    const scopeKey = 'agent:example:chat:session-read-position';
-    const seen = [];
-    const markerToken = 'fixture-marker-device-credential';
-    const gateway = http.createServer(async (request, response) => {
-      const chunks = [];
-      for await (const chunk of request) chunks.push(Buffer.from(chunk));
-      const body = Buffer.concat(chunks).toString('utf8');
-      seen.push({ method: request.method, url: request.url, authorization: request.headers.authorization,
-        cliVersion: request.headers['x-tightbeam-cli-version'], body });
-      response.setHeader('content-type', 'application/json');
-      if (request.method === 'GET' && request.url === '/version') {
-        response.writeHead(200).end(JSON.stringify({ version: '0.1.14' }));
-        return;
-      }
-      if (request.method === 'GET' && request.url ===
-          `/api/read-markers/${encodeURIComponent(scopeKey)}?asUser=${encodeURIComponent(OPERATOR_PRINCIPAL)}` &&
-          request.headers.authorization === `Bearer ${TOKEN}` &&
-          request.headers['x-tightbeam-cli-version'] === '0.1.14') {
-        response.writeHead(200).end(JSON.stringify({ schemaVersion: 1, resource: 'read markers',
-          item: { userId: OPERATOR_PRINCIPAL, scopeKey, marker: null } }));
-        return;
-      }
-      if (request.method === 'POST' && request.url === '/agent/dispatch') {
-        const value = JSON.parse(body);
-        const oldDeviceRoute = request.headers.authorization === `Bearer ${markerToken}` &&
-          request.headers['x-tightbeam-cli-version'] === undefined && value.verb === 'read-marker-set' &&
-          value.asUser === undefined;
-        if (!oldDeviceRoute) {
-          response.writeHead(403).end(JSON.stringify({ error: { code: 'forbidden' } }));
-          return;
-        }
-        response.writeHead(200).end(JSON.stringify({ result: { changed: true } }));
-        return;
-      }
-      response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }));
-    });
-    const gatewayOrigin = `http://127.0.0.1:${await listen(gateway)}`;
-    const chatPort = await unusedPort();
-    const chatOrigin = `http://127.0.0.1:${chatPort}`;
-    const { root, publicDir } = await temporaryDirectory();
-    const gatewayBaseDir = await writeGatewayDescriptor(path.join(root, 'gateway-base'), gatewayOrigin, TOKEN);
-    const markerCredentialFile = path.join(root, 'marker-device-credential');
-    await fs.writeFile(markerCredentialFile, `${markerToken}\n`, { mode: 0o600 });
-    const chat = createChatServer({
-      rootDir: root,
-      publicDir,
-      releaseInfo: { tag: 'v0.1.2', sourceCommit: '1234567890abcdef1234567890abcdef12345678' },
-      environment: {
-        CHAT_PUBLIC_ORIGIN: chatOrigin,
-        CHAT_DEFAULT_GATEWAY_ORIGIN: gatewayOrigin,
-        CHAT_DEFAULT_SESSION_KEY: scopeKey.slice(0, -':session-read-position'.length),
-        CHAT_DEFAULT_PRINCIPAL_KEY: OPERATOR_PRINCIPAL,
-        CHAT_READ_MARKER_DEVICE_CREDENTIAL_FILE: markerCredentialFile,
-        TIGHTBEAM_BASE_DIR: gatewayBaseDir,
-      },
-    });
-    await listen(chat, chatPort);
-
-    const configText = await (await fetch(`${chatOrigin}/chat-config.json`, { headers: {
-      'Tailscale-User-Login': 'person@example.test', 'Tailscale-User-Name': 'Person',
-    } })).text();
-    expect(JSON.parse(configText)).toMatchObject({
-      readMarkerRoute: 'gateway-user-device', principalKey: OPERATOR_PRINCIPAL,
-    });
-    expect(JSON.parse(configText).restHumanSendEnabled).toBeUndefined();
-    expect(JSON.parse(configText).submitter).toBeUndefined();
-    expect(configText).not.toContain(markerToken);
-
-    const markerRead = await fetch(`${chatOrigin}/__chat/api/read-markers/${encodeURIComponent(scopeKey)}`, {
-      headers: { origin: chatOrigin },
-    });
-    expect(markerRead.status).toBe(200);
-
-    const markerSet = { verb: 'read-marker-set', params: { scopeKey, marker: '22', expectedCurrent: null } };
-    const markerWrite = await fetch(`${chatOrigin}/__chat/agent/dispatch`, {
-      method: 'POST',
-      headers: { origin: chatOrigin, 'content-type': 'application/json' },
-      body: JSON.stringify(markerSet),
-    });
-    expect(markerWrite.status).toBe(200);
-    expect(seen).toEqual([
-      { method: 'GET', url: '/version', authorization: undefined, cliVersion: undefined, body: '' },
-      { method: 'GET', url: `/api/read-markers/${encodeURIComponent(scopeKey)}?asUser=${encodeURIComponent(OPERATOR_PRINCIPAL)}`,
-        authorization: `Bearer ${TOKEN}`, cliVersion: '0.1.14', body: '' },
-      { method: 'POST', url: '/agent/dispatch', authorization: `Bearer ${markerToken}`, cliVersion: undefined,
-        body: JSON.stringify(markerSet) },
-    ]);
-  });
-
-  it('does not advertise marker transport when the shared flag is off and no device credential is available', async () => {
-    const seen = [];
-    const gateway = http.createServer((request, response) => {
-      seen.push({ method: request.method, url: request.url });
-      response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }));
-    });
-    const gatewayOrigin = `http://127.0.0.1:${await listen(gateway)}`;
-    const chatPort = await unusedPort();
-    const chatOrigin = `http://127.0.0.1:${chatPort}`;
-    const { root, publicDir } = await temporaryDirectory();
-    const gatewayBaseDir = await writeGatewayDescriptor(path.join(root, 'gateway-base'), gatewayOrigin, TOKEN);
-    const chat = createChatServer({ rootDir: root, publicDir,
-      releaseInfo: { tag: 'v0.1.2', sourceCommit: '1234567890abcdef1234567890abcdef12345678' },
-      environment: { CHAT_PUBLIC_ORIGIN: chatOrigin, CHAT_DEFAULT_GATEWAY_ORIGIN: gatewayOrigin,
-        CHAT_DEFAULT_SESSION_KEY: SESSION, CHAT_DEFAULT_PRINCIPAL_KEY: OPERATOR_PRINCIPAL,
-        TIGHTBEAM_BASE_DIR: gatewayBaseDir },
-    });
-    await listen(chat, chatPort);
-
-    const config = await (await fetch(`${chatOrigin}/chat-config.json`)).json();
-    expect(config.readMarkerRoute).toBeUndefined();
-    const markerWrite = await fetch(`${chatOrigin}/__chat/agent/dispatch`, {
-      method: 'POST', headers: { origin: chatOrigin, 'content-type': 'application/json' },
-      body: JSON.stringify({ verb: 'read-marker-set', params: { scopeKey: SESSION, marker: '9' } }),
-    });
-    expect(markerWrite.status).toBe(404);
-    expect(seen).toEqual([]);
-  });
-
   it('acts as the Tightbeam user a request names, lists existing users and never makes one', async () => {
     const seen = [];
     const gateway = http.createServer(async (request, response) => {
@@ -866,7 +748,7 @@ describe('private direct-entry Chat service bridge', () => {
     const chatPort = await unusedPort();
     const { root, publicDir } = await temporaryDirectory();
     const gatewayBaseDir = await writeGatewayDescriptor(path.join(root, 'gateway-base'), gatewayOrigin, TOKEN);
-    const start = async (restHumanSend, port, origin) => {
+    const start = async (port, origin) => {
       const chat = createChatServer({
         rootDir: root,
         publicDir,
@@ -876,21 +758,20 @@ describe('private direct-entry Chat service bridge', () => {
           CHAT_DEFAULT_GATEWAY_ORIGIN: gatewayOrigin,
           CHAT_DEFAULT_SESSION_KEY: SESSION,
           CHAT_DEFAULT_PRINCIPAL_KEY: OPERATOR_PRINCIPAL,
-          ...(restHumanSend ? { CHAT_REST_HUMAN_SEND: '1' } : {}),
           TIGHTBEAM_BASE_DIR: gatewayBaseDir,
         },
       });
       await listen(chat, port);
       return chat;
     };
-    let chatOrigin = `http://127.0.0.1:${chatPort}`;
+    const chatOrigin = `http://127.0.0.1:${chatPort}`;
     const asUser = (name) => ({ origin: chatOrigin, 'x-tightbeam-chat-user': encodeURIComponent(name) });
     const post = (headers, clientMessageId) => fetch(`${chatOrigin}/__chat/agent/dispatch`, {
       method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
       body: JSON.stringify({ verb: 'post', sessionKey: SESSION, asUser: 'client-supplied',
         params: { clientMessageId, deviceId: 'chat_fixture', content: 'hello', attachments: [] } }) });
 
-    await start(true, chatPort, chatOrigin);
+    await start(chatPort, chatOrigin);
     // Users are read as the configured principal, whoever the browser acts as.
     const users = await fetch(`${chatOrigin}/__chat/api/users`, { headers: asUser('Alice Smith') });
     expect(users.status).toBe(200);
@@ -930,15 +811,6 @@ describe('private direct-entry Chat service bridge', () => {
       expect(response.status).toBe(400);
       expect((await response.json()).error.code).toBe('invalid_chat_user');
     }
-    expect(seen.filter((entry) => entry.url === '/agent/dispatch')).toEqual([]);
-
-    // Without REST human send a person cannot act as their user, so naming one is refused.
-    const withoutRestPort = await unusedPort();
-    chatOrigin = `http://127.0.0.1:${withoutRestPort}`;
-    await start(false, withoutRestPort, chatOrigin);
-    const withoutRest = await post(asUser('Alice Smith'), 'c_norest');
-    expect(withoutRest.status).toBe(400);
-    expect((await withoutRest.json()).error.code).toBe('invalid_chat_user');
     expect(seen.filter((entry) => entry.url === '/agent/dispatch')).toEqual([]);
   });
 
@@ -1087,7 +959,6 @@ describe('private direct-entry Chat service bridge', () => {
         return reply;
       },
       openAuthenticatedChanges: async () => { throw new Error('No socket needed for this history composition test.'); },
-      openAuthenticatedHuman: async () => { throw new Error('No socket needed for this history composition test.'); },
     };
     const { transport, profile } = createPublic019Transport({
       baseUrl: `${chatOrigin}/__chat`, host,
@@ -1322,7 +1193,7 @@ describe('private direct-entry Chat service bridge', () => {
     expect(observed).toEqual([]);
   });
 
-  it('keeps the changes feed alive and preserves the default human socket route', async () => {
+  it('keeps the changes feed alive and offers no human socket route', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const observed = [];
     const upstreamConnections = new Map();
@@ -1425,26 +1296,16 @@ describe('private direct-entry Chat service bridge', () => {
     expect(vi.getTimerCount()).toBe(0);
 
     const human = await connect(`/__chat/ws?sessionKey=${encodeURIComponent(LINKED_SESSION)}&gateway=${encodeURIComponent(linkedAlias)}`);
-    expect(human.response.statusCode).toBe(101);
-    await vi.waitFor(() => expect(observed.some((row) => row.kind === 'human' && row.auth)).toBe(true));
-    const humanAuth = observed.find((row) => row.kind === 'human' && row.auth);
-    expect(humanAuth.path).toBe('/ws');
-    expect(humanAuth.origin).toBe(chatOrigin);
-    expect(humanAuth.auth).toEqual({ type: 'auth', token: TOKEN, asUser: PRINCIPAL,
-      sessionKey: LINKED_SESSION, deviceId: `chat_${crypto.createHash('sha256')
-        .update(`${gatewayOrigin}\0${PRINCIPAL}\0${SESSION}`).digest('hex').slice(0, 24)}`, subscriptions: ['chat'] });
-    const humanUpstream = upstreamConnections.get('human');
-    expect(humanUpstream).toBeDefined();
-    const humanClosed = new Promise((resolve) => humanUpstream.socket.once('close', resolve));
-    human.socket.destroy();
-    await humanClosed;
+    expect(human.response.statusCode).toBe(404);
+    human.socket?.destroy();
+    expect(observed.some((row) => row.kind === 'human')).toBe(false);
 
     const changeAuth = observed.find((row) => row.kind === 'changes' && row.auth);
     expect(observed.filter((row) => row.auth).every((row) => row.masked)).toBe(true);
     expect(changeAuth.path).toBe('/ws/changes?protocolVersion=2');
     expect(changeAuth.origin).toBe(chatOrigin);
     expect(changeAuth.auth).toEqual({ type: 'auth', token: TOKEN, asUser: PRINCIPAL, sessionKey: LINKED_SESSION });
-    expect(observed.filter((row) => row.auth)).toHaveLength(2);
+    expect(observed.filter((row) => row.auth)).toHaveLength(1);
   });
 
   it('does not accept an environment token when the provisioned descriptor is missing or mismatched', async () => {
@@ -1541,10 +1402,8 @@ describe('attachment byte routes', () => {
       currentIdentity: () => ({ principalKey: PRINCIPAL, deviceId: 'device' }),
       fetch: (url, init) => fetch(url, { ...init, headers: { ...init.headers, origin } }),
       openAuthenticatedChanges: async () => { throw new Error('not used'); },
-      openAuthenticatedHuman: async () => { throw new Error('not used'); },
     };
-    const { transport } = createPublic019Transport({ baseUrl: origin + '/__chat', host,
-      restHumanSendEnabled: true });
+    const { transport } = createPublic019Transport({ baseUrl: origin + '/__chat', host });
     const original = [new Uint8Array([255]), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aOLsAAAAASUVORK5CYII=', 'base64'),
       new Uint8Array(20 * 1024 * 1024).fill(173)];
     const refs = [];
@@ -1631,7 +1490,7 @@ describe('large REST sends through the Chat service when the Gateway refuses ear
       releaseInfo: { tag: 'v0.1.2', sourceCommit: '1234567890abcdef1234567890abcdef12345678' },
       environment: { CHAT_PUBLIC_ORIGIN: chatOrigin, CHAT_DEFAULT_GATEWAY_ORIGIN: gatewayOrigin,
         CHAT_DEFAULT_SESSION_KEY: sessionKey, CHAT_DEFAULT_PRINCIPAL_KEY: OPERATOR_PRINCIPAL,
-        CHAT_REST_HUMAN_SEND: '1', TIGHTBEAM_BASE_DIR: gatewayBaseDir } });
+        TIGHTBEAM_BASE_DIR: gatewayBaseDir } });
     await listen(chat, chatPort);
     return chatOrigin;
   }
@@ -1666,7 +1525,7 @@ describe('large REST sends through the Chat service when the Gateway refuses ear
       releaseInfo: { tag: 'v0.1.2', sourceCommit: '1234567890abcdef1234567890abcdef12345678' },
       environment: { CHAT_PUBLIC_ORIGIN: chatOrigin, CHAT_DEFAULT_GATEWAY_ORIGIN: gatewayOrigin,
         CHAT_DEFAULT_SESSION_KEY: sessionKey, CHAT_DEFAULT_PRINCIPAL_KEY: OPERATOR_PRINCIPAL,
-        CHAT_REST_HUMAN_SEND: '1', TIGHTBEAM_BASE_DIR: gatewayBaseDir } });
+        TIGHTBEAM_BASE_DIR: gatewayBaseDir } });
     await listen(chat, chatPort);
     const post = () => fetch(`${chatOrigin}/__chat/agent/dispatch`, { method: 'POST',
       headers: { origin: chatOrigin, 'content-type': 'application/json' },

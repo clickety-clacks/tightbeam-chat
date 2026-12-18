@@ -27,19 +27,12 @@ describe('direct browser entry', () => {
     ));
 
     expect((await load('gateway-configured-user')).readMarkerRoute).toBe('gateway-configured-user');
-    expect((await load('gateway-user-device')).readMarkerRoute).toBe('gateway-user-device');
+    expect((await load('gateway-user-device')).readMarkerRoute).toBeUndefined();
     expect((await load('unexpected-route')).readMarkerRoute).toBeUndefined();
     expect((await load(undefined)).readMarkerRoute).toBeUndefined();
   });
 
-  it('enables REST human sending only when explicitly advertised by the server', async () => {
-    const load = async (restHumanSendEnabled: unknown) => loadConfiguredChatTarget(async () => new Response(
-      JSON.stringify({ ...defaultTarget, restHumanSendEnabled }), { status: 200 },
-    ));
-
-    expect((await load(true)).restHumanSendEnabled).toBe(true);
-    expect((await load(false)).restHumanSendEnabled).toBeUndefined();
-    expect((await load('1')).restHumanSendEnabled).toBeUndefined();
+  it('turns on work item pills only when the server says so explicitly', async () => {
     for (const [value, expected] of [[true, true], ['1', undefined], [undefined, undefined]]) {
       const target = await loadConfiguredChatTarget(async () => new Response(
         JSON.stringify({ ...defaultTarget, workItemPillsEnabled: value }), { status: 200 }));
@@ -63,19 +56,15 @@ describe('direct browser entry', () => {
     }
   });
 
-  it('accepts supplied submitter fields only with the enabled REST transport', async () => {
-    const source = { ...defaultTarget, restHumanSendEnabled: true,
+  it('accepts supplied submitter fields', async () => {
+    const source = { ...defaultTarget,
       submitter: { identity: 'person@example.test', displayName: '  Riley  ' } };
-    const enabled = await loadConfiguredChatTarget(async () => new Response(JSON.stringify(source), { status: 200 }));
-    expect(enabled.submitter).toEqual({ identity: 'person@example.test', displayName: 'Riley' });
-
-    const disabled = await loadConfiguredChatTarget(async () => new Response(JSON.stringify({ ...source,
-      restHumanSendEnabled: false }), { status: 200 }));
-    expect(disabled.submitter).toBeUndefined();
+    const loaded = await loadConfiguredChatTarget(async () => new Response(JSON.stringify(source), { status: 200 }));
+    expect(loaded.submitter).toEqual({ identity: 'person@example.test', displayName: 'Riley' });
   });
 
-  it('keeps the REST flag, marker route and submitter when a link names the configured Gateway, and drops them for another', () => {
-    const configured = { ...defaultTarget, readMarkerRoute: 'gateway-configured-user' as const, restHumanSendEnabled: true,
+  it('keeps the marker route and submitter when a link names the configured Gateway, and drops them for another', () => {
+    const configured = { ...defaultTarget, readMarkerRoute: 'gateway-configured-user' as const,
       submitter: { identity: 'person@example.test', displayName: 'Riley' } };
     const linkTo = (gateway: string) => resolveEntrySelection(
       new URLSearchParams({ gateway, session: 'agent:example/linked' }).toString(), configured);
@@ -84,14 +73,13 @@ describe('direct browser entry', () => {
     expect(same).toMatchObject({ kind: 'selected', source: 'link' });
     expect(same.kind === 'selected' && same.target).toMatchObject({
       gateway: defaultTarget.gateway, sessionKey: 'agent:example/linked', principalKey: 'example-user',
-      deviceId: 'chat_abc123', readMarkerRoute: 'gateway-configured-user', restHumanSendEnabled: true,
+      deviceId: 'chat_abc123', readMarkerRoute: 'gateway-configured-user',
       submitter: { identity: 'person@example.test', displayName: 'Riley' },
     });
 
     const other = linkTo('https://other.example');
     expect(other.kind === 'selected' && other.target).toMatchObject({ gateway: 'https://other.example' });
     const otherTarget = other.kind === 'selected' ? other.target : {};
-    expect(otherTarget).not.toHaveProperty('restHumanSendEnabled');
     expect(otherTarget).not.toHaveProperty('readMarkerRoute');
     expect(otherTarget).not.toHaveProperty('submitter');
   });
