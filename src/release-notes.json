@@ -1,5 +1,30 @@
 [
   {
+    "version": "v0.1.155",
+    "items": [
+      {
+        "title": "Tuner on the web is on for everyone",
+        "description": "The Chat server now always serves Tuner at /tuner: the configured Chat user's agents as a tree beside one conversation, with Replies, Recent, a name and archetype filter, Spotlight search, live updates as agents are created, moved and retired, and a narrow-window drawer. No setting is needed. The root page is unchanged. Clearing a reply on every device uses the read-marker route, which needs a configured Chat user; without one, Tuner does not start and says why."
+      },
+      {
+        "title": "Tuner catches up with less reading",
+        "description": "Reopening Tuner reads only the conversations that have messages the page has not already seen, so a large organization no longer re-reads busy conversations it watched live. A spinner for a prompt whose turn ended without any reply while the page was closed now clears when Tuner is reopened. If reading a conversation fails while Tuner catches up, that conversation is read again the next time, so a reply that arrived while the page was away is not lost."
+      },
+      {
+        "title": "Verification",
+        "description": "The built Chat was run in headless Chromium against the published Tightbeam 0.1.17 and 0.1.18 packages, each on its own scratch organization with a stand-in model. On both, sign-in and load, sending and receiving, reconnecting across a Gateway restart, paging to older history and every Tuner check passed, including the root page being unchanged, Replies after a reload, a turn ended without a reply, a failed read during catch-up, and clearing Replies on another device. Physical devices and native apps were not tested."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": [
+      "The setting CHAT_TUNER is removed: Tuner and its /__chat/api/tuner/ routes are always served, and setting CHAT_TUNER no longer has any effect."
+    ],
+    "breakingChangesReview": {"reviewer": "reviewer:tuner-web", "commit": "251c266622c2dec6794f25a438b85471701eeccd", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.154",
     "items": [
       {
