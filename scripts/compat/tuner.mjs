@@ -53,7 +53,8 @@ const provider = http.createServer(async (request, response) => {
   if (request.method !== 'POST' || request.url !== '/v1/chat/completions') return response.writeHead(404).end();
   let body = '';
   for await (const chunk of request) body += chunk;
-  const wait = /please wait (\d+)/.exec(body);
+  // The newest request in the conversation decides, so an older one in its history does not.
+  const wait = [...body.matchAll(/please wait (\d+)/g)].at(-1);
   if (wait) await delay(Number(wait[1]) * 1000);
   const envelope = { id: 'fixture', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: MODEL };
   const send = value => response.write(`data: ${JSON.stringify({ ...envelope, ...value })}\n\n`);
@@ -213,6 +214,13 @@ const closeChatDialogs = page => page.evaluate(`[...document.querySelectorAll('.
 // A conversation's newest messages, read the way the page reads them.
 const messagesOf = async key => (await (await fetch(`${CHAT}/__chat/api/sessions/${encodeURIComponent(key)}/messages?${
   new URLSearchParams({ gateway: GATEWAY, limit: '50', tail: 'true' })}`)).json()).items ?? [];
+// What this browser keeps for Replies, as the page saved it.
+const savedReplies = page => page.evaluate(`(() => { const key = Object.keys(localStorage).find(k => k.startsWith('tightbeam-tuner.replies:'));
+  return key ? JSON.parse(localStorage.getItem(key)) : null; })()`);
+// An agent's turn that another agent started: its output answers no person.
+const agentPrompt = (key, text) => cli('wake', '--session', key, '--prompt', text, '--as', 'test:coord');
+const agentOutputAfter = async (key, seq) => (await messagesOf(key)).some(m => m.role === 'assistant' && m.seq > seq && !m.turnIncludesHuman);
+const newestSeq = async key => (await messagesOf(key)).at(-1)?.seq ?? 0;
 // Every conversation-message read the page makes from now on.
 function countMessageReads(page) {
   const reads = [];
@@ -378,22 +386,75 @@ try {
   });
 
   await step('reply-while-away', page, async () => {
+    // An agent this browser has never opened, so it is in neither Recent nor Replies.
+    sessions.quiet = await spawnAgent('Quiet agent', 'test:quiet', 'tuner-5');
+    await until(async () => await row(page, 'Agents', 'Quiet agent'), 30_000, 'the new agent is listed');
     await clickRow(page, 'Agents', 'Docs writer');
     await send(page, 'please wait 6 before answering', 'Docs writer');
     await until(async () => (await row(page, 'Replies', 'Docs writer'))?.spinner, 20_000, 'Docs writer waiting');
     await delay(500);
     await page.go('about:blank');
+    // Meanwhile the reader asks the quiet agent from another device and leaves before the answer.
+    await other.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.quiet)}`);
+    await send(other, 'please wait 4 before answering', 'Quiet agent');
+    await until(async () => (await row(other, 'Replies', 'Quiet agent'))?.spinner, 20_000, 'the other device waits');
+    await other.go('about:blank');
     await until(async () => (await messagesOf(sessions.docs)).at(-1)?.role === 'assistant', 60_000, 'the reply while the page is closed');
+    await until(async () => (await messagesOf(sessions.quiet)).at(-1)?.role === 'assistant', 60_000, 'the other device\'s reply');
     await page.call('Network.enable');
     const counted = countMessageReads(page);
     await page.go(`${CHAT}/tuner`);
-    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.unread, 15_000, 'the reply shows unread after reopening');
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.unread && (await row(page, 'Replies', 'Quiet agent'))?.unread,
+      15_000, 'both replies show unread after reopening');
     await delay(3000);
     counted.stop();
     await page.call('Network.disable');
-    if (counted.reads.length) throw new Error(`reopening read conversations: ${counted.reads.join(', ')}`);
+    // Only the two conversations that moved while the page was away are read.
+    const unmoved = counted.reads.filter(url => ![sessions.docs, sessions.quiet].some(key => url.includes(encodeURIComponent(key))));
+    if (unmoved.length || counted.reads.length > 2) throw new Error(`reopening read: ${counted.reads.join(', ')}`);
     await page.key('Escape', 'Escape', 27);
     await page.shot('reply-while-away-unread-light');
+    await asOwner('retire', '--session', sessions.quiet);
+    await until(async () => !(await row(page, 'Agents', 'Quiet agent')), 30_000, 'the quiet agent leaves');
+  });
+
+  await step('another-agents-turn-is-not-the-answer', page, async () => {
+    sessions.busy = await spawnAgent('Busy agent', 'test:busy', 'tuner-6');
+    await until(async () => await row(page, 'Agents', 'Busy agent'), 30_000, 'the busy agent is listed');
+    // Still waiting, and no new reply recorded since `reply`.
+    const unanswered = async reply => {
+      const busy = await row(page, 'Replies', 'Busy agent');
+      const saved = await savedReplies(page);
+      return busy?.spinner && saved?.latestReply?.[sessions.busy] === reply;
+    };
+    // With the page open: another agent keeps the agent busy while the reader asks it something.
+    let before = await newestSeq(sessions.busy);
+    await agentPrompt(sessions.busy, 'please wait 8 then answer the agent');
+    await clickRow(page, 'Agents', 'Busy agent');
+    await send(page, 'please wait 12 then answer me', 'Busy agent');
+    await clickRow(page, 'Agents', 'Release coordinator');
+    await until(() => agentOutputAfter(sessions.busy, before), 60_000, 'the other agent\'s turn answers');
+    await delay(1500);
+    if (!(await unanswered(undefined))) throw new Error('another agent\'s answer ended the wait or showed as a reply');
+    await page.shot('waiting-through-another-agents-turn-light');
+    await until(async () => (await row(page, 'Replies', 'Busy agent'))?.unread, 60_000, 'the real answer arrives unread');
+    // The same across a reload: the other agent's answer lands while the page is closed.
+    // Saving is debounced; wait until the first answer is saved.
+    const firstReply = await until(async () => (await savedReplies(page))?.latestReply?.[sessions.busy], 5_000, 'the first answer saved');
+    before = await newestSeq(sessions.busy);
+    await agentPrompt(sessions.busy, 'please wait 8 then answer the agent');
+    await clickRow(page, 'Agents', 'Busy agent');
+    await send(page, 'please wait 15 then answer me', 'Busy agent');
+    await clickRow(page, 'Agents', 'Release coordinator');
+    await delay(500);
+    await page.go('about:blank');
+    await until(() => agentOutputAfter(sessions.busy, before), 60_000, 'the other agent\'s turn answers while the page is closed');
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.coordinator)}`);
+    await delay(4000);
+    if (!(await unanswered(firstReply))) throw new Error('after reopening, another agent\'s answer ended the wait or showed as a reply');
+    await until(async () => (await row(page, 'Replies', 'Busy agent'))?.unread, 60_000, 'the real answer arrives unread after reopening');
+    await asOwner('retire', '--session', sessions.busy);
+    await until(async () => !(await row(page, 'Agents', 'Busy agent')), 30_000, 'the busy agent leaves');
   });
 
   await step('live-roster', page, async () => {

@@ -65,8 +65,8 @@ export function applySessionChange(agents: readonly TunerAgent[], change: 'upser
   if (!displayName) return agents;
   // A field the change carries replaces the shown one, also when it is now empty; one it leaves out stays.
   const field = (names: readonly string[], kept: string | null | undefined) => {
-    const name = names.find(item => item in payload);
-    return name === undefined ? kept ?? null : text(payload[name]);
+    const present = names.filter(item => item in payload);
+    return present.length === 0 ? kept ?? null : present.map(name => text(payload[name])).find(Boolean) ?? null;
   };
   const next: TunerAgent = {
     sessionKey,
