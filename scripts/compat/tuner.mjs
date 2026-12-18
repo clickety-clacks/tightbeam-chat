@@ -133,8 +133,10 @@ async function openBrowser(name) {
   await new Promise((resolve, reject) => { devtools.onopen = resolve; devtools.onerror = reject; });
   let sequence = 0;
   const waiting = new Map();
+  const listeners = new Map();
   devtools.onmessage = event => {
     const message = JSON.parse(event.data);
+    if (message.method) { for (const listener of listeners.get(message.method) ?? []) listener(message.params); return; }
     waiting.get(message.id)?.(message);
     waiting.delete(message.id);
   };
@@ -151,6 +153,11 @@ async function openBrowser(name) {
   await call('Page.enable');
   const page = {
     evaluate,
+    call,
+    on(method, listener) {
+      listeners.set(method, [...(listeners.get(method) ?? []), listener]);
+      return () => listeners.set(method, (listeners.get(method) ?? []).filter(item => item !== listener));
+    },
     async view(width, height, dark) {
       await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false });
       await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
@@ -203,6 +210,18 @@ async function send(page, text, agent) {
 const closeChatDialogs = page => page.evaluate(`[...document.querySelectorAll('.tb-chat [role=dialog] button')]
   .find(b => /close/i.test(b.getAttribute('aria-label') ?? ''))?.click()`);
 
+// A conversation's newest messages, read the way the page reads them.
+const messagesOf = async key => (await (await fetch(`${CHAT}/__chat/api/sessions/${encodeURIComponent(key)}/messages?${
+  new URLSearchParams({ gateway: GATEWAY, limit: '50', tail: 'true' })}`)).json()).items ?? [];
+// Every conversation-message read the page makes from now on.
+function countMessageReads(page) {
+  const reads = [];
+  const stop = page.on('Network.requestWillBeSent', params => {
+    if (/\/__chat\/api\/sessions\/[^/]+\/messages\?/.test(params.request.url)) reads.push(params.request.url);
+  });
+  return { reads, stop };
+}
+
 async function step(name, page, body) {
   try {
     await body();
@@ -253,8 +272,22 @@ try {
     await until(async () => (await chatText(page)).includes(REPLY), 60_000, 'a reply at /');
   });
 
-  await step('tree-and-spotlight', page, async () => {
+  await step('spotlight-loading', page, async () => {
+    // First visit: hold the agent list so the loading state can be seen.
+    const held = [];
+    const stop = page.on('Fetch.requestPaused', params => held.push(params.requestId));
+    await page.call('Fetch.enable', { patterns: [{ urlPattern: '*/__chat/api/tuner/roster*', requestStage: 'Request' }] });
     await page.go(`${CHAT}/tuner`);
+    await until(() => page.evaluate(`/Loading agents/.test(document.querySelector('.tuner-spotlight-none')?.textContent ?? '')`),
+      15_000, 'Spotlight shows loading');
+    if (await page.evaluate(`/No agent matches/.test(document.body.textContent)`)) throw new Error('"No agent matches" while loading');
+    await page.shot('spotlight-loading-first-visit-light');
+    stop();
+    for (const requestId of held) await page.call('Fetch.continueRequest', { requestId });
+    await page.call('Fetch.disable');
+  });
+
+  await step('tree-and-spotlight', page, async () => {
     await until(() => page.evaluate(`document.querySelectorAll('.tuner-spotlight-result').length === 3`), 30_000, 'Spotlight lists every agent');
     const agents = (await sidebar(page)).Agents;
     const checker = agents.rows.find(item => item.name === 'Build checker');
@@ -297,11 +330,14 @@ try {
     await send(page, 'please wait 25 before answering', 'Docs writer');
     await until(async () => (await row(page, 'Agents', 'Docs writer'))?.spinner && (await row(page, 'Recent', 'Docs writer'))?.spinner,
       20_000, 'a spinner in Recent and the tree');
-    if (await row(page, 'Replies', 'Docs writer')) throw new Error('the chat on screen is listed in Replies');
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.spinner, 10_000, 'the waiting chat on screen stays in Replies');
+    await page.shot('replies-waiting-on-screen-light');
     await clickRow(page, 'Agents', 'Release coordinator');
     await until(async () => (await row(page, 'Replies', 'Docs writer'))?.spinner, 10_000, 'the waiting chat in Replies');
-    await send(page, 'please wait 2 then answer', 'Release coordinator');
+    await send(page, 'please wait 6 then answer', 'Release coordinator');
+    await until(async () => (await row(page, 'Replies', 'Release coordinator'))?.spinner, 10_000, 'waiting on screen, in Replies');
     await until(async () => (await chatText(page)).includes(REPLY), 60_000, 'a reply on screen');
+    await until(async () => !(await row(page, 'Replies', 'Release coordinator')), 10_000, 'a reply read on screen leaves Replies');
     await page.shot('replies-waiting-desktop-light');
     await until(async () => (await row(page, 'Replies', 'Docs writer'))?.unread, 60_000, 'the reply arrives unread');
     // Another waiting chat, so Replies shows a spinner beside the unread reply.
@@ -341,11 +377,39 @@ try {
     await page.click('.tb-chat-status-popup button[aria-label="Close connection details"]');
   });
 
+  await step('reply-while-away', page, async () => {
+    await clickRow(page, 'Agents', 'Docs writer');
+    await send(page, 'please wait 6 before answering', 'Docs writer');
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.spinner, 20_000, 'Docs writer waiting');
+    await delay(500);
+    await page.go('about:blank');
+    await until(async () => (await messagesOf(sessions.docs)).at(-1)?.role === 'assistant', 60_000, 'the reply while the page is closed');
+    await page.call('Network.enable');
+    const counted = countMessageReads(page);
+    await page.go(`${CHAT}/tuner`);
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.unread, 15_000, 'the reply shows unread after reopening');
+    await delay(3000);
+    counted.stop();
+    await page.call('Network.disable');
+    if (counted.reads.length) throw new Error(`reopening read conversations: ${counted.reads.join(', ')}`);
+    await page.key('Escape', 'Escape', 27);
+    await page.shot('reply-while-away-unread-light');
+  });
+
   await step('live-roster', page, async () => {
     sessions.fresh = await spawnAgent('Fresh helper', 'test:fresh', 'tuner-4', 'test:coord');
     await until(async () => (await row(page, 'Agents', 'Fresh helper'))?.depth === 1, 30_000, 'a new agent appears under its parent');
+    await asOwner('session-reparent', '--session', sessions.fresh, '--parent', sessions.checker, '--key', 'tuner-reparent');
+    await until(async () => (await row(page, 'Agents', 'Fresh helper'))?.depth === 2, 30_000, 'a moved agent follows its new parent');
+    await asOwner('tune', '--session', sessions.fresh, '--effort', 'none');
+    await until(async () => (await row(page, 'Agents', 'Fresh helper'))?.caption.endsWith(' none'), 30_000, 'a new effort shows');
+    await clickRow(page, 'Agents', 'Fresh helper');
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'Fresh helper on screen');
     await asOwner('retire', '--session', sessions.fresh);
     await until(async () => !(await row(page, 'Agents', 'Fresh helper')), 30_000, 'a retired agent disappears');
+    await until(() => page.evaluate(`!document.querySelector('.tuner-chat textarea') && !!document.querySelector('.tuner-empty') &&
+      !new URLSearchParams(location.search).has('session')`), 10_000, 'retiring the agent on screen closes its conversation');
+    await page.shot('retired-on-screen-closed-light');
   });
 
   await step('dismiss-and-remove', page, async () => {
@@ -381,6 +445,34 @@ try {
     await until(() => page.evaluate(`document.querySelector('.tuner')?.classList.contains('tuner-sidebar-closed')`), 10_000, 'still hidden after reload');
     await page.shot('desktop-sidebar-hidden-light');
     await page.click('.tuner-chrome button[aria-label="Show agents"]');
+  });
+
+  // The scratch Gateway runs only the pi harness (others need real provider sign-ins), so this view
+  // rewrites the list in the browser to draw the other makers' logos and an incomplete count.
+  await step('maker-logos-and-incomplete', page, async () => {
+    const stop = page.on('Fetch.requestPaused', async params => {
+      const body = JSON.parse(Buffer.from((await page.call('Fetch.getResponseBody', { requestId: params.requestId })).result.body, 'base64').toString());
+      const harness = { [sessions.coordinator]: ['claude', 'claude-opus-5-5', 'high'], [sessions.docs]: ['codex', 'gpt-5.5', 'medium'] };
+      body.agents = body.agents.map(agent => harness[agent.sessionKey]
+        ? { ...agent, harness: harness[agent.sessionKey][0], model: harness[agent.sessionKey][1], effort: harness[agent.sessionKey][2] } : agent);
+      body.incompleteCount = 2;
+      await page.call('Fetch.fulfillRequest', { requestId: params.requestId, responseCode: 200,
+        responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(body)).toString('base64') });
+    });
+    await page.call('Fetch.enable', { patterns: [{ urlPattern: '*/__chat/api/tuner/roster*', requestStage: 'Response' }] });
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.checker)}`);
+    await until(async () => {
+      const logos = (await sidebar(page)).Agents?.rows.map(item => item.logo).sort().join(',');
+      return logos === 'Anthropic,Earendil,OpenAI';
+    }, 15_000, 'each maker\'s logo');
+    await until(() => page.evaluate(`/Incomplete roster: 2 unreadable entries\\./.test(document.querySelector('.tuner-sidebar').textContent)`),
+      5_000, 'the incomplete count in the sidebar');
+    await page.shot('maker-logos-light');
+    await page.view(1280, 800, true);
+    await page.shot('maker-logos-dark');
+    await page.view(1280, 800, false);
+    stop();
+    await page.call('Fetch.disable');
   });
 
   await step('roster-error', page, async () => {

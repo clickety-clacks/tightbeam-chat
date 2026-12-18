@@ -63,14 +63,19 @@ export function applySessionChange(agents: readonly TunerAgent[], change: 'upser
   const existing = index >= 0 ? agents[index] : undefined;
   const displayName = text(payload.displayName) ?? existing?.displayName;
   if (!displayName) return agents;
+  // A field the change carries replaces the shown one, also when it is now empty; one it leaves out stays.
+  const field = (names: readonly string[], kept: string | null | undefined) => {
+    const name = names.find(item => item in payload);
+    return name === undefined ? kept ?? null : text(payload[name]);
+  };
   const next: TunerAgent = {
     sessionKey,
     displayName,
-    parent: existing ? existing.parent : text(payload.currentParent) ?? text(payload.spawnedBy) ?? text(payload.topologyParent),
-    archetype: text(payload.archetype) ?? existing?.archetype ?? null,
-    harness: text(payload.harness) ?? existing?.harness ?? null,
-    model: text(payload.model) ?? existing?.model ?? null,
-    effort: text(payload.effort) ?? text(payload.thinkingLevel) ?? existing?.effort ?? null,
+    parent: field(['currentParent', 'topologyParent'], existing ? existing.parent : text(payload.spawnedBy)),
+    archetype: field(['archetype'], existing?.archetype),
+    harness: field(['harness'], existing?.harness),
+    model: field(['model'], existing?.model),
+    effort: field(['effort', 'thinkingLevel'], existing?.effort),
   };
   if (existing && JSON.stringify(existing) === JSON.stringify(next)) return agents;
   return index < 0 ? [...agents, next] : agents.map((agent, at) => at === index ? next : agent);

@@ -5,6 +5,7 @@ import {
   checkBreakingChangesReview,
   checkReleaseStatement,
   previousReleaseTag,
+  isBrowserSource,
   readChatContract,
 } from './chat-release-contract.mjs';
 
@@ -48,7 +49,7 @@ const contractAt = ref => {
   const files = git('ls-tree', '-r', '--name-only', ref).split('\n');
   const present = new Set(files);
   return readChatContract(file => present.has(file) ? git('show', `${ref}:${file}`) : '',
-    files.filter(file => file.startsWith('src/')));
+    files.filter(isBrowserSource));
 };
 try {
   const previous = previousReleaseTag(git('tag', '--list', 'v*').split('\n'), tag);

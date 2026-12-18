@@ -166,7 +166,6 @@ export const hasUnread = (state: RepliesState, key: string) => {
   return reply !== undefined && reply > markerOf(state, key);
 };
 
-export const waitingSessions = (state: RepliesState) => new Set(Object.values(state.pending).map(prompt => prompt.sessionKey));
 
 /** Conversations in Replies, newest first: an unread reply or a prompt still waiting. */
 export function repliesOrder(state: RepliesState, keys: Iterable<string>): string[] {
@@ -205,4 +204,49 @@ export function markerFrom(value: unknown): RepliesMarker | undefined {
   const marker = typeof row.marker === 'number' ? row.marker
     : typeof row.marker === 'string' && /^\d+$/.test(row.marker) ? Number(row.marker) : null;
   return { userId: row.userId, scopeKey: row.scopeKey, marker, updatedAt: row.updatedAt };
+}
+
+/** A message seen live moves its conversation's high-water mark, so the next catch-up skips it. */
+export function advanceWatermark(state: RepliesState, key: string, seq: number): RepliesState {
+  if (!state.watermarks || (state.watermarks[key] ?? -Infinity) >= seq) return state;
+  return { ...state, watermarks: { ...state.watermarks, [key]: seq } };
+}
+
+/**
+ * Settles this browser's waiting prompts from a conversation's newest message number alone: anything
+ * after a recorded prompt is the agent answering it. Returns undefined when a prompt's place is unknown,
+ * so only then do its messages need reading.
+ */
+export function settleBySequence(state: RepliesState, key: string, latest: number, at: number): RepliesState | undefined {
+  const prompts = Object.entries(state.pending).filter(([, prompt]) => prompt.sessionKey === key);
+  if (prompts.some(([cid, prompt]) => (prompt.promptSeq ?? state.promptSeq[key]?.[cid]) === undefined)) return undefined;
+  let next = state;
+  for (const [cid, prompt] of prompts) {
+    const promptSeq = prompt.promptSeq ?? state.promptSeq[key]![cid];
+    if (latest <= promptSeq) continue;
+    next = removePending(next, cid);
+    if ((next.latestReply[key] ?? -Infinity) < latest) {
+      next = { ...next, latestReply: { ...next.latestReply, [key]: latest }, latestReplyAt: { ...next.latestReplyAt, [key]: at },
+        latestAssistant: { ...next.latestAssistant, [key]: Math.max(next.latestAssistant[key] ?? -Infinity, latest) } };
+    }
+  }
+  return next;
+}
+
+/** Drops what is kept for conversations no longer in the agent list. */
+export function pruneReplies(state: RepliesState, listed: ReadonlySet<string>): RepliesState {
+  const keep = <T>(record: Record<string, T>) => {
+    const entries = Object.entries(record);
+    const kept = entries.filter(([key]) => listed.has(key));
+    return kept.length === entries.length ? record : Object.fromEntries(kept);
+  };
+  const pending = Object.entries(state.pending).filter(([, prompt]) => listed.has(prompt.sessionKey));
+  const submitted = Object.entries(state.submitted).filter(([, key]) => listed.has(key));
+  const next: RepliesState = { ...state, latestReply: keep(state.latestReply), latestReplyAt: keep(state.latestReplyAt),
+    latestAssistant: keep(state.latestAssistant), serverMarker: keep(state.serverMarker), localMarker: keep(state.localMarker),
+    promptSeq: keep(state.promptSeq), completed: keep(state.completed),
+    pending: pending.length === Object.keys(state.pending).length ? state.pending : Object.fromEntries(pending),
+    submitted: submitted.length === Object.keys(state.submitted).length ? state.submitted : Object.fromEntries(submitted),
+    watermarks: state.watermarks && keep(state.watermarks) };
+  return Object.keys(next).every(name => next[name as keyof RepliesState] === state[name as keyof RepliesState]) ? state : next;
 }
