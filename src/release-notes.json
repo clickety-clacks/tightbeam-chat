@@ -19,7 +19,8 @@
       "0.1.17",
       "0.1.18"
     ],
-    "breakingChanges": "none"
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "reviewer:chat-attach-assessment", "commit": "baad813eeb59f6b318671829eb68f7470b55c87e", "result": "confirmed"}
   },
   {
     "version": "v0.1.152",
