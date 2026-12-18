@@ -613,14 +613,38 @@ body {
 .tb-chat-bubble-meta > .tb-chat-bubble-sender { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tb-chat-bubble-meta > .tb-chat-time { flex: 0 0 auto; margin: 0 0 0 auto; }
 .tb-chat-time { display: block; margin-top: .5rem; color: var(--tb-chat-muted); font-size: .6875rem; font-variant-numeric: tabular-nums; line-height: 1.2; text-align: end; }
+/* Thumbs on an agent's message: at the left of its time line, or beside the bubble where there is room. */
+.tb-chat-thumbs-line { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-block: .2rem -.35rem; }
+.tb-chat-thumbs-line > .tb-chat-time { margin: 0 0 0 auto; }
+/* A double tap must not select the time beside it. */
+.tb-chat-thumbs { display: flex; gap: .15rem; margin-inline-start: -.6rem; user-select: none; -webkit-user-select: none; }
+.tb-chat[data-thumbs-beside] .tb-chat-bubble:has(> .tb-chat-thumbs-line) { position: relative; }
+.tb-chat[data-thumbs-beside] .tb-chat-thumbs-line { margin-block: .5rem 0; }
+.tb-chat[data-thumbs-beside] .tb-chat-thumbs { position: absolute; bottom: .35rem; left: calc(100% + .5rem); margin: 0; }
+.tb-chat-thumbs > .tb-chat-thumb {
+  display: grid;
+  place-items: center;
+  width: 2.35rem;
+  height: 2.35rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--tb-chat-muted);
+}
+.tb-chat-thumb:not(:disabled):active { background: color-mix(in srgb, var(--tb-chat-accent) 12%, transparent); }
+@media (hover: hover) { .tb-chat-thumb:not(:disabled):hover { background: color-mix(in srgb, var(--tb-chat-accent) 12%, transparent); } }
+.tb-chat-thumb[aria-pressed="true"] > .tb-chat-thumb-icon > path:first-child { fill: color-mix(in srgb, currentColor 30%, transparent); }
+.tb-chat-thumbs > .tb-chat-thumb-yep[aria-pressed="true"] { color: var(--tb-chat-ok); background: color-mix(in srgb, var(--tb-chat-ok) 18%, transparent); }
+.tb-chat-thumbs > .tb-chat-thumb-nope[aria-pressed="true"] { color: var(--tb-chat-danger); background: color-mix(in srgb, var(--tb-chat-danger) 16%, transparent); }
 /* The reader's thumb on an agent's message, as a short reply: the answer, then one line of what it answers. */
 .tb-chat-thumb-icon { display: block; flex: 0 0 auto; width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .tb-chat-thumb-icon-nope { transform: rotate(180deg); }
 .tb-chat-thumb-answer { display: flex; align-items: center; gap: .45rem; }
 .tb-chat-thumb-answer > strong { font-weight: 700; }
 .tb-chat-thumb-answer > .tb-chat-thumb-icon > path:first-child { fill: color-mix(in srgb, currentColor 30%, transparent); }
-.tb-chat-thumb-yep > .tb-chat-thumb-icon { color: var(--tb-chat-ok); }
-.tb-chat-thumb-nope > .tb-chat-thumb-icon { color: var(--tb-chat-danger); }
+.tb-chat-thumb-answer.tb-chat-thumb-yep > .tb-chat-thumb-icon { color: var(--tb-chat-ok); }
+.tb-chat-thumb-answer.tb-chat-thumb-nope > .tb-chat-thumb-icon { color: var(--tb-chat-danger); }
 .tb-chat-thumb-changed { color: var(--tb-chat-muted); font-size: .8125rem; }
 .tb-chat-thumb-quote {
   max-width: 19rem;
