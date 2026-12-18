@@ -60,6 +60,8 @@ const adapter = createTightbeamAdapter(transport, profile);
 />;
 ```
 
+A host may pass `connectionDetails`, a list of `{ label, value }` rows for the connection details popup that opens from the status dot. A row labelled like one of Chat's own (Gateway, Session, Agent, Model, Harness) shows the host's value in its place; other rows follow Chat's. Without it the popup is unchanged.
+
 The host chooses `sessionKey`, owns the human principal and authenticated REST/Firehose/human `/ws` connections, and changes `identityKey` when that principal or transport lifetime changes. The component opens one isolated runtime for that selection and disposes it on switch or unmount. There is no sidebar, picker, terminal, provider control, attachment composition, or credential UI. See [the browser example](examples/main.tsx) for a complete local host and [the adapter contract](docs/adapter-contract.md) before connecting a real target.
 
 ## Host-supplied composer, version 1
