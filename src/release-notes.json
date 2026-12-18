@@ -21,7 +21,8 @@
     ],
     "breakingChanges": [
       "The oldest supported Tightbeam rises from 0.1.16 to 0.1.17: Tightbeam 0.1.16 is no longer supported."
-    ]
+    ],
+    "breakingChangesReview": {"reviewer": "reviewer:tuner-web", "commit": "ab690f4e29c438d6c686b048ce5df067687a6b24", "result": "confirmed"}
   },
   {
     "version": "v0.1.151",
