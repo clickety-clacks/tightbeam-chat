@@ -2,7 +2,7 @@ import { newUuid } from './uuid';
 import { composerModelText } from './runningModel';
 import { uncoveredRecordEvents, recordEventPresentation, titledRecordEvents } from './sessionRecordEvents';
 import type { SessionRecordEvent } from './types';
-import { Component, createContext, forwardRef, memo, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+import { Component, Fragment, createContext, forwardRef, memo, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent, type FormEvent, type HTMLAttributes, type ImgHTMLAttributes,
   type ErrorInfo, type ReactNode, type TableHTMLAttributes } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
@@ -45,6 +45,12 @@ export interface RenderContext {
   readonly copyText: () => Promise<void>;
 }
 
+/** One labelled value in the connection details popup. */
+export interface ConnectionDetailRow {
+  readonly label: string;
+  readonly value: ReactNode;
+}
+
 export interface TightbeamChatProps {
   readonly sessionKey: string;
   readonly adapter: TightbeamAdapter;
@@ -74,6 +80,11 @@ export interface TightbeamChatProps {
    * Unfinished; off by default (CHAT_LONG_PROMPT_CLAMP, docs/feature-flags.md).
    */
   readonly longPromptClamp?: boolean;
+  /**
+   * Rows the host adds to the connection details popup. A row whose label matches one of
+   * Chat's own (Gateway, Session, Agent, Model, Harness) shows the host's value in its place.
+   */
+  readonly connectionDetails?: readonly ConnectionDetailRow[];
   /** Change when the host changes principal or transport lifetime. */
   readonly identityKey?: string;
   readonly renderMessage?: (record: ConversationRecord, context: RenderContext) => ReactNode | undefined;
@@ -1645,8 +1656,9 @@ const Composer = forwardRef<ComposerHandle, {
   onSettings: () => void;
   onSubmitted: () => void;
   sessionNotFoundText: string;
+  connectionDetails?: readonly ConnectionDetailRow[];
 }>(function Composer({ runtime, state, recoverySnapshot, agentName, suppressStatus, onSettings, onSubmitted,
-  sessionNotFoundText }, ref) {
+  sessionNotFoundText, connectionDetails }, ref) {
   const [draft, setDraft] = useState(recoverySnapshot.draft);
   const [attachments, setAttachments] = useState<readonly DraftAttachment[]>([]);
   const [acquisitionError, setAcquisitionError] = useState<ComposerIssue | null>(null);
@@ -2322,11 +2334,13 @@ const Composer = forwardRef<ComposerHandle, {
         {!retryingConversationSnapshot && state.liveError && <p>Connection: {formatVisibleIds(state.liveError)}</p>}
         {state.historyError && <p>Earlier messages: {formatVisibleIds(state.historyError)}</p>}
         <dl>
-          <dt>Gateway</dt><dd>{state.targetGateway || 'Unavailable'}</dd>
-          <dt>Session</dt><dd>{formatVisibleIds(state.sessionKey)}</dd>
-          <dt>Agent</dt><dd>{agentName || 'Unavailable'}</dd>
-          <dt>Model</dt><dd>{state.session?.model || 'Unavailable'}</dd>
-          <dt>Harness</dt><dd>{state.session?.harness || 'Unavailable'}</dd>
+          {detailRows([
+            { label: 'Gateway', value: state.targetGateway || 'Unavailable' },
+            { label: 'Session', value: formatVisibleIds(state.sessionKey) },
+            { label: 'Agent', value: agentName || 'Unavailable' },
+            { label: 'Model', value: state.session?.model || 'Unavailable' },
+            { label: 'Harness', value: state.session?.harness || 'Unavailable' },
+          ], connectionDetails).map(row => <Fragment key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></Fragment>)}
         </dl>
         {/* Offered for the whole time Chat is reconnecting, including between brief reopens that clear liveError. */}
         {(state.status === 'error' || state.sessionError || state.sessionNotFound || state.conversationError || state.liveError ||
@@ -2666,7 +2680,8 @@ const KEYBOARD_SETTLE_MS = 1000;
 
 function ChatBody({ runtime, renderMessage, className, hostBridge, configuredConversationHref, activitySummaries,
   submitterAttributionEnabled, personLinkTarget, sessionNotFoundText = SESSION_NOT_FOUND_TEXT, scrollPinnedPrompts, longPromptClamp,
-  recoverySnapshot, sessionModelChoice }: {
+  recoverySnapshot, sessionModelChoice, connectionDetails }: {
+  connectionDetails?: readonly ConnectionDetailRow[];
   activitySummaries?: ActivitySummaryTransport;
   sessionModelChoice?: SessionModelChoiceTransport;
   runtime: ChatRuntime;
@@ -4184,7 +4199,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     {!host.composerHidden && <Composer ref={composer} runtime={runtime} state={state}
       recoverySnapshot={recoverySnapshot} agentName={agentName}
       suppressStatus={host.optedIn} onSettings={openSettings} onSubmitted={reading.scrollToLatest}
-      sessionNotFoundText={sessionNotFoundText} />}
+      sessionNotFoundText={sessionNotFoundText} connectionDetails={connectionDetails} />}
     {runtime.workItemPills && <WorkItems pills={runtime.workItemPills.pills} transport={runtime.workItemPills.transport}
       folded={workItemsFolded} fetchFailed={!showOutageNotice && state.workItemPillsFetchFailed} onShown={setWorkItemsShown}
       openId={workItemOpen ? openedWorkItem.id : undefined} onOpen={openWorkItem} onClose={closeWorkItem}
@@ -4197,10 +4212,23 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   </section></WorkItemLinkContext.Provider></ActivitySummaryProvider>;
 }
 
+/** Chat's own detail rows with the host's rows in place of same-labelled ones, then the rest. */
+function detailRows(own: readonly ConnectionDetailRow[], host: readonly ConnectionDetailRow[] = []): ConnectionDetailRow[] {
+  const replacing = new Map(host.map(row => [row.label, row]));
+  const used = new Set<string>();
+  const rows = own.map(row => {
+    const replacement = replacing.get(row.label);
+    if (!replacement) return row;
+    used.add(row.label);
+    return replacement;
+  });
+  return [...rows, ...host.filter(row => !used.has(row.label))];
+}
+
 /** One host-selected session. Changing selection/identity disposes the old runtime. */
 export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage, className,
   configuredConversationHref, submitterAttributionEnabled, personLinkTarget, sessionNotFoundText, scrollPinnedPrompts,
-  longPromptClamp }: TightbeamChatProps) {
+  longPromptClamp, connectionDetails }: TightbeamChatProps) {
   const key = `${sessionKey}\u0000${identityKey || ''}`;
   const recoverySnapshot = useRef<ChatRecoverySnapshot>({ key, draft: '', editRevision: 0,
     submittedRevisions: new Map(), scrollTop: 0, followLatest: true, hasReadingPosition: false });
@@ -4258,6 +4286,6 @@ export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage,
       scrollPinnedPrompts={scrollPinnedPrompts === true}
       longPromptClamp={longPromptClamp === true}
       activitySummaries={adapter.activitySummaries} recoverySnapshot={recoverySnapshot.current}
-      sessionModelChoice={adapter.sessionModelChoice} />
+      sessionModelChoice={adapter.sessionModelChoice} connectionDetails={connectionDetails} />
   </TranscriptRenderBoundary>;
 }
