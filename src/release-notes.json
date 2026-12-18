@@ -1,5 +1,29 @@
 [
   {
+    "version": "v0.1.156",
+    "items": [
+      {
+        "title": "Release notes for the page you are on",
+        "description": "What's new and the release notes in Settings now show only the items for the page you are using. Items that apply everywhere still appear on every page."
+      },
+      {
+        "title": "Dialog titles in Tuner are no longer covered",
+        "description": "The sidebar and search buttons hide while a dialog is open.",
+        "platforms": ["tuner-web"]
+      },
+      {
+        "title": "Tuner remembers which notes you have seen",
+        "description": "Tuner on the web keeps its own record of the last version seen, so closing What's new on one page no longer hides the other page's items. Items that apply everywhere now show once on each page.",
+        "platforms": ["tuner-web"]
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.155",
     "items": [
       {
