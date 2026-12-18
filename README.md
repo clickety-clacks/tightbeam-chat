@@ -52,7 +52,7 @@ With `CHAT_TUNER=1`, the Chat server also serves Tuner at `/tuner`: the configur
 - **Status dot.** Chat's status dot opens the connection details, where Tuner shows the agent's harness with its maker's logo, model and effort; Reconnect appears when Chat is not connected.
 - The selected conversation is in the address (`/tuner?session=<session key>`), so reloads and links keep it. Colours follow the system's light or dark appearance with the shared Nordic palette.
 
-Tuner's server routes are listed in [the private server notes](docs/private-server-release.md). `scripts/compat/tuner.mjs` checks all of this in headless Chrome against a published Tightbeam on a scratch base of its own, with the flag off and on, and keeps screenshots; the compatibility workflow runs it. It and `scripts/compat/run.mjs` start the Tightbeam CLI and Gateway from a directory inside that scratch base, so running them from inside an agent's workdir does not reach that agent's org.
+Tuner's server routes are listed in [the private server notes](docs/private-server-release.md). `scripts/compat/tuner.mjs` checks all of this in headless Chrome against a published Tightbeam on a scratch base of its own, with the flag off and on, and keeps screenshots; the compatibility workflow runs it. It and `scripts/compat/run.mjs` start the Tightbeam CLI and Gateway from a scratch directory beside that base, so running them from inside an agent's workdir does not reach that agent's org.
 
 ## Embed one selected session
 
