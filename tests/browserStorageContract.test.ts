@@ -45,6 +45,11 @@ const check: Record<string, { reads(): void; writes(): void }> = {
       collapsed: ['agent:example:main'], archetypes: ['default'] }),
     writes: () => writeUi(store, tunerUi),
   },
+  'tightbeam-tuner.release-notes.seen-version': {
+    reads: () => expect(unseenReleaseNotes(store, 'v0.1.155',
+      [{ version: 'v0.1.155', items: [{ title: 'T', description: 'D' }] }], 'tuner-web')).toEqual([]),
+    writes: () => { recordSeenReleaseVersion(store, 'v0.1.155', 'tuner-web'); },
+  },
   [`tightbeam-tuner.recent:${scope}`]: {
     reads: () => expect(readRecent(store, scope)).toEqual(['agent:example:helper', 'agent:example:main']),
     writes: () => writeRecent(store, scope, tunerRecent),

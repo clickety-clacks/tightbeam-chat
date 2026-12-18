@@ -4,11 +4,13 @@
     "items": [
       {
         "title": "Tuner on the web is on for everyone",
-        "description": "The Chat server now always serves Tuner at /tuner: the configured Chat user's agents as a tree beside one conversation, with Replies, Recent, a name and archetype filter, Spotlight search, live updates as agents are created, moved and retired, and a narrow-window drawer. No setting is needed. The root page is unchanged. Clearing a reply on every device uses the read-marker route, which needs a configured Chat user; without one, Tuner does not start and says why."
+        "description": "The Chat server now always serves Tuner at /tuner: the configured Chat user's agents as a tree beside one conversation, with Replies, Recent, a name and archetype filter, Spotlight search, live updates as agents are created, moved and retired, and a narrow-window drawer. No setting is needed. The root page is unchanged. Clearing a reply on every device uses the read-marker route, which needs a configured Chat user; without one, Tuner does not start and says why.",
+        "platforms": ["tuner-web"]
       },
       {
         "title": "Tuner catches up with less reading",
-        "description": "Reopening Tuner reads only the conversations that have messages the page has not already seen, so a large organization no longer re-reads busy conversations it watched live. A spinner for a prompt whose turn ended without any reply while the page was closed now clears when Tuner is reopened. If reading a conversation fails while Tuner catches up, that conversation is read again the next time, so a reply that arrived while the page was away is not lost."
+        "description": "Reopening Tuner reads only the conversations that have messages the page has not already seen, so a large organization no longer re-reads busy conversations it watched live. A spinner for a prompt whose turn ended without any reply while the page was closed now clears when Tuner is reopened. If reading a conversation fails while Tuner catches up, that conversation is read again the next time, so a reply that arrived while the page was away is not lost.",
+        "platforms": ["tuner-web"]
       },
       {
         "title": "Verification",
@@ -77,7 +79,8 @@
     "items": [
       {
         "title": "Tuner on the web, off by default",
-        "description": "A server started with CHAT_TUNER=1 also serves Tuner at /tuner: the configured Chat user's agents as a tree beside one conversation, with Replies, Recent, a name and archetype filter, Spotlight search, live updates as agents are created, moved and retired, and a narrow-window drawer. Without the setting nothing changes: /tuner and its routes do not exist and the root page is the same. Clearing a reply on every device needs the read-marker route (a configured Chat user and either CHAT_REST_HUMAN_SEND=1 or the marker device credential)."
+        "description": "A server started with CHAT_TUNER=1 also serves Tuner at /tuner: the configured Chat user's agents as a tree beside one conversation, with Replies, Recent, a name and archetype filter, Spotlight search, live updates as agents are created, moved and retired, and a narrow-window drawer. Without the setting nothing changes: /tuner and its routes do not exist and the root page is the same. Clearing a reply on every device needs the read-marker route (a configured Chat user and either CHAT_REST_HUMAN_SEND=1 or the marker device credential).",
+        "platforms": ["tuner-web"]
       },
       {
         "title": "Extra rows in connection details",

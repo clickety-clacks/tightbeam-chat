@@ -48,7 +48,7 @@ describe('release contract', () => {
     expect(current.storageKeys).toEqual([
       'tb-chat-work-items-hidden', 'tb-chat:dismissed-prompt:',
       'tightbeam-chat.person', 'tightbeam-chat.release-notes.seen-version', 'tightbeam-chat.submitter.display-name',
-      'tightbeam-tuner.recent', 'tightbeam-tuner.replies', 'tightbeam-tuner.roster', 'tightbeam-tuner.ui',
+      'tightbeam-tuner.recent', 'tightbeam-tuner.release-notes.seen-version', 'tightbeam-tuner.replies', 'tightbeam-tuner.roster', 'tightbeam-tuner.ui',
     ]);
     // Every key the source declares has a stored value held true by the browser storage test.
     for (const key of current.storageKeys) {
@@ -190,6 +190,12 @@ describe('release contract', () => {
   const good = { compatibleTightbeam: ['0.1.16'], breakingChanges: 'none' };
   it('accepts the exact independently confirmed release', () => {
     expect(releaseFixture().run(good).status).toBe(0);
+  });
+
+  it('accepts items tagged with platforms', () => {
+    const items = [{ title: 'T', description: 'D', platforms: ['tuner-web'] },
+      { title: 'U', description: 'D', platforms: ['chat', 'tuner-web'] }, { title: 'V', description: 'D' }];
+    expect(releaseFixture().run({ ...good, items }).status).toBe(0);
   });
 
   it('refuses a missing compatibility statement', () => {

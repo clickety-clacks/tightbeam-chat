@@ -4,6 +4,7 @@
   { "key": "tightbeam-chat.release-notes.seen-version", "value": "v0.1.114" },
   { "key": "tb-chat-work-items-hidden", "value": "1" },
   { "key": "tb-chat:dismissed-prompt:agent%3Aexample%3Amain", "value": "true" },
+  { "key": "tightbeam-tuner.release-notes.seen-version", "value": "v0.1.155" },
   { "key": "tightbeam-tuner.ui", "value": "{\"sidebarOpen\":false,\"sections\":{\"replies\":true,\"recent\":false,\"agents\":true},\"collapsed\":[\"agent:example:main\"],\"archetypes\":[\"default\"]}" },
   { "key": "tightbeam-tuner.recent:https://gateway.example\u0000ada-7f3c01", "value": "[\"agent:example:helper\",\"agent:example:main\"]" },
   { "key": "tightbeam-tuner.roster:https://gateway.example\u0000ada-7f3c01", "value": "{\"agents\":[{\"sessionKey\":\"agent:example:main\",\"displayName\":\"Release coordinator\",\"parent\":null,\"archetype\":\"default\",\"harness\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\"},{\"sessionKey\":\"agent:example:helper\",\"displayName\":\"Docs writer\",\"parent\":\"agent:example:main\",\"archetype\":\"default\",\"harness\":\"codex\",\"model\":\"gpt-5.5\",\"effort\":null}],\"incompleteCount\":1}" },
