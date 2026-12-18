@@ -77,7 +77,14 @@ const startGateway = async () => {
 const stopGateway = () => run(gatewayBin, ['stop'], { env: gatewayEnv, cwd: work, timeout: 60_000 });
 const cli = async (...args) => (await run(path.join(packageDir, 'tightbeam/bin/tightbeam'), [...args, '--as-user', USER],
   { env: cliEnv, cwd: work, encoding: 'utf8', timeout: 120_000 })).stdout;
-// Stops the run before anything writes unless the CLI is on the scratch Gateway with an empty org.
+// assertNoSession runs before the first CLI write; assertScratch after the first user exists.
+async function assertNoSession() {
+  const identity = await run(path.join(packageDir, 'tightbeam/bin/tightbeam'), ['identity', 'current'],
+    { env: cliEnv, cwd: work, encoding: 'utf8', timeout: 120_000 }).then(out => `found a session: ${String(out.stdout).trim()}`,
+    error => /no \.tightbeam-session marker/.test(String(error.stderr)) ? undefined : String(error.stderr || error.message));
+  if (identity) throw new Error(`refusing to continue: the CLI is not on the scratch Gateway (${identity})`);
+}
+// Stops the run before anything else writes unless the CLI is on the scratch Gateway with an empty org.
 async function assertScratch() {
   const listed = JSON.parse(await cli('list'));
   if (listed.sessions?.length > 1 || JSON.stringify(listed.hosts) !== JSON.stringify([os.hostname()])) {
@@ -156,6 +163,7 @@ try {
   let sessionKey;
   await step('start', async () => {
     version = (await startGateway()).version;
+    await assertNoSession();
     await addFirstUser();
     await assertScratch();
     await cli('onboard', 'local-openai', '--name', 'compat-local', '--endpoint', 'http://127.0.0.1:25502/v1');
