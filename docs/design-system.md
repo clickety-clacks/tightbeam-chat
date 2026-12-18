@@ -219,6 +219,7 @@ Every widget below exists at Chat `19d721be`. Class names are the code's. "Light
 - **Sender** (`.tb-chat-bubble-sender`): `.75rem` / 600 / `0.3px`, `muted`, full opacity.
 - **Time** (`.tb-chat-time`): `.6875rem`, `muted`, end-aligned on the bubble's last line (position kept; section 6).
 - **Local bubble** (`.tb-chat-local`): the human bubble while a send is pending. 1px `border`. Ghosted state at opacity `.68` and uncertain state at `.88` (kept; these dim the bubble, not disabled text).
+- **Thumb reply** (`.tb-chat-thumb-reply`, behind `CHAT_MESSAGE_THUMBS`): the human bubble for a thumb on an agent's message, in place of the prompt's full text. First line: the 1.15rem thumb icon (`ok` for Yep, `danger` for Nope, its palm filled at 30%) and the answer in body type at 700, then "changed from Yep" or "changed from Nope" at `.8125rem`, `muted`, when it replaces an earlier answer. Second line (`.tb-chat-thumb-quote`): the first line of the answered message at `.8125rem`, `muted`, behind the blockquote's 3px `teak` rule, one line with an ellipsis, at most 19rem wide. Sender, time and send states are the ordinary ones.
 - **Send indicator** (`.tb-chat-send-indicator`, `.tb-chat-send-spinner`): a ring in `muted` turning at 0.8s.
 - **Send uncertainty** (`.tb-chat-send-uncertainty`, `.tb-chat-send-uncertain-mark`): `caution` mark with caption text in `muted`.
 - **Send error and refusal** (`.tb-chat-send-error`, `.tb-chat-send-refusal`): `danger` text at `.82rem`.

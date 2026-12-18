@@ -186,6 +186,7 @@ function loadRuntimeConfig(environment) {
   const workItemPillsEnabled = environment.CHAT_WORK_ITEM_PILLS !== '0';
   const scrollPinnedPromptsEnabled = environment.CHAT_SCROLL_PINNED_PROMPTS === '1';
   const longPromptClampEnabled = environment.CHAT_LONG_PROMPT_CLAMP !== '0';
+  const messageThumbsEnabled = environment.CHAT_MESSAGE_THUMBS === '1';
   const gatewayOrigin = gatewayMap.valid && configuredGateway && gatewayMap.gateways.has(configuredGateway)
     ? configuredGateway
     : undefined;
@@ -209,6 +210,7 @@ function loadRuntimeConfig(environment) {
       ...(workItemPillsEnabled && principalKey ? { workItemPillsEnabled: true } : {}),
       ...(scrollPinnedPromptsEnabled ? { scrollPinnedPromptsEnabled: true } : {}),
       ...(longPromptClampEnabled ? { longPromptClampEnabled: true } : {}),
+      ...(messageThumbsEnabled ? { messageThumbsEnabled: true } : {}),
     }
     : {};
 

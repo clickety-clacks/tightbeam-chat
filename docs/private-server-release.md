@@ -44,7 +44,7 @@ The tag job also fails when either field is missing. Compared with the previous 
 
 The tag workflow creates a draft and uploads the complete asset set, then stops. Its summary and the draft notes show the exact source commit, package name and SHA-256. Check the package against that checksum, then publish the draft. Releases need no human approval; see [AGENTS.md](../AGENTS.md). The updater accepts only published releases, so the draft is retained for review without becoming available for automatic installation. No npm package is published.
 
-Before the draft is staged, the tag workflow runs the packaged Chat against each Tightbeam release in the support window, currently 0.1.17 and 0.1.18, each on its own scratch organization with a stand-in model and headless Chrome. `scripts/compat/run.mjs` covers sign-in and load, send and receive, reconnect across a Gateway restart, and paging to older history. `scripts/compat/tuner.mjs` is the end-to-end check of Tuner on the web: it checks that Chat at the root is unchanged and covers the agent tree, Spotlight, Replies and clearing them from another device. Each script gets one retry per version, and the job also fails if either script reached the decoy session the workflow places above their working directory. The results, logs and screenshots are kept as the workflow's `compat-<version>` artifacts. If any of these fail, no draft is staged. They do not cover native apps or physical devices.
+Before the draft is staged, the tag workflow runs the packaged Chat against each Tightbeam release in the support window, currently 0.1.17 and 0.1.18, each on its own scratch organization with a stand-in model and headless Chrome. `scripts/compat/run.mjs` covers sign-in and load, send and receive, reconnect across a Gateway restart, and paging to older history. `scripts/compat/tuner.mjs` is the end-to-end check of Tuner on the web: it checks that Chat at the root is unchanged and covers the agent tree, Spotlight, Replies and clearing them from another device. `scripts/compat/thumbs.mjs` is the end-to-end check of thumbs on an agent's messages: what the agent is given, the short reply in the conversation, and that Chat is unchanged with `CHAT_MESSAGE_THUMBS` off. Each script gets one retry per version, and the job also fails if any script reached the decoy session the workflow places above their working directory. The results, logs and screenshots are kept as the workflow's `compat-<version>` artifacts. If any of these fail, no draft is staged. They do not cover native apps or physical devices.
 
 ## Server configuration
 
@@ -185,6 +185,8 @@ most 50 rows). Chat's server returns only the few fields it uses. The read
 never delays events. Until a title is known, or if the read fails, the fixed
 wording stays. An unreadable range leaves its rows, and older rows below it, with
 the fixed wording until a later reload reads it.
+
+Set `CHAT_MESSAGE_THUMBS=1` to show the reader's thumbs on an agent's messages as short replies. It is unfinished and off by default; see [feature flags](feature-flags.md).
 
 Unless `CHAT_WORK_ITEM_PILLS=0`, work item pills are on, with their read-only `/__chat/api/pills/` routes and the `/__chat/ws/work-changes` connection, all as the configured Chat user with the provisioned Gateway CLI credential. When it is `0`, none of them exist.
 
