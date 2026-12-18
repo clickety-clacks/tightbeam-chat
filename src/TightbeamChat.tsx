@@ -26,8 +26,8 @@ import { ReleaseNotesDialog, type ChatOverlay } from './ReleaseNotesDialog';
 import { WorkItems } from './WorkItemStrip';
 import { appendWorkItemId, isWorkItemId } from './workItemId';
 import { mentionedWorkItems } from './workItemMentions';
-import { ThumbReplyBody } from './MessageThumbs';
-import { parseThumbReply, thumbReplyText } from './thumbReply';
+import { MessageThumbs, ThumbReplyBody, useThumbPlacement } from './MessageThumbs';
+import { formatThumbReply, parseThumbReply, thumbQuote, thumbReplyText, type Thumb } from './thumbReply';
 import { CHAT_RELEASE_VERSION, RELEASE_NOTES, recordSeenReleaseVersion, releaseNotesForBuild, unseenReleaseNotes,
   type ReleaseNotesPlatform } from './releaseNotes';
 import { MarkdownImagePreview, MessageAttachments } from './MessageAttachments';
@@ -84,7 +84,7 @@ export interface TightbeamChatProps {
    */
   readonly longPromptClamp?: boolean;
   /**
-   * Shows the reader's thumbs up or down on an agent's message as a short reply. Unfinished;
+   * Thumbs up and down on each agent message, sent as the reader's short reply. Unfinished;
    * off by default (CHAT_MESSAGE_THUMBS, docs/feature-flags.md).
    */
   readonly messageThumbs?: boolean;
@@ -116,6 +116,8 @@ interface Bubble {
   readonly failureReason?: string;
   readonly member?: HumanMember;
   readonly derived: boolean;
+  /** The agent is still writing this message. */
+  readonly writing?: boolean;
 }
 
 const olderHistoryPrefetchDistance = (viewport: HTMLElement) => Math.max(80, viewport.clientHeight * 1.5);
@@ -169,6 +171,33 @@ function promptText(content: string, messageThumbs: boolean): string {
   const text = stripProvenanceMarkup(content);
   const thumb = messageThumbs ? parseThumbReply(text) : undefined;
   return thumb ? thumbReplyText(thumb) : text;
+}
+
+/** What a bubble says, as the reader sees it and as a thumb quotes it. */
+function bubbleText(bubble: Bubble): string {
+  return stripProvenanceMarkup(bubble.displayContent ?? bubble.record.content);
+}
+
+/** One message can show as several bubbles, so a thumb belongs to the message and the words it quotes. */
+function thumbTarget(messageId: string, text: string): string {
+  return JSON.stringify([messageId, thumbQuote(text) || NO_TEXT]);
+}
+
+/** Quoted for a message with no words, such as a picture alone. */
+const NO_TEXT = '(No text content)';
+
+/** The reader's latest thumb on each agent message, read from their replies in the conversation. */
+function readerThumbs(timeline: readonly TimelineItem[]): ReadonlyMap<string, Thumb> {
+  const thumbs = new Map<string, Thumb>();
+  for (const item of timeline) {
+    const content = item.kind === 'bubble' && item.bubble.side === 'human' && item.bubble.ownerScoped
+      ? bubbleText(item.bubble)
+      // A reply that was not sent has not answered anything.
+      : item.kind === 'local' && (item.send.status !== 'failed' || item.send.reconciled) ? stripProvenanceMarkup(item.send.content) : undefined;
+    const reply = content === undefined ? undefined : parseThumbReply(content);
+    if (reply) thumbs.set(thumbTarget(reply.messageId, reply.quote), reply.thumb);
+  }
+  return thumbs;
 }
 
 function userPrompts(timeline: readonly TimelineItem[], messageThumbs: boolean): UserPrompt[] {
@@ -418,7 +447,8 @@ function projectTurnTimeline(events: RuntimeState['turnEvents'], records: readon
         if (!record) continue;
         const bubble: Bubble = { key: entry.id, record, side: 'agent', ownerScoped: true,
           sender: source?.sender ?? sourceLabel('agent', agentName), displayContent: entry.text,
-          segmentTime: entry.liveCreatedAt, derived: false };
+          segmentTime: entry.liveCreatedAt, derived: false,
+          writing: !source && entry === entries.at(-1) && activeTurn?.turn.status === 'running' };
         rows.push({ kind: 'bubble', bubble, anchorSeq, turnEventSeq: entry.turnEventSeq });
         if (source) replacedMessageIds.add(source.record.id);
         continue;
@@ -1179,7 +1209,7 @@ function StatusIcon({ state }: { state: RuntimeState }) {
 
 const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, registerRow, readAttachment, preservePosition,
   reconcileLayout, onRetryRender, onRestoreFailedMessage, canEditResend, scrollKey: scrollKeyOverride, promptTargetPrefix,
-  longPromptClamp, messageThumbs, modelChoice }: {
+  longPromptClamp, messageThumbs, thumb, onThumb, thumbsDisabled, modelChoice }: {
   bubble: Bubble;
   renderMessage?: TightbeamChatProps['renderMessage'];
   agentName: string;
@@ -1192,6 +1222,10 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
   canEditResend: boolean;
   longPromptClamp?: boolean;
   messageThumbs: boolean;
+  /** The reader's current thumb on this message. */
+  thumb?: Thumb;
+  onThumb: (bubble: Bubble, thumb: Thumb) => void;
+  thumbsDisabled: boolean;
   scrollKey?: string;
   promptTargetPrefix: string;
   /** Present only on a person's failed first prompt when the host supplies the model choice transport. */
@@ -1203,7 +1237,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     registerRow(scrollKey, element);
   }, [registerRow, scrollKey]);
   const time = localTimestamp(record.createdAt ?? bubble.segmentTime ?? record.receivedAt);
-  const displayContent = stripProvenanceMarkup(bubble.displayContent ?? record.content);
+  const displayContent = bubbleText(bubble);
   const failureReason = bubble.failureReason;
   const ownPrompt = longPromptClamp === true && bubble.side === 'human' && bubble.ownerScoped;
   const thumbReply = messageThumbs && bubble.side === 'human' ? parseThumbReply(displayContent) : undefined;
@@ -1260,6 +1294,9 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     {bubble.side === 'human' ? <div className="tb-chat-bubble-meta">
       <span className="tb-chat-bubble-sender" aria-hidden="true">{formatVisibleIds(bubble.sender)}</span>
       <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
+    </div> : messageThumbs && !bubble.writing ? <div className="tb-chat-thumbs-line">
+      <MessageThumbs thumb={thumb} disabled={thumbsDisabled} onThumb={answer => onThumb(bubble, answer)} />
+      <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
     </div> : <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>}
   </article>;
 }, (previous, next) => {
@@ -1277,7 +1314,8 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     previous.onRetryRender === next.onRetryRender && previous.readAttachment === next.readAttachment &&
     previous.onRestoreFailedMessage === next.onRestoreFailedMessage &&
     previous.promptTargetPrefix === next.promptTargetPrefix && previous.longPromptClamp === next.longPromptClamp &&
-    previous.messageThumbs === next.messageThumbs &&
+    previous.messageThumbs === next.messageThumbs && previous.thumb === next.thumb && before.writing === after.writing &&
+    previous.onThumb === next.onThumb && previous.thumbsDisabled === next.thumbsDisabled &&
     previous.agentName === next.agentName && previous.registerRow === next.registerRow &&
     previous.preservePosition === next.preservePosition && previous.reconcileLayout === next.reconcileLayout &&
     previous.scrollKey === next.scrollKey && previous.modelChoice === next.modelChoice;
@@ -2880,6 +2918,9 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const clampOwnPrompts = longPromptClamp === true && !scrollPinnedPrompts;
   const pinnedPromptBottom = useCallback((scrollKey: string) =>
     scrollPinnedPromptsHandle.current?.settledBottom(scrollKey), []);
+  const root = useRef<HTMLElement>(null);
+  // Before the reading position, so it is restored against the layout the reader will see.
+  useThumbPlacement(root, messageThumbs);
   const reading = useReadingPosition(state.status === 'ready', readingRevision, box =>
     Boolean(state.loadingOlder || state.recordEventsLoading || (!state.historyError && (state.hasOlder || state.recordEventsHasOlder) && box.scrollTop < olderHistoryPrefetchDistance(box))),
     arrivalEligible, state.sessionKey, markReadPosition, state.activeTurn?.turn.status === 'running',
@@ -2934,7 +2975,6 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     }
     if (submitted.length) arriveOwnMessagesRef.current(submitted.map(id => `local-${id}`));
   }, [state.sends]);
-  const root = useRef<HTMLElement>(null);
   const runtimeNotice = useRef<HTMLDivElement>(null);
   const historyRetry = useRef<ChatRuntime | null>(null);
   const stickyPromptOverlay = useRef<HTMLDivElement>(null);
@@ -3268,6 +3308,24 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   }, [timeline]);
   reading.setMessageRows(messageRows);
   const promptCandidates = useMemo(() => userPrompts(timeline, messageThumbs), [timeline, messageThumbs]);
+  const thumbsRef = useRef<ReadonlyMap<string, Thumb>>(new Map());
+  // The same map until a thumb changes, so a reply being written doesn't redraw every row.
+  const thumbs = useMemo(() => {
+    const next = messageThumbs ? readerThumbs(timeline) : new Map<string, Thumb>();
+    const previous = thumbsRef.current;
+    return next.size === previous.size && [...next].every(([target, thumb]) => previous.get(target) === thumb) ? previous : next;
+  }, [timeline, messageThumbs]);
+  thumbsRef.current = thumbs;
+  // A thumb goes out as the reader's ordinary prompt. Unlike a typed one it leaves the transcript where it
+  // is, so answering an older message doesn't lose the reader's place.
+  const sendThumb = useCallback((bubble: Bubble, thumb: Thumb) => {
+    const { record } = bubble;
+    const quote = bubbleText(bubble);
+    const changedFrom = thumbsRef.current.get(thumbTarget(record.id, quote));
+    if (changedFrom === thumb) return;
+    runtime.send(formatThumbReply({ thumb, changedFrom, messageId: record.id, quote: thumbQuote(quote) || NO_TEXT },
+      record.createdAt ?? bubble.segmentTime ?? record.receivedAt));
+  }, [runtime]);
   // Pills for work items the loaded messages mention lead the strip. This follows the
   // loaded messages only (new ones, older pages), never scrolling, and reads nothing.
   const mentionCache = useRef<readonly string[]>([]);
@@ -4056,7 +4114,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             preservePosition={preserveReadingPosition} reconcileLayout={reading.reconcileViewportLayout}
             onRetryRender={retryTranscript} onRestoreFailedMessage={restoreFailedMessage} canEditResend={canEditResend}
             promptTargetPrefix={promptTargetPrefix} longPromptClamp={clampOwnPrompts}
-            messageThumbs={messageThumbs}
+            messageThumbs={messageThumbs} onThumb={sendThumb} thumbsDisabled={state.status === 'unauthorized'}
+            thumb={messageThumbs && bubble.side === 'agent' ? thumbs.get(thumbTarget(bubble.record.id, bubbleText(bubble))) : undefined}
             {...(modelChoice && bubble.key === modelChoiceKey ? { modelChoice } : {})} />;
         }
         const { send } = item;
@@ -4153,7 +4212,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     revealingActivityItems, finishActivityReveal, reading.registerRow, reading.preserveVisiblePosition,
     reading.reconcileViewportLayout, preserveReadingPosition, expandRun,
     renderMessage, agentName, state.status, runtime, retryTranscript, restoreFailedMessage,
-    pendingSendClock, promptTargetPrefix, sendsByIdentity, clampOwnPrompts, messageThumbs, host.composerHidden, host.restoreRequested, host.ready,
+    pendingSendClock, promptTargetPrefix, sendsByIdentity, clampOwnPrompts, messageThumbs, thumbs, sendThumb, host.composerHidden, host.restoreRequested, host.ready,
     state.sessionKey, projection.compactionsDuringFailedTurn, modelChoice, modelChoiceKey]);
 
   return <ActivitySummaryProvider transport={activitySummaries}

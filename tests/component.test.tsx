@@ -5139,6 +5139,39 @@ describe('tool-call and transition display', () => {
     expect(fold.querySelectorAll('.tb-chat-activity-run-rows details.tb-chat-activity-tool')).toHaveLength(2);
   });
 
+  it('puts thumbs on each finished part of a message split by a tool call, and not on the part being written', () => {
+    const sessionKey = 'thumbs-split-message';
+    const prompt = row(sessionKey, 'prompt', 'Question', { seq: 1, role: 'user', sender: 'user:person', turnSeq: 7 });
+    const call: ToolCallRecord = { id: 'call', seq: 21, sessionKey, turnSeq: 7, afterMessageSeq: 1, harnessToolCallId: 'call',
+      title: 'Look', kind: 'tool', toolName: null, status: 'in_progress', rawInput: null, rawOutput: null, content: null,
+      truncated: [], startedAt: 100, endedAt: null, rowVersion: 1 };
+    const segment = (turnEventSeq: number, text: string): TurnEventRecord => ({ id: `segment-${turnEventSeq}`, sessionKey,
+      turnSeq: 7, turnEventSeq, kind: 'assistant.segment', messageId: 'reply', toolCallId: null,
+      content: { type: 'text', text }, toolCall: null, receivedAt: new Date(2_000).toISOString(), rowVersion: 1 });
+    const turnEvents: TurnEventRecord[] = [segment(1, 'Shall I merge them?'), { id: 'tool', sessionKey, turnSeq: 7, turnEventSeq: 2,
+      kind: 'tool.started', messageId: null, toolCallId: call.id, content: null, toolCall: call, rowVersion: 1 },
+      segment(3, 'The rest is')];
+    const activeTurn = createTurnProvenance({ ...turn(7, sessionKey, prompt.id, 'user:person', 'running'), triggerSource: 'human' },
+      [prompt], 'person', 'person');
+    const runtime = new FakeRuntime(sessionKey, { records: [prompt], activeTurn, activityTurnStateAvailable: true,
+      turnEventsEnabled: true, turnEvents, toolCallsEnabled: true, toolCalls: [call] });
+    const sent = vi.spyOn(runtime, 'send');
+    const view = render(<TightbeamChat sessionKey={sessionKey} adapter={adapterFor(runtime)} messageThumbs />);
+    const part = (seq: number) => within(view.container.querySelector<HTMLElement>(`[data-record-key="turn-message:7:reply:${seq}"]`)!);
+
+    expect(part(3).queryAllByRole('button', { name: /to this message/ })).toHaveLength(0);
+    fireEvent.click(part(1).getByRole('button', { name: 'Yep to this message' }));
+    const content = sent.mock.calls[0][0];
+    expect(content).toMatch(/^👍 Yep — my answer to your whole message below\n\(message reply, sent [^\n]+\):\n\n> Shall I merge them\?$/);
+
+    const reply = row(sessionKey, 'reply', 'Shall I merge them?The rest is', { seq: 2, turnSeq: 7, replyToMessageId: prompt.id });
+    const thumb = row(sessionKey, 'thumb', content, { seq: 3, role: 'user', sender: 'user:person', turnSeq: 8 });
+    act(() => runtime.update({ records: [prompt, reply, thumb], activeTurn: undefined }));
+    expect(part(1).getByRole('button', { name: 'Yep to this message' }).getAttribute('aria-pressed')).toBe('true');
+    expect(part(3).getAllByRole('button', { name: /to this message/ }).map(button => button.getAttribute('aria-pressed')))
+      .toEqual(['false', 'false']);
+  });
+
   it('keeps an unmatched send at submission time among tools, then uses its canonical anchor with the same scroll key', () => {
     let index: ToolCallIndex | undefined;
     for (const [seq, startedAt] of [[201, 2000], [202, 4000]]) {

@@ -207,7 +207,7 @@ Every widget below exists at Chat `19d721be`. Class names are the code's. "Light
 ### 4.2 Message bubble
 
 - **Anatomy**: `.tb-chat-bubble` with `-human` or `-agent`; optional `.tb-chat-bubble-sender`; `.tb-chat-bubble-body` with markdown and attachments; `.tb-chat-time` at the end.
-- **States**: default; local (sending, section 4.3); chromeless (below). Bubbles have no hover, pressed or disabled state because they have no action.
+- **States**: default; local (sending, section 4.3); chromeless (below). Bubbles have no hover, pressed or disabled state because the bubble itself has no action; an agent bubble's thumbs (section 4.3) are buttons with their own.
 - **Tokens**: human `human-surface` to `human-surface-end` at 135deg; agent `agent-surface-start` to `agent-surface` at 180deg in light, flat `agent-surface` in dark; `text`; radii 3.4; elevation 1 with the inner highlight; padding 3.3.
 - **Size**: `fit-content`, minimum `7.5rem` (Clawline 120px), maximum `min(86%, 56rem)` (92% at 540px and below). Text blocks wrap at 65ch inside a wider bubble; tables, images and code may use the bubble's full width (Clawline OTW rule).
 - **Light/dark**: sage gradient and cream gradient; deep-sage gradient and warm charcoal.
@@ -219,6 +219,7 @@ Every widget below exists at Chat `19d721be`. Class names are the code's. "Light
 - **Sender** (`.tb-chat-bubble-sender`): `.75rem` / 600 / `0.3px`, `muted`, full opacity.
 - **Time** (`.tb-chat-time`): `.6875rem`, `muted`, end-aligned on the bubble's last line (position kept; section 6).
 - **Local bubble** (`.tb-chat-local`): the human bubble while a send is pending. 1px `border`. Ghosted state at opacity `.68` and uncertain state at `.88` (kept; these dim the bubble, not disabled text).
+- **Thumbs** (`.tb-chat-thumbs`, behind `CHAT_MESSAGE_THUMBS`): Yep and Nope on every finished agent message, none on the one being written. Two round 2.35rem buttons, `.15rem` apart, each with a 1.15rem icon at stroke 1.8. `muted` at rest; hover and pressed use 12% `accent`. The reader's current answer is lit: Yep is `ok` on 18% `ok`, Nope is `danger` on 16% `danger`, with the palm filled at 30%. Where the transcript is at least 40rem wide they sit `.5rem` to the right of the bubble, near its bottom edge. In a narrower one they share the time's line, at the left. The transcript's own width decides, not the window's, so a narrow pane in a wide page is laid out as narrow.
 - **Thumb reply** (`.tb-chat-thumb-reply`, behind `CHAT_MESSAGE_THUMBS`): the human bubble for a thumb on an agent's message, in place of the prompt's full text. First line: the 1.15rem thumb icon (`ok` for Yep, `danger` for Nope, its palm filled at 30%) and the answer in body type at 700, then "changed from Yep" or "changed from Nope" at `.8125rem`, `muted`, when it replaces an earlier answer. Second line (`.tb-chat-thumb-quote`): the first line of the answered message at `.8125rem`, `muted`, behind the blockquote's 3px `teak` rule, one line with an ellipsis, at most 19rem wide. Sender, time and send states are the ordinary ones.
 - **Send indicator** (`.tb-chat-send-indicator`, `.tb-chat-send-spinner`): a ring in `muted` turning at 0.8s.
 - **Send uncertainty** (`.tb-chat-send-uncertainty`, `.tb-chat-send-uncertain-mark`): `caution` mark with caption text in `muted`.
