@@ -213,3 +213,7 @@
 }
 /* Chat's own notice at the top of the conversation starts clear of the floating buttons. */
 .tuner-chat .tb-chat-runtime-notice { padding-left: 7rem; min-height: 3.9rem; align-items: center; }
+
+.tuner-incomplete { margin: .1rem .8rem .4rem; font-size: .78rem; color: var(--tuner-secondary); }
+.tuner-spotlight .tuner-incomplete { margin: 0; padding: .5rem .8rem; border-top: 1px solid var(--tuner-border); }
+.tuner-spotlight-none { display: flex; align-items: center; gap: .55rem; }
