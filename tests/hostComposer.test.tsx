@@ -1861,6 +1861,50 @@ describe('native photo host commands', () => {
       expect(await screen.findByText(/big\.bin: Not delivered to the agent/)).toBeTruthy();
     });
 
+    it('posts again without the files a Gateway over-limit refusal names when the assessment was unknown', async () => {
+      const { transport } = assessingTransport();
+      transport.assessAttachments = async submission => ({ sessionKey: submission.sessionKey,
+        clientMessageId: submission.clientMessageId, attachments: submission.attachments!.map(item => ({
+          assetId: item.assetId, assessment: 'unknown' as const,
+          reason: { code: 'assessment-unavailable', message: 'Attachment delivery could not be confirmed.' } })) });
+      transport.nextSend = async submission => {
+        const offending = submission.attachments!.filter(item => item.size > 6).map(item => item.assetId);
+        if (offending.length) return { outcome: 'refused', reason: 'attachment_over_limit',
+          attachmentLimitRefusal: { offendingAssetIds: offending, maxDeliverableAttachmentBytes: 6,
+            message: 'This file exceeds the delivery limit.' } };
+        const row = transport.addCanonical(submission);
+        return { outcome: 'accepted', messageId: row.id };
+      };
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(transport, events);
+      act(() => commandEntry()({ type: 'assess-attachments', ...ready, correlationId: correlation,
+        selectionId: 'sel-1', attachments: [file, big] }));
+      await waitFor(() => expect(assessments(events)).toHaveLength(1));
+      expect(assessments(events)[0].results?.map(item => item.assessment)).toEqual(['unknown', 'unknown']);
+      act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'keep this text',
+        attachments: [file, big], assessmentId: assessments(events)[0].assessmentId }));
+      await waitFor(() => expect(events.some(e => e.event === 'delivered')).toBe(true));
+      expect(events.some(e => e.event === 'failed')).toBe(false);
+      expect(transport.submissions.map(item => item.attachments?.map(ref => ref.filename)))
+        .toEqual([['notes.txt', 'big.bin'], ['notes.txt']]);
+      expect(await screen.findByText(/big\.bin: Not delivered to the agent/)).toBeTruthy();
+    });
+
+    it('recognizes a posted send with a left-out file when a reloaded page retries it', async () => {
+      const { transport } = assessingTransport();
+      // An earlier page posted only the deliverable file before the reload.
+      transport.addCanonical({ sessionKey: 'photo-session', deviceId: identity.deviceId, clientMessageId: correlation,
+        content: 'keep this text', attachments: [{ assetId: 'asset-earlier', filename: 'notes.txt', mimeType: 'text/plain', size: 5 }] });
+      const events: HostComposerEvent[] = [];
+      const ready = await readyWithFiles(transport, events);
+      act(() => commandEntry()({ type: 'send', ...ready, correlationId: correlation, content: 'keep this text',
+        attachments: [file, big], retry: true }));
+      await waitFor(() => expect(events.some(e => e.event === 'delivered' || e.event === 'uncertain')).toBe(true));
+      expect(events.find(e => e.event === 'delivered' || e.event === 'uncertain')?.event).toBe('delivered');
+      expect(transport.submissions).toHaveLength(0);
+      expect(await screen.findByText(/big\.bin: Not delivered to the agent/)).toBeTruthy();
+    });
+
     it('still fails a native send that would post nothing', async () => {
       const { transport } = assessingTransport();
       const events: HostComposerEvent[] = [];

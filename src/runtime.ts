@@ -168,9 +168,31 @@ function refusedInPost(assessment: AttachmentAssessmentResult): readonly { reado
       ? [Object.freeze({ index, reason: item.reason })] : []);
 }
 
+/**
+ * A native send recovered after a reload knows its whole selection but not which files an earlier page left
+ * out. When the canonical row holds an ordered subset of that selection, the missing files were left out.
+ */
+function recoveredOmissions(send: LocalSend, row: CanonicalMessage): readonly number[] | undefined {
+  const items = send.attachmentItems;
+  const refs = row.attachments;
+  if (send.attachmentPhase !== 'recovering' || !send.hostSend || !items || !Array.isArray(refs) ||
+      refs.length >= items.length) return undefined;
+  const omitted: number[] = [];
+  let next = 0;
+  for (const [index, input] of items.entries()) {
+    const ref = refs[next] as Partial<AttachmentReference> | undefined;
+    if (ref && typeof ref === 'object' && typeof ref.assetId === 'string' && ref.assetId &&
+        ref.filename === input.filename && ref.mimeType === (input.bytes.type || 'application/octet-stream') &&
+        ref.size === input.bytes.size) next++;
+    else omitted.push(index);
+  }
+  return next === refs.length ? omitted : undefined;
+}
+
 function matchingAttachments(send: LocalSend, row: CanonicalMessage): boolean {
   if (!send.attachmentItems) return true;
   if (!send.attachmentsPrepared) return false;
+  if (recoveredOmissions(send, row)) return true;
   const refs = row.attachments;
   const posted = postedAttachmentItems(send);
   if (!Array.isArray(refs) || refs.length !== posted.length) return false;
@@ -199,8 +221,11 @@ function reconcileSend(send: LocalSend, row: CanonicalMessage): LocalSend {
     ? Object.freeze((row.attachments as readonly AttachmentReference[]).map(ref => Object.freeze({
       assetId: ref.assetId, mimeType: ref.mimeType, filename: ref.filename, size: ref.size,
     }))) : send.attachments;
+  const recovered = recoveredOmissions(send, row);
   return Object.freeze({ ...send, status: 'accepted', reconciled: true, reason: undefined,
     acceptedMessageId: row.id,
+    ...(recovered?.length ? { omittedAttachments: Object.freeze(recovered.map(index => Object.freeze({ index,
+      reason: Object.freeze({ code: 'not-posted', message: 'This file was left out of the sent message.' }) }))) } : {}),
     ...(attachments ? { attachments, postSubmitted: true, attachmentPhase: 'posted' as const } : {}) });
 }
 
@@ -2723,6 +2748,24 @@ class SessionRuntime implements ChatRuntime {
           result = { outcome: 'uncertain', reason: unconfirmedReason };
         }
         if (result.outcome === 'retryable') unconfirmedReason = result.reason ?? 'unconfirmed';
+        // A native send never fails because a kept file is over the Gateway's limit. The refusal names
+        // the files, and it recorded nothing, so post again without them and mark them not delivered.
+        const limit = result.outcome === 'refused' ? result.attachmentLimitRefusal : undefined;
+        if (limit && current.hostSend && current.attachmentItems) {
+          const offending = new Set(limit.offendingAssetIds);
+          const remaining = Object.freeze((submission.attachments ?? []).filter(item => !offending.has(item.assetId)));
+          const newlyOmitted = current.attachmentItems.flatMap((item, index) =>
+            item.reference && offending.has(item.reference.assetId) ? [Object.freeze({ index, reason: Object.freeze({
+              code: 'over-limit', message: limit.message?.trim() || 'This file exceeds the delivery limit.' }) })] : []);
+          if (newlyOmitted.length === offending.size && (remaining.length || submission.content.trim())) {
+            const omittedAttachments = Object.freeze([...(current.omittedAttachments ?? []), ...newlyOmitted]
+              .sort((left, right) => left.index - right.index));
+            submission = Object.freeze({ ...submission, attachments: remaining });
+            this.updateSend(submission.clientMessageId, send => ({ ...send, attachments: remaining,
+              omittedAttachments, attachmentAssessment: undefined }));
+            continue;
+          }
+        }
         if (submission.attachments?.length && result.outcome === 'uncertain') {
           // The post may exist. Refresh canonical state, then require an explicit
           // same-manifest retry if the bounded slice cannot establish acceptance.
