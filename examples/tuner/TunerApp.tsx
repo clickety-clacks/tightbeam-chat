@@ -2,18 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import type { ConnectionDetailRow } from '../../src';
 import { loadConfiguredChatTarget, type ChatTarget } from '../entry';
 import { ChatPane, type ChatObserver } from './ChatPane';
-import { advanceSharedMarker, fetchMarkers, fetchRecentMessages, fetchSequences, followChanges, type FeedEvent } from './feed';
+import { advanceSharedMarker, fetchMarkers, fetchMessagesAfter, fetchSequences, followChanges, type FeedEvent } from './feed';
 import { MakerLogo, harnessMaker } from './MakerLogo';
 import { acceptPrompt, advanceWatermark, notePrompt, applyMarker, applyMessage, dismiss, emptyReplies, failPrompt, hasUnread, isWaiting,
-  markSeen, pruneReplies, repliesOrder, settleBySequence, type RepliesState } from './replies';
+  endTurn, markSeen, pruneReplies, repliesOrder, type RepliesState } from './replies';
 import { agentCaption, agentTree, applySessionChange, fetchRoster, nameMatches, type TunerAgent } from './roster';
 import { defaultUi, readRecent, readReplies, readRoster, readUi, storageScope, writeRecent, writeReplies, writeRoster, writeUi,
   type SectionName, type UiState } from './storage';
 
 const RECENT_LIMIT = 10;
 const NARROW_QUERY = '(max-width: 760px)';
-/** Recent conversations whose new messages are read after a reload, as the desktop app does. */
-const RECENT_CATCH_UP = 8;
 
 function selectedFromLocation(): string | undefined {
   const values = new URLSearchParams(window.location.search).getAll('session');
@@ -129,49 +127,35 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
   }, [configured.gateway, closeIfShowing]);
   useEffect(() => { refreshRoster(); return () => rosterRead.current?.abort(); }, [refreshRoster]);
 
-  // Catch up after the change connection (re)opens, from each conversation's newest message number. A
-  // conversation's messages are read only when it moved while this page was away and the number alone
-  // cannot say what happened: a waiting prompt whose place is unknown, one of the recent conversations,
-  // or one the reader has read on another device since.
+  // Catch up after the change connection (re)opens. Each conversation's newest message number says
+  // which ones moved since this browser last saw them; only those are read, and each only back to the
+  // last message seen, so the work follows what happened while the page was away, not the org's size.
   const catchUp = useCallback(async () => {
     const gateway = configured.gateway;
     const user = configured.principalKey;
-    const markersBefore = repliesRef.current.serverMarker;
     try {
       const markers = await fetchMarkers(gateway);
       updateReplies(state => markers.reduce((next, marker) => applyMarker(next, marker, user), state));
     } catch { /* Markers stay as last known. */ }
-    let sequences: Record<string, number>;
-    try { sequences = await fetchSequences(gateway); } catch { return; /* Older Gateways have no sequence list. */ }
+    let sequences: Record<string, number> | undefined;
+    try { sequences = await fetchSequences(gateway); } catch { /* Read the waiting conversations below instead. */ }
     const state = repliesRef.current;
-    if (!state.watermarks) { updateReplies(next => ({ ...next, watermarks: { ...sequences } })); return; }
     const listed = new Set(agentsRef.current.map(agent => agent.sessionKey));
-    const recentKeys = new Set(recentRef.current.slice(0, RECENT_CATCH_UP));
-    const markerMoved = (key: string) => state.serverMarker[key] !== undefined &&
-      state.serverMarker[key]!.updatedAt !== markersBefore[key]?.updatedAt;
-    const moved = Object.entries(sequences).filter(([key, seq]) =>
-      seq > (state.watermarks![key] ?? 0) && (listed.size === 0 || listed.has(key)));
-    const reading = new Set(moved.filter(([key, seq]) => isWaiting(state, key)
-      ? settleBySequence(state, key, seq, 0) === undefined : recentKeys.has(key) || markerMoved(key)).map(([key]) => key));
-    const now = Date.now();
-    updateReplies(next => {
-      let result = next;
-      for (const [key, seq] of moved) {
-        if (!reading.has(key) && isWaiting(result, key)) result = settleBySequence(result, key, seq, now) ?? result;
-      }
-      const watermarks = { ...result.watermarks };
-      for (const [key, seq] of Object.entries(sequences)) if (!reading.has(key) && seq > (watermarks[key] ?? -Infinity)) watermarks[key] = seq;
-      return { ...result, watermarks };
-    });
-    const wanted = [...reading];
+    const inList = (key: string) => listed.size === 0 || listed.has(key);
+    // The first visit only records where every conversation stands.
+    if (sequences && !state.watermarks) { updateReplies(next => ({ ...next, watermarks: { ...sequences } })); return; }
+    const wanted = sequences
+      ? Object.entries(sequences).filter(([key, seq]) => seq > (state.watermarks?.[key] ?? 0) && inList(key)).map(([key]) => key)
+      : [...new Set(Object.values(state.pending).map(prompt => prompt.sessionKey))].filter(inList);
     const queue = [...wanted];
     const worker = async () => {
       for (let key = queue.shift(); key !== undefined; key = queue.shift()) {
-        try {
-          const messages = await fetchRecentMessages(gateway, key);
-          const seq = sequences[key];
-          updateReplies(next => advanceWatermark(messages.reduce((acc, message) => applyMessage(acc, message, shownRef.current), next), key, seq));
-        } catch { /* Tried again at the next catch-up. */ }
+        const { messages, complete } = await fetchMessagesAfter(gateway, key, repliesRef.current.watermarks?.[key] ?? 0);
+        const seq = sequences?.[key];
+        updateReplies(next => {
+          const result = messages.reduce((acc, message) => applyMessage(acc, message, shownRef.current), next);
+          return complete && seq !== undefined ? advanceWatermark(result, key, seq) : result;
+        });
       }
     };
     await Promise.all([worker(), worker()]);
@@ -187,7 +171,10 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
           break;
         case 'message':
           updateReplies(state => advanceWatermark(applyMessage(state, event.message, shownRef.current),
-            event.message.sessionKey, event.message.seq));
+            event.message.sessionKey, event.message.seq, true));
+          break;
+        case 'turn-ended':
+          updateReplies(state => endTurn(state, event.sessionKey, event.turnSeq));
           break;
         case 'marker':
           updateReplies(state => applyMarker(state, event.marker, configured.principalKey));

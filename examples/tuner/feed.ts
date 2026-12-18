@@ -7,10 +7,11 @@ export type FeedEvent =
   | { readonly kind: 'marker'; readonly marker: RepliesMarker }
   | { readonly kind: 'session'; readonly sessionKey: string; readonly change: 'upsert' | 'retired';
       readonly spawned: boolean; readonly payload: Record<string, unknown> }
+  | { readonly kind: 'turn-ended'; readonly sessionKey: string; readonly turnSeq: number }
   | { readonly kind: 'down' };
 
 const CLASSES = ['message.created', 'read_marker.updated', 'session.spawned', 'session.updated',
-  'session.harness_changed', 'session.retired'];
+  'session.harness_changed', 'session.retired', 'turn.ended'];
 const HEARTBEAT_TIMEOUT_MS = 90_000;
 
 /**
@@ -70,6 +71,14 @@ export function followChanges(gateway: string, onEvent: (event: FeedEvent) => vo
         case 'read_marker.updated': {
           const marker = markerFrom(payload);
           if (marker) onEvent({ kind: 'marker', marker });
+          break;
+        }
+        case 'turn.ended': {
+          const sessionKey = typeof refs.sessionKey === 'string' ? refs.sessionKey : payload.sessionKey;
+          const turnSeq = Number.isSafeInteger(refs.turnSeq) ? refs.turnSeq : payload.turnSeq ?? payload.seq;
+          if (typeof sessionKey === 'string' && Number.isSafeInteger(turnSeq)) {
+            onEvent({ kind: 'turn-ended', sessionKey, turnSeq: turnSeq as number });
+          }
           break;
         }
         case 'session.spawned':
@@ -138,12 +147,29 @@ export async function fetchSequences(gateway: string): Promise<Record<string, nu
   return result;
 }
 
-/** The newest page of one conversation's messages, through Chat's existing route. */
-export async function fetchRecentMessages(gateway: string, sessionKey: string): Promise<RepliesMessage[]> {
-  const query = new URLSearchParams({ gateway, limit: '50', tail: 'true' });
-  const body = await getJson(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}/messages?${query}`) as { items?: unknown[] };
-  return (body.items ?? []).map(messageFrom).filter((message): message is RepliesMessage =>
-    Boolean(message) && message!.sessionKey === sessionKey);
+/**
+ * One conversation's messages after `after`, newest page first and back only as far as `after`, through
+ * Chat's existing route. `complete` is false when a page could not be read.
+ */
+export async function fetchMessagesAfter(gateway: string, sessionKey: string, after: number):
+  Promise<{ readonly messages: RepliesMessage[]; readonly complete: boolean }> {
+  const messages: RepliesMessage[] = [];
+  const seen = new Set<string>();
+  let before: string | undefined;
+  for (;;) {
+    const query = new URLSearchParams({ gateway, limit: '50', ...(before ? { before } : { tail: 'true' }) });
+    let body: { items?: unknown[]; page?: { hasMoreBefore?: boolean; oldestCursor?: string | null } };
+    try { body = await getJson(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}/messages?${query}`) as typeof body; }
+    catch { return { messages, complete: false }; }
+    const page = (body.items ?? []).map(messageFrom).filter((message): message is RepliesMessage =>
+      Boolean(message) && message!.sessionKey === sessionKey);
+    messages.push(...page.filter(message => message.seq > after));
+    const cursor = body.page?.oldestCursor;
+    if (page.some(message => message.seq <= after) || !body.page?.hasMoreBefore) return { messages, complete: true };
+    if (!cursor || seen.has(cursor)) return { messages, complete: false };
+    seen.add(cursor);
+    before = cursor;
+  }
 }
 
 /** Moves the shared read marker forward to `sequence`, never back, through Chat's existing routes. */

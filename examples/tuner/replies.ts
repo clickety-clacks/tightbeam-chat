@@ -10,6 +10,9 @@ export interface RepliesMessage {
   readonly turnIncludesHuman?: boolean;
   /** When the message was recorded, in epoch milliseconds, when known. */
   readonly at?: number;
+  /** The turn the message belongs to, and the prompt it answers, when the Gateway says. */
+  readonly turnSeq?: number;
+  readonly replyToClientMessageId?: string | null;
 }
 
 export interface RepliesMarker {
@@ -22,6 +25,8 @@ export interface RepliesMarker {
 interface PendingPrompt {
   readonly sessionKey: string;
   readonly promptSeq?: number;
+  /** The turn the prompt started, once Tightbeam records the prompt. */
+  readonly turnSeq?: number;
   readonly assistantAtAcceptance?: number;
   readonly acceptedAt: number;
 }
@@ -82,19 +87,32 @@ export function applyMessage(state: RepliesState, message: RepliesMessage, shown
       next = { ...next, promptSeq: { ...next.promptSeq,
         [key]: Object.fromEntries(entries.slice(Math.max(0, entries.length - RETAINED_PROMPTS))) } };
     }
-    const prompt = next.pending[cid];
-    if (prompt?.sessionKey === key && prompt.promptSeq === undefined) {
-      next = { ...next, pending: { ...next.pending, [cid]: { ...prompt, promptSeq: seq } } };
-    }
     if (next.submitted[cid] === key) next = acceptPrompt(next, key, cid);
-    if ((next.latestAssistant[key] ?? -Infinity) > seq) next = removePending(next, cid);
+    const prompt = next.pending[cid];
+    if (prompt?.sessionKey === key && (prompt.promptSeq === undefined ||
+        (message.turnSeq !== undefined && prompt.turnSeq === undefined))) {
+      next = { ...next, pending: { ...next.pending, [cid]: { ...prompt, promptSeq: seq,
+        ...(message.turnSeq !== undefined ? { turnSeq: message.turnSeq } : {}) } } };
+    }
+    // Without turn data (older Gateways), a later answer is the only sign the prompt was answered.
+    if (message.turnSeq === undefined && (next.latestAssistant[key] ?? -Infinity) > seq) next = removePending(next, cid);
   }
   if (message.role !== 'assistant') return next;
   if ((next.latestAssistant[key] ?? -Infinity) < message.seq) {
     next = { ...next, latestAssistant: { ...next.latestAssistant, [key]: message.seq } };
   }
+  // A prompt is answered by its own turn: the reply, or Tightbeam's note that the turn failed. Output
+  // from a turn another agent started does not answer it.
+  if (message.replyToClientMessageId && !next.completed[key]?.includes(message.replyToClientMessageId)) {
+    next = next.pending[message.replyToClientMessageId]?.sessionKey === key ? removePending(next, message.replyToClientMessageId)
+      : { ...next, completed: { ...next.completed, [key]: withRetained(next.completed[key] ?? [], message.replyToClientMessageId) } };
+  }
   for (const [cid, prompt] of Object.entries(next.pending)) {
     if (prompt.sessionKey !== key) continue;
+    if (message.turnSeq !== undefined) {
+      if (prompt.turnSeq === message.turnSeq) next = removePending(next, cid);
+      continue;
+    }
     const after = prompt.promptSeq ?? prompt.assistantAtAcceptance;
     if (after !== undefined && message.seq > after) next = removePending(next, cid);
   }
@@ -131,7 +149,6 @@ export function acceptPrompt(state: RepliesState, key: string, cid: string): Rep
   if (state.pending[cid] || state.completed[key]?.includes(cid)) return state;
   const promptSeq = state.promptSeq[key]?.[cid];
   const latest = state.latestAssistant[key];
-  if (promptSeq !== undefined && latest !== undefined && latest > promptSeq) return state;
   return { ...state, pending: { ...state.pending, [cid]: { sessionKey: key, acceptedAt: Date.now(),
     ...(promptSeq !== undefined ? { promptSeq } : {}),
     ...(latest !== undefined ? { assistantAtAcceptance: latest } : {}) } } };
@@ -142,6 +159,15 @@ export function notePrompt(state: RepliesState, key: string, cid: string): Repli
   if (state.submitted[cid] === key) return state;
   const entries = Object.entries({ ...state.submitted, [cid]: key });
   return { ...state, submitted: Object.fromEntries(entries.slice(Math.max(0, entries.length - RETAINED_PROMPTS))) };
+}
+
+/** A turn that ended answers the prompt that started it, whether or not it wrote a reply. */
+export function endTurn(state: RepliesState, key: string, turnSeq: number): RepliesState {
+  let next = state;
+  for (const [cid, prompt] of Object.entries(state.pending)) {
+    if (prompt.sessionKey === key && prompt.turnSeq === turnSeq) next = removePending(next, cid);
+  }
+  return next;
 }
 
 export function failPrompt(state: RepliesState, cid: string): RepliesState {
@@ -194,7 +220,9 @@ export function messageFrom(value: unknown): RepliesMessage | undefined {
   return { seq: row.seq as number, sessionKey: row.sessionKey, role: row.role,
     clientMessageId: typeof row.clientMessageId === 'string' ? row.clientMessageId : null,
     turnIncludesHuman: row.turnIncludesHuman === true,
-    ...(typeof row.at === 'number' ? { at: row.at } : {}) };
+    ...(typeof row.at === 'number' ? { at: row.at } : {}),
+    ...(Number.isSafeInteger(row.turnSeq) ? { turnSeq: row.turnSeq as number } : {}),
+    ...(typeof row.replyToClientMessageId === 'string' ? { replyToClientMessageId: row.replyToClientMessageId } : {}) };
 }
 
 export function markerFrom(value: unknown): RepliesMarker | undefined {
@@ -206,31 +234,14 @@ export function markerFrom(value: unknown): RepliesMarker | undefined {
   return { userId: row.userId, scopeKey: row.scopeKey, marker, updatedAt: row.updatedAt };
 }
 
-/** A message seen live moves its conversation's high-water mark, so the next catch-up skips it. */
-export function advanceWatermark(state: RepliesState, key: string, seq: number): RepliesState {
-  if (!state.watermarks || (state.watermarks[key] ?? -Infinity) >= seq) return state;
-  return { ...state, watermarks: { ...state.watermarks, [key]: seq } };
-}
-
 /**
- * Settles this browser's waiting prompts from a conversation's newest message number alone: anything
- * after a recorded prompt is the agent answering it. Returns undefined when a prompt's place is unknown,
- * so only then do its messages need reading.
+ * Moves a conversation's high-water mark: to `seq` after a complete read, or one step for the next
+ * message seen live, so a gap the change connection missed is still read at the next catch-up.
  */
-export function settleBySequence(state: RepliesState, key: string, latest: number, at: number): RepliesState | undefined {
-  const prompts = Object.entries(state.pending).filter(([, prompt]) => prompt.sessionKey === key);
-  if (prompts.some(([cid, prompt]) => (prompt.promptSeq ?? state.promptSeq[key]?.[cid]) === undefined)) return undefined;
-  let next = state;
-  for (const [cid, prompt] of prompts) {
-    const promptSeq = prompt.promptSeq ?? state.promptSeq[key]![cid];
-    if (latest <= promptSeq) continue;
-    next = removePending(next, cid);
-    if ((next.latestReply[key] ?? -Infinity) < latest) {
-      next = { ...next, latestReply: { ...next.latestReply, [key]: latest }, latestReplyAt: { ...next.latestReplyAt, [key]: at },
-        latestAssistant: { ...next.latestAssistant, [key]: Math.max(next.latestAssistant[key] ?? -Infinity, latest) } };
-    }
-  }
-  return next;
+export function advanceWatermark(state: RepliesState, key: string, seq: number, live = false): RepliesState {
+  const current = state.watermarks?.[key] ?? 0;
+  if (!state.watermarks || current >= seq || (live && seq !== current + 1)) return state;
+  return { ...state, watermarks: { ...state.watermarks, [key]: seq } };
 }
 
 /** Drops what is kept for conversations no longer in the agent list. */
