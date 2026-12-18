@@ -187,6 +187,7 @@ function loadRuntimeConfig(environment) {
   const workItemPillsEnabled = environment.CHAT_WORK_ITEM_PILLS !== '0';
   const scrollPinnedPromptsEnabled = environment.CHAT_SCROLL_PINNED_PROMPTS === '1';
   const longPromptClampEnabled = environment.CHAT_LONG_PROMPT_CLAMP !== '0';
+  const tunerEnabled = environment.CHAT_TUNER === '1';
   let markerDeviceToken = '';
   if (!restHumanSendEnabled && typeof environment.CHAT_READ_MARKER_DEVICE_CREDENTIAL_FILE === 'string' &&
       environment.CHAT_READ_MARKER_DEVICE_CREDENTIAL_FILE) {
@@ -232,6 +233,7 @@ function loadRuntimeConfig(environment) {
     gateways: gatewayMap.gateways,
     restHumanSendEnabled,
     workItemPillsEnabled,
+    tunerEnabled,
     markerDeviceToken,
     sessionKey,
     principalKey,
@@ -470,6 +472,62 @@ async function serveWorkItemPills(response, gateway, target, principalKey) {
   else jsonResponse(response, 502, { error: { code: 'gateway_unusable' } });
 }
 
+// Tuner reads the agent list, the reader's read markers and each conversation's newest
+// message number, all as the configured principal. Each route makes one Gateway read.
+function parseTunerTarget(pathname, routeParams, principalKey) {
+  if (!pathname.startsWith('/__chat/api/tuner/')) return undefined;
+  const route = pathname.slice('/__chat/api/tuner/'.length);
+  if (route === 'roster' && routeParams.length === 0) {
+    return { kind: 'tuner-roster', dispatch: { verb: 'inspect', asUser: principalKey, params: {} } };
+  }
+  if (route === 'message-sequences' && routeParams.length === 0) {
+    return { kind: 'detail', path: `/api/session-message-sequences?${new URLSearchParams({ asUser: principalKey })}` };
+  }
+  if (route === 'read-markers' && routeParams.every(([name, value]) => name === 'after' && value) && routeParams.length <= 1) {
+    const query = new URLSearchParams([['asUser', principalKey], ['limit', '500'], ...routeParams]);
+    return { kind: 'detail', path: `/api/read-markers?${query}` };
+  }
+  return undefined;
+}
+
+// The agent list keeps only what Tuner shows: active agents, their names, parents,
+// archetypes and current harness, model and effort.
+export function projectTunerRoster(body) {
+  const sessions = body?.result?.sessions;
+  if (!Array.isArray(sessions)) return undefined;
+  const agents = [];
+  let incompleteCount = 0;
+  for (const row of sessions) {
+    if (!row || typeof row !== 'object' || typeof row.state !== 'string') { incompleteCount++; continue; }
+    if (row.state !== 'active') continue;
+    if (!nonEmptyText(row.sessionKey) || !nonEmptyText(row.displayName)) { incompleteCount++; continue; }
+    agents.push({
+      sessionKey: row.sessionKey,
+      displayName: row.displayName,
+      parent: textOrNull(row.currentParent) ?? textOrNull(row.topologyParent),
+      archetype: textOrNull(row.archetype),
+      harness: textOrNull(row.harness),
+      model: textOrNull(row.model),
+      effort: textOrNull(row.effort) ?? textOrNull(row.thinkingLevel),
+    });
+  }
+  return { agents, incompleteCount };
+}
+
+async function serveTunerRoster(response, gateway, target) {
+  const reply = await gatewayRequest(gateway, '/agent/dispatch', { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(target.dispatch)) });
+  if (reply.status !== 200) {
+    writeGatewayReply(response, reply);
+    return;
+  }
+  let projected;
+  try { projected = projectTunerRoster(JSON.parse(reply.body.toString('utf8'))); }
+  catch { /* Answered below as unusable Gateway data. */ }
+  if (projected) jsonResponse(response, 200, projected);
+  else jsonResponse(response, 502, { error: { code: 'gateway_unusable', message: 'The Gateway did not return an agent list.' } });
+}
+
 export function parseServiceHttpTarget(rawUrl, runtime) {
   try {
     const request = new URL(rawUrl, 'http://chat-service.invalid');
@@ -480,6 +538,10 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
     if (request.pathname === '/__chat/gateway/version' && routeParams.length === 0) {
       return { kind: 'version', gatewayOrigin, path: '/version' };
     }
+
+    const tuner = runtime.tunerEnabled === true && runtime.principalKey
+      ? parseTunerTarget(request.pathname, routeParams, runtime.principalKey) : undefined;
+    if (tuner) return { gatewayOrigin, ...tuner };
 
     const pills = runtime.workItemPillsEnabled === true && runtime.principalKey
       ? parseWorkItemPillsTarget(request.pathname, routeParams, runtime.principalKey) : undefined;
@@ -718,6 +780,14 @@ export function parseServiceWebSocketTarget(rawUrl, runtime) {
       // No selected session: the browser subscribes to each work item it shows.
       return { path: '/ws/changes?protocolVersion=2', kind: 'work-changes', gatewayOrigin };
     }
+    if (request.pathname === '/__chat/api/tuner/changes') {
+      const names = [...request.searchParams.keys()];
+      if (runtime.tunerEnabled !== true || !runtime.principalKey ||
+          names.some((name) => name !== 'gateway' && name !== 'protocolVersion') ||
+          request.searchParams.getAll('protocolVersion').join() !== '2') return undefined;
+      // No selected session: the browser subscribes to the change classes Tuner follows.
+      return { path: '/ws/changes?protocolVersion=2', kind: 'tuner-changes', gatewayOrigin };
+    }
     const sessionKeys = request.searchParams.getAll('sessionKey');
     if (sessionKeys.length !== 1 || !sessionKeys[0]?.trim()) return undefined;
     if ([...request.searchParams.keys()].some((key) => !['gateway', 'sessionKey', 'protocolVersion'].includes(key))) {
@@ -946,6 +1016,10 @@ async function serviceHttp(request, response, runtime) {
     return;
   }
   try {
+    if (target.kind === 'tuner-roster') {
+      await serveTunerRoster(response, gateway, target);
+      return;
+    }
     if (target.kind === 'work-item-pills') {
       await serveWorkItemPills(response, gateway, target, runtime.principalKey);
       return;
@@ -1201,7 +1275,7 @@ function websocketClientPingFrame() {
 }
 
 export function startChangesFeedKeepalive(target, remote) {
-  if (target.kind !== 'changes' && target.kind !== 'work-changes') return () => {};
+  if (target.kind !== 'changes' && target.kind !== 'work-changes' && target.kind !== 'tuner-changes') return () => {};
 
   const keepalive = setInterval(() => {
     if (!remote.destroyed && remote.writable) remote.write(websocketClientPingFrame());
@@ -1325,7 +1399,7 @@ function respondText(response, status, text) {
   response.end(body);
 }
 
-function serveAsset(request, response, publicDir) {
+function serveAsset(request, response, publicDir, page) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     response.writeHead(405, { allow: 'GET, HEAD', 'cache-control': 'no-store' }).end();
     return;
@@ -1340,6 +1414,7 @@ function serveAsset(request, response, publicDir) {
   }
 
   if (pathname === '/') pathname = '/index.html';
+  if (page) pathname = page;
   const root = path.resolve(publicDir);
   const filename = path.resolve(root, `.${pathname}`);
   if (filename !== root && !filename.startsWith(`${root}${path.sep}`)) {
@@ -1514,7 +1589,13 @@ export function createChatServer({
       proxyHttp(request, response, target);
       return;
     }
-    serveAsset(request, response, publicDir);
+    // Tuner's page exists only while its flag is on; otherwise these paths stay as before.
+    const tunerPage = parsedRequest.pathname === '/tuner' || parsedRequest.pathname === '/tuner.html';
+    if (tunerPage && !runtime.tunerEnabled) {
+      respondText(response, 404, 'Not found.');
+      return;
+    }
+    serveAsset(request, response, publicDir, tunerPage ? '/tuner.html' : undefined);
   }).on('close', () => summaries?.close()).on('upgrade', (request, socket, head) => {
     const parsedRequest = new URL(request.url ?? '/', 'http://chat.invalid');
     if (parsedRequest.pathname.startsWith('/__chat/')) {
