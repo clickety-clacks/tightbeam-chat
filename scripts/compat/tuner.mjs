@@ -1,6 +1,6 @@
 // End-to-end check of Tuner on the web against one published Tightbeam package, on an isolated scratch
-// base with a stand-in model and headless Chrome. Runs Chat with CHAT_TUNER off, then on, and keeps
-// screenshots of what it saw. No secrets and no network model.
+// base with a stand-in model and headless Chrome. Checks Chat at / is unchanged, then Tuner at
+// /tuner, and keeps screenshots of what it saw. No secrets and no network model.
 // Usage: node scripts/compat/tuner.mjs <tightbeam package dir> <chat app dir> <out dir>
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -253,19 +253,11 @@ try {
   fs.writeFileSync(path.join(root, 'map.json'), JSON.stringify({ version: 1, gateways: [{ origin: GATEWAY, baseDir: base }] }));
 
   const page = await openBrowser('one');
-  await step('flag-off', page, async () => {
+  await step('root-unchanged', page, async () => {
     await startChat({});
     const tuner = await fetch(`${CHAT}/tuner`);
-    const roster = await fetch(`${CHAT}/__chat/api/tuner/roster`);
-    if (tuner.status !== 404 || roster.status !== 404) throw new Error(`with the flag off /tuner is ${tuner.status}, the roster ${roster.status}`);
+    if (tuner.status !== 200) throw new Error(`/tuner is ${tuner.status}`);
     await page.view(1280, 800, false);
-    await page.go(`${CHAT}/`);
-    await until(async () => /Connected/.test(await status(page)), 30_000, 'Chat at / connects');
-    if (await page.evaluate(`!!document.querySelector('.tuner')`)) throw new Error('Tuner showed up at /');
-  });
-
-  await step('root-unchanged-with-flag-on', page, async () => {
-    await startChat({ CHAT_TUNER: '1' });
     await page.go(`${CHAT}/`);
     await until(async () => /Connected/.test(await status(page)), 30_000, 'Chat at / connects');
     await closeChatDialogs(page);

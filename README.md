@@ -41,7 +41,7 @@ npm run build
 
 ## Tuner on the web
 
-With `CHAT_TUNER=1`, the Chat server also serves Tuner at `/tuner`: the configured Chat user's agents beside one conversation, like the desktop and iPad Tuner apps. The flag is off by default; see [feature flags](docs/feature-flags.md). The conversation pane is this repository's Chat component, connected the same way as the root page, which stays unchanged.
+The Chat server also serves Tuner at `/tuner`: the configured Chat user's agents beside one conversation, like the desktop and iPad Tuner apps. The conversation pane is this repository's Chat component, connected the same way as the root page, which stays unchanged.
 
 - **Sidebar.** Replies, Recent and Agents are collapsible sections with count pills, and each section's open state is remembered. Agents is the tree of active agents under their current parents; branches collapse. Each row shows the agent's name and, under it, the logo of the company that makes the harness it runs on now, then its archetype, model and effort. The name filter matches all query words in any order and keeps a match's ancestors visible as grey context; the archetype menu filters by one or more archetypes. Counts follow the filters.
 - **Live list.** The last list shows at once from the browser's storage and is then read again. Agents appear and disappear as they are created and retired, and move when they get a new parent; retiring the agent on screen closes its conversation. When the server reports agents it could not read, the sidebar and Spotlight say how many. While the list loads a spinner shows beside Agents; if it fails, a warning icon there opens the error text with a Copy button.
@@ -52,7 +52,7 @@ With `CHAT_TUNER=1`, the Chat server also serves Tuner at `/tuner`: the configur
 - **Status dot.** Chat's status dot opens the connection details, where Tuner shows the agent's harness with its maker's logo, model and effort; Reconnect appears when Chat is not connected.
 - The selected conversation is in the address (`/tuner?session=<session key>`), so reloads and links keep it. Colours follow the system's light or dark appearance with the shared Nordic palette.
 
-Tuner's server routes are listed in [the private server notes](docs/private-server-release.md). `scripts/compat/tuner.mjs` checks all of this in headless Chrome against a published Tightbeam on a scratch base of its own, with the flag off and on, and keeps screenshots; the compatibility workflow runs it. It and `scripts/compat/run.mjs` start the Tightbeam CLI and Gateway from a scratch directory beside that base, so running them from inside an agent's workdir does not reach that agent's org.
+Tuner's server routes are listed in [the private server notes](docs/private-server-release.md). `scripts/compat/tuner.mjs` checks all of this in headless Chrome against a published Tightbeam on a scratch base of its own, including that the root page is unchanged, and keeps screenshots; the compatibility workflow runs it. It and `scripts/compat/run.mjs` start the Tightbeam CLI and Gateway from a scratch directory beside that base, so running them from inside an agent's workdir does not reach that agent's org.
 
 ## Embed one selected session
 

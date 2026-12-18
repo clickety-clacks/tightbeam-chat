@@ -186,7 +186,6 @@ function loadRuntimeConfig(environment) {
   const workItemPillsEnabled = environment.CHAT_WORK_ITEM_PILLS !== '0';
   const scrollPinnedPromptsEnabled = environment.CHAT_SCROLL_PINNED_PROMPTS === '1';
   const longPromptClampEnabled = environment.CHAT_LONG_PROMPT_CLAMP !== '0';
-  const tunerEnabled = environment.CHAT_TUNER === '1';
   const gatewayOrigin = gatewayMap.valid && configuredGateway && gatewayMap.gateways.has(configuredGateway)
     ? configuredGateway
     : undefined;
@@ -221,7 +220,6 @@ function loadRuntimeConfig(environment) {
     gatewayMapValid: gatewayMap.valid,
     gateways: gatewayMap.gateways,
     workItemPillsEnabled,
-    tunerEnabled,
     sessionKey,
     principalKey,
     deviceId,
@@ -524,7 +522,7 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
       return { kind: 'version', gatewayOrigin, path: '/version' };
     }
 
-    const tuner = runtime.tunerEnabled === true && runtime.principalKey
+    const tuner = runtime.principalKey
       ? parseTunerTarget(request.pathname, routeParams, runtime.principalKey) : undefined;
     if (tuner) return { gatewayOrigin, ...tuner };
 
@@ -767,7 +765,7 @@ export function parseServiceWebSocketTarget(rawUrl, runtime) {
     }
     if (request.pathname === '/__chat/api/tuner/changes') {
       const names = [...request.searchParams.keys()];
-      if (runtime.tunerEnabled !== true || !runtime.principalKey ||
+      if (!runtime.principalKey ||
           names.some((name) => name !== 'gateway' && name !== 'protocolVersion') ||
           request.searchParams.getAll('protocolVersion').join() !== '2') return undefined;
       // No selected session: the browser subscribes to the change classes Tuner follows.
@@ -1552,12 +1550,7 @@ export function createChatServer({
       proxyHttp(request, response, target);
       return;
     }
-    // Tuner's page exists only while its flag is on; otherwise these paths stay as before.
     const tunerPage = parsedRequest.pathname === '/tuner' || parsedRequest.pathname === '/tuner.html';
-    if (tunerPage && !runtime.tunerEnabled) {
-      respondText(response, 404, 'Not found.');
-      return;
-    }
     serveAsset(request, response, publicDir, tunerPage ? '/tuner.html' : undefined);
   }).on('close', () => summaries?.close()).on('upgrade', (request, socket, head) => {
     const parsedRequest = new URL(request.url ?? '/', 'http://chat.invalid');

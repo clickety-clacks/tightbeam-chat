@@ -108,7 +108,7 @@ jobs:
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
       - name: Run Tuner against it
-        # Tuner on the web with CHAT_TUNER off and on; keeps its screenshots. One retry, as above.
+        # Chat at / unchanged, then Tuner on the web; keeps its screenshots. One retry, as above.
         run: |
           for attempt in 1 2; do
             node scripts/compat/tuner.mjs tightbeam chat-app "compat-result/tuner-attempt-$attempt" && break
