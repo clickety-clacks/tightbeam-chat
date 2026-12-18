@@ -21,7 +21,8 @@
     ],
     "breakingChanges": [
       "The setting CHAT_TUNER is removed: Tuner and its /__chat/api/tuner/ routes are always served, and setting CHAT_TUNER no longer has any effect."
-    ]
+    ],
+    "breakingChangesReview": {"reviewer": "reviewer:tuner-web", "commit": "251c266622c2dec6794f25a438b85471701eeccd", "result": "confirmed"}
   },
   {
     "version": "v0.1.154",
