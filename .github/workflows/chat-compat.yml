@@ -117,7 +117,7 @@ jobs:
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
       - name: Run message thumbs against it
-        # Taps the thumbs at wide and phone widths, with the flag on and off; keeps its screenshots. One retry, as above.
+        # Taps the thumbs at wide and phone widths; keeps its screenshots. One retry, as above.
         run: |
           for attempt in 1 2; do
             node scripts/compat/thumbs.mjs tightbeam chat-app "compat-result/thumbs-attempt-$attempt" && break

@@ -877,7 +877,7 @@ describe('conversation surface', () => {
     expect(own.firstElementChild?.classList.contains('tb-chat-bubble-body')).toBe(true);
     const agent = within(log).getByText('A reply with a time.').closest<HTMLElement>('.tb-chat-bubble')!;
     expect(agent.querySelector('.tb-chat-bubble-meta, .tb-chat-bubble-sender')).toBeNull();
-    expect(agent.lastElementChild?.classList.contains('tb-chat-time')).toBe(true);
+    expect(agent.lastElementChild?.lastElementChild?.classList.contains('tb-chat-time')).toBe(true);
   });
 
   it('preserves the agent label when an agent reply carries assignment context', () => {
@@ -5156,7 +5156,7 @@ describe('tool-call and transition display', () => {
     const runtime = new FakeRuntime(sessionKey, { records: [prompt], activeTurn, activityTurnStateAvailable: true,
       turnEventsEnabled: true, turnEvents, toolCallsEnabled: true, toolCalls: [call] });
     const sent = vi.spyOn(runtime, 'send');
-    const view = render(<TightbeamChat sessionKey={sessionKey} adapter={adapterFor(runtime)} messageThumbs />);
+    const view = render(<TightbeamChat sessionKey={sessionKey} adapter={adapterFor(runtime)} />);
     const part = (seq: number) => within(view.container.querySelector<HTMLElement>(`[data-record-key="turn-message:7:reply:${seq}"]`)!);
 
     expect(part(3).queryAllByRole('button', { name: /to this message/ })).toHaveLength(0);

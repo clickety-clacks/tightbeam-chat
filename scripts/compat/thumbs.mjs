@@ -1,8 +1,7 @@
 // End-to-end check of thumbs on an agent's messages against one published Tightbeam package, on an
 // isolated scratch base with a stand-in model and headless Chrome. Taps the thumbs at wide and phone
-// widths and checks where they are, what the agent is given, what the conversation shows afterwards, and
-// that Chat is unchanged with the flag off. Keeps screenshots of what it saw. No secrets and no network
-// model.
+// widths and checks where they are, what the agent is given, and what the conversation shows afterwards.
+// Keeps screenshots of what it saw. No secrets and no network model.
 // Usage: node scripts/compat/thumbs.mjs <tightbeam package dir> <chat app dir> <out dir>
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -100,11 +99,11 @@ async function assertNoSession() {
 }
 
 let chat;
-async function startChat(extra) {
+async function startChat() {
   if (chat) { chat.kill('SIGKILL'); await until(() => fetch(`${CHAT}/__chat/version`).then(() => false, () => true), 10_000, 'Chat stops'); }
   chat = start(process.execPath, ['server/chat-server.mjs'], { cwd: chatDir, env: { HOME: chatHome, PATH: gatewayEnv.PATH,
     CHAT_PUBLIC_ORIGIN: CHAT, CHAT_GATEWAY_MAP_FILE: path.join(root, 'map.json'), CHAT_DEFAULT_GATEWAY_ORIGIN: GATEWAY,
-    CHAT_DEFAULT_SESSION_KEY: session, CHAT_DEFAULT_PRINCIPAL_KEY: USER, ...extra } }, 'chat.log');
+    CHAT_DEFAULT_SESSION_KEY: session, CHAT_DEFAULT_PRINCIPAL_KEY: USER } }, 'chat.log');
   await until(async () => (await fetch(`${CHAT}/__chat/version`)).ok, 30_000, 'Chat server');
 }
 
@@ -257,7 +256,7 @@ try {
 
   let plan;
   await step('wide-answers-the-older-message', page, async () => {
-    await startChat({ CHAT_MESSAGE_THUMBS: '1' });
+    await startChat();
     await page.open();
     await page.send('please compare drafts');
     await answered(page, 1);
@@ -344,12 +343,6 @@ try {
     check((await bubbles(page)).find(bubble => bubble.text === SLOW.join('')).thumbs === 2, 'the finished message has no thumbs');
     await page.open();
     await until(async () => await lit(page, 'Release notes') === 'Nope', 30_000, 'the lit thumb after a reload');
-  });
-  await step('flag-off-is-unchanged', page, async () => {
-    await startChat({});
-    await page.open();
-    await until(async () => (await bubbles(page)).some(bubble => /my answer to your whole message below/.test(bubble.text)), 30_000, 'the full text');
-    check(await page.evaluate(`!document.querySelector('[class*=tb-chat-thumb], [data-thumbs-beside]')`), 'thumbs show with the flag off');
   });
   passed = true;
 } catch (error) {

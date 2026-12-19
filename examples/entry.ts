@@ -11,7 +11,6 @@ export interface ChatTarget {
   readonly workItemPillsEnabled?: boolean;
   readonly scrollPinnedPromptsEnabled?: boolean;
   readonly longPromptClampEnabled?: boolean;
-  readonly messageThumbsEnabled?: boolean;
   readonly submitter?: SubmitterAttribution;
 }
 
@@ -29,7 +28,6 @@ export interface ConfiguredChatTarget {
   readonly workItemPillsEnabled?: boolean;
   readonly scrollPinnedPromptsEnabled?: boolean;
   readonly longPromptClampEnabled?: boolean;
-  readonly messageThumbsEnabled?: boolean;
   readonly submitter?: SubmitterAttribution;
 }
 
@@ -72,7 +70,6 @@ export async function loadConfiguredChatTarget(
     config.workItemPillsEnabled === true,
     config.scrollPinnedPromptsEnabled === true,
     config.longPromptClampEnabled === true,
-    config.messageThumbsEnabled === true,
   );
   if (!target) throw new Error('The Chat server returned an invalid default target.');
   return target;
@@ -99,7 +96,6 @@ function targetFrom(
   workItemPillsEnabled = false,
   scrollPinnedPromptsEnabled = false,
   longPromptClampEnabled = false,
-  messageThumbsEnabled = false,
 ): ChatTarget | undefined {
   const normalizedGateway = canonicalGateway(gateway);
   if (!normalizedGateway || !sessionKey?.trim() || !principalKey?.trim() || !deviceId?.trim()) return undefined;
@@ -113,7 +109,6 @@ function targetFrom(
     ...(workItemPillsEnabled ? { workItemPillsEnabled: true } : {}),
     ...(scrollPinnedPromptsEnabled ? { scrollPinnedPromptsEnabled: true } : {}),
     ...(longPromptClampEnabled ? { longPromptClampEnabled: true } : {}),
-    ...(messageThumbsEnabled ? { messageThumbsEnabled: true } : {}),
   };
 }
 
@@ -121,8 +116,7 @@ function configuredTarget(value: ConfiguredChatTarget | undefined): ChatTarget |
   return targetFrom(value?.gateway, value?.sessionKey, value?.principalKey, value?.deviceId,
     value?.readMarkerRoute,
     normalizeSubmitterAttribution(value?.submitter), value?.workItemPillsEnabled === true,
-    value?.scrollPinnedPromptsEnabled === true, value?.longPromptClampEnabled === true,
-    value?.messageThumbsEnabled === true);
+    value?.scrollPinnedPromptsEnabled === true, value?.longPromptClampEnabled === true);
 }
 
 function wellFormedQuery(search: string): boolean {
@@ -171,8 +165,7 @@ export function resolveEntrySelection(
       canRecoverToConfigured: false,
     };
   }
-  const { readMarkerRoute, workItemPillsEnabled, scrollPinnedPromptsEnabled, longPromptClampEnabled,
-    messageThumbsEnabled, submitter,
+  const { readMarkerRoute, workItemPillsEnabled, scrollPinnedPromptsEnabled, longPromptClampEnabled, submitter,
     ...configuredIdentity } = fallback;
   const target: ChatTarget = {
     ...configuredIdentity,
@@ -183,7 +176,6 @@ export function resolveEntrySelection(
     // A display setting of this Chat service, so it applies to any selected conversation.
     ...(scrollPinnedPromptsEnabled ? { scrollPinnedPromptsEnabled: true } : {}),
     ...(longPromptClampEnabled ? { longPromptClampEnabled: true } : {}),
-    ...(messageThumbsEnabled ? { messageThumbsEnabled: true } : {}),
     // Attribution travels only for the configured Gateway.
     ...(gateway === fallback.gateway && submitter ? { submitter } : {}),
   };

@@ -48,14 +48,6 @@ describe('direct browser entry', () => {
     }
   });
 
-  it('turns on message thumbs only when the server says so explicitly', async () => {
-    for (const [value, expected] of [[true, true], ['1', undefined], [false, undefined], [undefined, undefined]]) {
-      const target = await loadConfiguredChatTarget(async () => new Response(
-        JSON.stringify({ ...defaultTarget, messageThumbsEnabled: value }), { status: 200 }));
-      expect(target.messageThumbsEnabled).toBe(expected);
-    }
-  });
-
   it('turns on scroll-pinned prompts only when the server says so explicitly', async () => {
     for (const [value, expected] of [[true, true], ['1', undefined], [false, undefined], [undefined, undefined]]) {
       const target = await loadConfiguredChatTarget(async () => new Response(
