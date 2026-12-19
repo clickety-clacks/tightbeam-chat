@@ -1,5 +1,19 @@
 [
   {
+    "version": "v0.1.159",
+    "items": [
+      {
+        "title": "No visible changes",
+        "description": "Chat and Tuner on the web look and work as they did in v0.1.158. The Chat server now also gives the Tuner app each agent's host, the account it is pinned to, and plan usage."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.158",
     "items": [
       {
