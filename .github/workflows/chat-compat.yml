@@ -75,7 +75,7 @@ jobs:
           npm run build:chat-server
           mkdir -p chat-app/server chat-app/bin chat-app/public
           cp server/chat-server.mjs chat-app/server/
-          cp bin/activity-summaries.mjs chat-app/bin/
+          cp bin/*.mjs chat-app/bin/
           cp -R dist/chat-server/public/. chat-app/public/
           printf '{"product":"tightbeam-chat","tag":"v0.0.0","sourceCommit":"%s","gatewayCompatibility":{"supportedVersions":[]}}\n' "$GITHUB_SHA" > chat-app/release.json
       - name: Fetch the published Tightbeam package and the model tool

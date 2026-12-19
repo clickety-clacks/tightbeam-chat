@@ -59,6 +59,27 @@ CHAT_DEFAULT_PRINCIPAL_KEY=example-user
 CHAT_DEFAULT_SESSION_KEY=agent:example:main
 ```
 
+### Access key and setup code
+
+A server reachable from outside a private network can require one access key. Add a path to `server.env`; the file holds the key, the setting holds only its path:
+
+```sh
+CHAT_ACCESS_KEY_FILE=/home/example/.config/tightbeam-chat/access-key
+```
+
+To connect an app such as Tuner, the server's owner prints the setup code and pastes it into the app. Run this as the user that runs Chat:
+
+```sh
+node --env-file="$HOME/.config/tightbeam-chat/server.env" ~/.local/share/tightbeam-chat/current/bin/chat-setup-code.mjs
+systemctl --user restart tightbeam-chat.service
+```
+
+The command creates the key file, readable only by that user, when there is none, and never replaces an existing one. The restart is needed only after adding the setting or changing the key, because the server reads the key when it starts. Running the command again prints the same code. The code contains the key, so treat it like a password. It is unpadded base64url of `{"v":1,"server":"<CHAT_PUBLIC_ORIGIN>","key":"<key>"}`; `server` should be an `https://` address. Without `CHAT_ACCESS_KEY_FILE` the code carries only the address.
+
+With the setting present, `/chat-config.json`, everything under `/__chat/` except `/__chat/version`, and everything under `/gateway/` need the key, over HTTP and WebSocket alike. A request presents it as `Authorization: Bearer <key>` or as the cookie `tightbeam_chat_key=<key>`; any other request gets 401 `{"error":{"code":"sign_in_required"}}`. `/__chat/version` stays open because the updater reads it to confirm an installation; it names only the release and the Gateway versions it supports. The page's own files also stay open. The key is never sent to a Gateway, logged or returned: a `/gateway/` request whose `Authorization` is the key is forwarded without it, so a caller that also signs in to that Gateway presents the key as the cookie. If the file is missing, unreadable or empty, the server refuses those routes instead of serving them openly, and says so in its log. Without the setting, nothing needs a key.
+
+### Gateway and Chat user
+
 The default gateway must be an HTTP(S) origin, and the principal and session identify the configured Chat owner and opaque session key. The principal also identifies the Chat operator for read-marker access; when it is unset, marker support is unavailable. Human-turn classification uses the Gateway trigger and its user-origin field, so it needs no separate Chat setting. These values are not credentials. `/chat-config.json` returns the configured target without caching so the page can resolve its root at runtime; it also returns a stable nonsecret device identifier used by the server bridge. The route copies supplied `Tailscale-User-Login` and `Tailscale-User-Name` request headers into optional submitter attribution fields, sets an unsupplied member to `null`, and omits the object when neither header is present so the browser can use its remembered-name fallback. A missing or invalid target is reported by the page. Tokens and other credentials never belong in this file or a link.
 
 For Gateway requests, the Chat server reads each provisioned `gateway.json` descriptor inside the server process. To provision more than one Gateway, set `CHAT_GATEWAY_MAP_FILE` to a deployment-owned JSON file with this shape:
@@ -188,4 +209,4 @@ the fixed wording until a later reload reads it.
 
 Unless `CHAT_WORK_ITEM_PILLS=0`, work item pills are on, with their read-only `/__chat/api/pills/` routes and the `/__chat/ws/work-changes` connection, all as the configured Chat user with the provisioned Gateway CLI credential. When it is `0`, none of them exist.
 
-The server also serves Tuner, a web page at `/tuner` that lists the configured Chat user's active agents beside the conversation. Its routes are read-only and act as the configured Chat user with the provisioned Gateway CLI credential, like the routes above: `GET /__chat/api/tuner/roster` (the Gateway's `inspect` read, reduced to each active agent's session key, name, parent, archetype, harness, model and effort), `GET /__chat/api/tuner/read-markers` (the user's read markers, 500 per page, with an optional `after` cursor), `GET /__chat/api/tuner/message-sequences` (each conversation's newest message number) and the `/__chat/api/tuner/changes` connection, which carries the change classes the page subscribes to without selecting a session. The conversation pane uses Chat's existing routes. Tuner clears a conversation from Replies on every device by moving the shared read marker, so that behaviour needs the marker route described above: a configured Chat user. When Chat does not advertise marker support, reading a conversation or dismissing it with the x clears it in that browser only.
+The server also serves Tuner, a web page at `/tuner` that lists the configured Chat user's active agents beside the conversation. Its routes are read-only and act as the configured Chat user with the provisioned Gateway CLI credential, like the routes above: `GET /__chat/api/tuner/roster` (the Gateway's `inspect` read, reduced to each active agent's session key, name, parent, archetype, harness, model, effort, host, and `pinnedAccountId`, the provider account it is pinned to or `null`), `GET /__chat/api/tuner/read-markers` (the user's read markers, 500 per page, with an optional `after` cursor), `GET /__chat/api/tuner/message-sequences` (each conversation's newest message number) and the `/__chat/api/tuner/changes` connection, which carries the change classes the page subscribes to without selecting a session. The conversation pane uses Chat's existing routes. Tuner clears a conversation from Replies on every device by moving the shared read marker, so that behaviour needs the marker route described above: a configured Chat user. When Chat does not advertise marker support, reading a conversation or dismissing it with the x clears it in that browser only.

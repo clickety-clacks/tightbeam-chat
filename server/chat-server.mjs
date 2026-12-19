@@ -22,7 +22,7 @@ const MIME_TYPES = new Map([
 
 const CHANGE_FEED_KEEPALIVE_INTERVAL_MS = 30_000;
 
-function canonicalOrigin(value) {
+export function canonicalOrigin(value) {
   if (typeof value !== 'string' || value.length === 0) return undefined;
   try {
     const parsed = new URL(value);
@@ -254,6 +254,31 @@ export function actingRuntime(runtime, supplied) {
   return { ...runtime, principalKey: supplied, operatorPrincipalKey: supplied, configuredPrincipalKey: runtime.principalKey };
 }
 
+/**
+ * The server's access key, from the owner-private file `CHAT_ACCESS_KEY_FILE` names. Undefined means the
+ * setting is absent and the server needs no key; null means a key is configured but cannot be read.
+ */
+export function readAccessKey(environment) {
+  if (environment.CHAT_ACCESS_KEY_FILE === undefined) return undefined;
+  try { return fs.readFileSync(environment.CHAT_ACCESS_KEY_FILE, 'utf8').trim() || null; }
+  catch { return null; }
+}
+
+// Everything the server answers beyond its static page files. The version stays open: the installed updater
+// reads it without credentials to confirm an update, and it names only the release.
+const needsAccessKey = (pathname) => pathname === '/chat-config.json' || pathname.startsWith('/gateway/') ||
+  (pathname.startsWith('/__chat/') && pathname !== '/__chat/version');
+
+/** Whether a request may use a route: an app sends the key as a Bearer token, the page inside it as a cookie. */
+function accessAllowed(accessKey, pathname, headers) {
+  if (accessKey === undefined || !needsAccessKey(pathname)) return true;
+  if (accessKey === null) return false;
+  if (/^Bearer +(.*)$/i.exec(headers.authorization ?? '')?.[1] === accessKey) return true;
+  return (headers.cookie ?? '').split(';').some((item) => item.trim() === `tightbeam_chat_key=${accessKey}`);
+}
+
+const SIGN_IN_REQUIRED = { error: { code: 'sign_in_required' } };
+
 function serviceReady(runtime) {
   return Boolean(runtime.gatewayMapValid && runtime.gatewayOrigin && runtime.gateways.has(runtime.gatewayOrigin) &&
     runtime.sessionKey.trim() && runtime.principalKey && runtime.deviceId);
@@ -474,7 +499,7 @@ function parseTunerTarget(pathname, routeParams, principalKey) {
 }
 
 // The agent list keeps only what Tuner shows: active agents, their names, parents,
-// archetypes and current harness, model and effort.
+// archetypes, current harness, model and effort, host, and the account an agent is pinned to.
 export function projectTunerRoster(body) {
   const sessions = body?.result?.sessions;
   if (!Array.isArray(sessions)) return undefined;
@@ -492,6 +517,8 @@ export function projectTunerRoster(body) {
       harness: textOrNull(row.harness),
       model: textOrNull(row.model),
       effort: textOrNull(row.effort) ?? textOrNull(row.thinkingLevel),
+      host: textOrNull(row.host),
+      pinnedAccountId: row.account?.pinned === true ? textOrNull(row.account.id) : null,
     });
   }
   return { agents, incompleteCount };
@@ -1413,13 +1440,16 @@ function serveAsset(request, response, publicDir, page) {
   fs.createReadStream(filename).on('error', () => response.destroy()).pipe(response);
 }
 
-function proxyHttp(request, response, target) {
+function proxyHttp(request, response, target, accessKey) {
   const protocol = target.gateway.startsWith('https:') ? https : http;
+  // The URL names the Gateway, so this server's own key must not travel with the request.
+  const authorization = accessKey && request.headers.authorization?.includes(accessKey)
+    ? undefined : request.headers.authorization;
   const upstream = gatewayHttpRequest(protocol, target.gateway, {
     method: 'GET',
     path: target.path,
-    headers: request.headers.authorization
-      ? { authorization: request.headers.authorization, accept: request.headers.accept ?? '*/*' }
+    headers: authorization
+      ? { authorization, accept: request.headers.accept ?? '*/*' }
       : { accept: request.headers.accept ?? '*/*' },
   }, (reply) => {
     response.writeHead(reply.statusCode ?? 502, {
@@ -1488,6 +1518,8 @@ export function createChatServer({
   environment = process.env,
 } = {}) {
   const runtime = loadRuntimeConfig(environment);
+  const accessKey = readAccessKey(environment);
+  if (accessKey === null) console.warn('CHAT_ACCESS_KEY_FILE could not be read; Chat refuses every request that needs the key.');
   const manifest = releaseInfo ?? JSON.parse(fs.readFileSync(path.resolve(rootDir, 'release.json'), 'utf8'));
 
   let summaries;
@@ -1496,6 +1528,10 @@ export function createChatServer({
 
   return http.createServer((request, response) => {
     const parsedRequest = new URL(request.url ?? '/', 'http://chat.invalid');
+    if (!accessAllowed(accessKey, parsedRequest.pathname, request.headers)) {
+      writeJson(response, 401, SIGN_IN_REQUIRED);
+      return;
+    }
     if (parsedRequest.pathname === '/chat-config.json') {
       const submitter = tailnetSubmitter(request.headers);
       writeJson(response, 200, {
@@ -1547,13 +1583,19 @@ export function createChatServer({
         response.writeHead(404, { 'cache-control': 'no-store' }).end();
         return;
       }
-      proxyHttp(request, response, target);
+      proxyHttp(request, response, target, accessKey);
       return;
     }
     const tunerPage = parsedRequest.pathname === '/tuner' || parsedRequest.pathname === '/tuner.html';
     serveAsset(request, response, publicDir, tunerPage ? '/tuner.html' : undefined);
   }).on('close', () => summaries?.close()).on('upgrade', (request, socket, head) => {
     const parsedRequest = new URL(request.url ?? '/', 'http://chat.invalid');
+    if (!accessAllowed(accessKey, parsedRequest.pathname, request.headers)) {
+      const body = JSON.stringify(SIGN_IN_REQUIRED);
+      socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\n' +
+        `Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+      return;
+    }
     if (parsedRequest.pathname.startsWith('/__chat/')) {
       if (!allowedPublicOrigin(runtime, request) || request.method !== 'GET' ||
           request.headers.upgrade?.toLowerCase() !== 'websocket' ||
