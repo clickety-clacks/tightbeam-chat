@@ -614,6 +614,32 @@ try {
     await page.shot('agents-error-dialog-dark');
     await startGateway();
   });
+
+  // A server with an access key: the owner's command makes the setup code, and the page inside an app
+  // works once the app has set the key's cookie.
+  await step('access-key', page, async () => {
+    const keyFile = path.join(root, 'access-key');
+    const { stdout } = await run(process.execPath, ['bin/chat-setup-code.mjs'], { cwd: chatDir,
+      env: { PATH: gatewayEnv.PATH, CHAT_PUBLIC_ORIGIN: CHAT, CHAT_ACCESS_KEY_FILE: keyFile } });
+    const code = JSON.parse(Buffer.from(stdout.trim(), 'base64url').toString());
+    if (code.v !== 1 || code.server !== CHAT || !code.key) throw new Error('the setup code lacks its version, server or key');
+    await startChat({ CHAT_ACCESS_KEY_FILE: keyFile });
+    const config = headers => fetch(`${CHAT}/chat-config.json`, { headers });
+    const refused = await config({});
+    if (refused.status !== 401 || (await refused.json()).error?.code !== 'sign_in_required') throw new Error('served without the key');
+    if ((await config({ authorization: `Bearer ${code.key}` })).status !== 200) throw new Error('refused the key as a Bearer token');
+    const roster = await (await fetch(`${CHAT}/__chat/api/tuner/roster`, { headers: { authorization: `Bearer ${code.key}` } })).json();
+    if (!roster.agents.length || roster.agents.some(agent => agent.host !== os.hostname() || agent.pinnedAccountId !== null)) {
+      throw new Error(`unexpected hosts or pinned accounts: ${JSON.stringify(roster.agents)}`);
+    }
+    await page.view(1280, 800, false);
+    await page.call('Network.setCookie', { name: 'tightbeam_chat_key', value: code.key, url: CHAT, httpOnly: true });
+    await page.go(`${CHAT}/tuner?session=${encodeURIComponent(sessions.coordinator)}`);
+    await until(async () => (await sidebar(page)).Agents?.count === 3, 30_000, 'the agent list with the cookie');
+    await send(page, 'hello with the key', 'Release coordinator');
+    await until(async () => (await chatText(page)).split('hello with the key')[1]?.includes(REPLY), 60_000, 'the reply arrives live with the cookie');
+    await page.shot('access-key-light');
+  });
   passed = true;
 } catch (error) {
   process.stderr.write(`${error?.message ?? error}\n`);
