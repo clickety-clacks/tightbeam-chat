@@ -9,6 +9,13 @@ const arrivalTopInset = 40;
 const arrivalVisibleTail = 16;
 type Anchor = { key: string; top: number; height: number };
 type MessageRow = { key: string; scrollKey: string; role: string; prompt: boolean; isFromReader: boolean };
+type ReconciledLayout = {
+  readonly contentEnd: number;
+  readonly clientHeight: number;
+  readonly bottom: number;
+  readonly latestControl: boolean;
+  readonly onlyLatestControlSpace: boolean;
+};
 type IncomingMessageArrival = {
   readonly scrollKey: string;
   readonly groupEndScrollKey: string;
@@ -106,6 +113,8 @@ export function useReadingPosition(
   const lastKnownScrollTop = useRef<number | undefined>(undefined);
   const lastKnownBottom = useRef<number | undefined>(undefined);
   const pendingLayoutRestoreOffsets = useRef<number[]>([]);
+  const layoutRestored = useRef(false);
+  const reconciledLayout = useRef<ReconciledLayout | undefined>(undefined);
   const heldPositionCount = useRef(0);
   const heldPositionScrollTop = useRef<number | undefined>(undefined);
   const initialSettlePending = useRef(false);
@@ -616,9 +625,27 @@ export function useReadingPosition(
     return true;
   };
 
+  // Scrolling off the newest message shows the Latest control, which adds space below the
+  // conversation. That space is not new content, so it must not return the reader to the bottom.
+  const measureLayout = (box: HTMLElement): ReconciledLayout => {
+    const previous = reconciledLayout.current;
+    const clientHeight = box.clientHeight;
+    const contentEnd = box.scrollHeight - (Number.parseFloat(getComputedStyle(box).paddingBottom) || 0);
+    const bottom = Math.max(0, box.scrollHeight - clientHeight);
+    const latestControl = box.dataset.latestControlVisible === 'true';
+    const onlyLatestControlSpace = latestControl && previous !== undefined && previous.clientHeight === clientHeight &&
+      (previous.latestControl
+        ? previous.onlyLatestControlSpace && previous.bottom === bottom
+        // scrollHeight is rounded, so the same content can measure up to a pixel apart.
+        : !layoutRestored.current && bottom > previous.bottom && Math.abs(contentEnd - previous.contentEnd) <= 1);
+    return { contentEnd, clientHeight, bottom, latestControl, onlyLatestControlSpace };
+  };
+
   const updateLayout = (): void => {
     const box = viewport.current;
     if (!box) return;
+    reconciledLayout.current = measureLayout(box);
+    const { onlyLatestControlSpace } = reconciledLayout.current;
     const previousTail = previousTailRow.current;
     const currentTail = lastArrivalAnchorRow();
     const canAnimateArrival = arrivalEligibleRef.current && following.current && !userScrollIntent.current &&
@@ -763,12 +790,16 @@ export function useReadingPosition(
     const resized = viewportResized(box);
     const bottom = Math.max(0, box.scrollHeight - box.clientHeight);
     const layoutChanged = lastKnownBottom.current !== undefined && Math.abs(bottom - lastKnownBottom.current) > .5;
-    if (following.current && !userScrollIntent.current && (resized || layoutChanged)) recordLayoutRestoreOffsets(box);
+    const keepScrolledOffLatest = onlyLatestControlSpace && !initialSettlePending.current;
+    if (following.current && !userScrollIntent.current && !keepScrolledOffLatest &&
+      (resized || layoutChanged)) recordLayoutRestoreOffsets(box);
     if (!initialized.current) {
       if (!latestReady.current) return;
       initialized.current = true;
       initialSettlePending.current = true;
       if (!moveToLatest(false) && !shouldKeepInitialSettleRef.current(box)) initialSettlePending.current = false;
+    } else if (following.current && !userScrollIntent.current && keepScrolledOffLatest) {
+      updateLatestControl(box);
     } else if (following.current && !userScrollIntent.current) {
       // Layout corrections run before paint. Smooth-scrolling here exposes a
       // temporary gap whenever a caption, message, or optional tool row changes
@@ -888,7 +919,8 @@ export function useReadingPosition(
     const resized = viewportResized(box);
     const bottom = Math.max(0, box.scrollHeight - box.clientHeight);
     const layoutChanged = lastKnownBottom.current !== undefined && Math.abs(bottom - lastKnownBottom.current) > .5;
-    if (following.current && !readerInitiated && (resized || layoutChanged)) recordLayoutRestoreOffsets(box);
+    if (following.current && !readerInitiated && (resized || layoutChanged) &&
+      !measureLayout(box).onlyLatestControlSpace) recordLayoutRestoreOffsets(box);
     const currentDistance = distance(box);
     const reachedTarget = arrivalStartTime.current === undefined && target.current !== undefined &&
       Math.abs(box.scrollTop - target.current) < 1;
@@ -927,6 +959,7 @@ export function useReadingPosition(
       }
     } else if (!animating.current) {
       if (readerInitiated) {
+        layoutRestored.current = false;
         initialSettlePending.current = false;
         following.current = isAtLatest(box);
         if (following.current) incomingMessageArrival.current = undefined;
@@ -940,6 +973,7 @@ export function useReadingPosition(
         moveToLatest(false);
       } else {
         const restoredLayoutOffset = isPendingLayoutRestore(box.scrollTop);
+        layoutRestored.current = restoredLayoutOffset;
         if (restoredLayoutOffset) pendingLayoutRestoreOffsets.current = [];
         else if (pendingLayoutRestoreOffsets.current.length > 0 && currentDistance > 1) pendingLayoutRestoreOffsets.current = [];
         if (following.current && currentDistance > bottomThreshold && restoredLayoutOffset) {

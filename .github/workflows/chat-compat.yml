@@ -125,6 +125,15 @@ jobs:
           jq -e '.passed == true' "compat-result/thumbs-attempt-$attempt/result.json"
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
+      - name: Run scrolling up from the newest message against it
+        # Small scroll steps must not jump back to the newest message. One retry, as above.
+        run: |
+          for attempt in 1 2; do
+            node scripts/compat/scroll.mjs tightbeam chat-app "compat-result/scroll-attempt-$attempt" && break
+          done
+          jq -e '.passed == true' "compat-result/scroll-attempt-$attempt/result.json"
+        env:
+          COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
       - name: Run native attach-time assessment against it
         # A host composer asks about a small file and one over the delivery limit, then sends both kept.
         # Keeps its screenshots and evidence. One retry, as above.
