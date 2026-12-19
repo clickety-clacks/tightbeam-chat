@@ -1,5 +1,19 @@
 [
   {
+    "version": "v0.1.160",
+    "items": [
+      {
+        "title": "Scrolling up stays where you put it",
+        "description": "Scrolling up a little from the newest message no longer snaps back to it."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.159",
     "items": [
       {
