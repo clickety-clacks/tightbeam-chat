@@ -456,12 +456,17 @@ async function serveWorkItemPills(response, gateway, target, principalKey) {
 }
 
 // Tuner reads the agent list, the reader's read markers and each conversation's newest
-// message number, all as the configured principal. Each route makes one Gateway read.
+// message number, all as the configured principal. Each route makes one Gateway read, except
+// plan usage, which joins the provider accounts with their capacity.
 function parseTunerTarget(pathname, routeParams, principalKey) {
   if (!pathname.startsWith('/__chat/api/tuner/')) return undefined;
   const route = pathname.slice('/__chat/api/tuner/'.length);
   if (route === 'roster' && routeParams.length === 0) {
     return { kind: 'tuner-roster', dispatch: { verb: 'inspect', asUser: principalKey, params: {} } };
+  }
+  if (route === 'plan-usage' && routeParams.length === 0) {
+    const query = new URLSearchParams({ asUser: principalKey });
+    return { kind: 'tuner-plan-usage', accountsPath: `/api/accounts?${query}`, capacityPath: `/api/capacity?${query}` };
   }
   if (route === 'message-sequences' && routeParams.length === 0) {
     return { kind: 'detail', path: `/api/session-message-sequences?${new URLSearchParams({ asUser: principalKey })}` };
@@ -474,7 +479,7 @@ function parseTunerTarget(pathname, routeParams, principalKey) {
 }
 
 // The agent list keeps only what Tuner shows: active agents, their names, parents,
-// archetypes and current harness, model and effort.
+// archetypes, current harness, model and effort, host, and the account an agent is pinned to.
 export function projectTunerRoster(body) {
   const sessions = body?.result?.sessions;
   if (!Array.isArray(sessions)) return undefined;
@@ -492,6 +497,8 @@ export function projectTunerRoster(body) {
       harness: textOrNull(row.harness),
       model: textOrNull(row.model),
       effort: textOrNull(row.effort) ?? textOrNull(row.thinkingLevel),
+      host: textOrNull(row.host),
+      pinnedAccountId: row.account?.pinned === true ? textOrNull(row.account.id) : null,
     });
   }
   return { agents, incompleteCount };
@@ -509,6 +516,50 @@ async function serveTunerRoster(response, gateway, target) {
   catch { /* Answered below as unusable Gateway data. */ }
   if (projected) jsonResponse(response, 200, projected);
   else jsonResponse(response, 502, { error: { code: 'gateway_unusable', message: 'The Gateway did not return an agent list.' } });
+}
+
+// What Tuner's plan-usage view reads. Labels, which are often email addresses, and everything else the
+// Gateway sends about an account stay on the server.
+const pick = (value, fields) => Object.fromEntries(fields.filter((field) => Object.hasOwn(value, field))
+  .map((field) => [field, ['string', 'number', 'boolean'].includes(typeof value[field]) ? value[field] : null]));
+
+function projectPlanUsage(accounts, capacity) {
+  if (!Array.isArray(accounts?.accounts) || !Array.isArray(capacity?.results)) return undefined;
+  return {
+    accounts: { accounts: accounts.accounts.filter(plainObject).map((account) => pick(account, ['id', 'harness', 'host', 'serving'])) },
+    capacity: { results: capacity.results.filter(plainObject).map((result) => ({
+      ...pick(result, ['accountId']),
+      sample: plainObject(result.sample) ? {
+        ...pick(result.sample, ['observedAt']),
+        windows: Array.isArray(result.sample.windows)
+          ? result.sample.windows.filter(plainObject).map((window) => pick(window, ['usedPercent', 'resetsAt', 'model'])) : [],
+      } : null,
+      error: plainObject(result.error) ? pick(result.error, ['code']) : null,
+      summary: plainObject(result.summary) ? pick(result.summary, ['subscriptionStatus']) : null,
+    })) },
+  };
+}
+
+async function servePlanUsage(response, gateway, target) {
+  const replies = await Promise.all([gatewayRequest(gateway, target.accountsPath), gatewayRequest(gateway, target.capacityPath)]);
+  const [accounts, capacity] = replies.map((reply) => {
+    try { return JSON.parse(reply.body.toString('utf8')); } catch { return undefined; }
+  });
+  // A Gateway without these reads, or with provider accounts turned off, or that keeps them from this user.
+  if (replies.some((reply, index) => reply.status === 404 ||
+      ['PROVIDER_ACCOUNTS_DISABLED', 'CAPACITY_DISABLED'].includes([accounts, capacity][index]?.error?.code))) {
+    jsonResponse(response, 404, { error: { code: 'plan_usage_unavailable' } });
+    return;
+  }
+  // The Gateway refuses the capacity read when no account has a plan to report on.
+  const noPlans = replies[1].status === 409 && capacity?.error?.code === 'NO_ACCOUNTS_ONBOARDED';
+  if (replies[0].status !== 200 || (replies[1].status !== 200 && !noPlans)) {
+    jsonResponse(response, 502, { error: { code: 'gateway_refused' } });
+    return;
+  }
+  const projected = projectPlanUsage(accounts, noPlans ? { results: [] } : capacity);
+  if (projected) jsonResponse(response, 200, projected);
+  else jsonResponse(response, 502, { error: { code: 'gateway_unusable' } });
 }
 
 export function parseServiceHttpTarget(rawUrl, runtime) {
@@ -996,6 +1047,10 @@ async function serviceHttp(request, response, runtime) {
   try {
     if (target.kind === 'tuner-roster') {
       await serveTunerRoster(response, gateway, target);
+      return;
+    }
+    if (target.kind === 'tuner-plan-usage') {
+      await servePlanUsage(response, gateway, target);
       return;
     }
     if (target.kind === 'work-item-pills') {
