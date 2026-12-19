@@ -1,5 +1,22 @@
 [
   {
+    "version": "v0.1.158",
+    "items": [
+      {
+        "title": "Thumbs up and down on agent messages",
+        "description": "Each finished agent message has Yep and Nope buttons, beside it or on its time line where Chat is narrow. One tap sends your answer to the agent, which sees exactly which message you answered. Your answer stays lit, and tapping the other button changes it."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": [
+      "The setting CHAT_MESSAGE_THUMBS is removed: thumbs are always shown on agent messages, and setting CHAT_MESSAGE_THUMBS no longer has any effect.",
+      "The messageThumbs property of the Chat component is removed: pages that embed Chat always show thumbs."
+    ]
+  },
+  {
     "version": "v0.1.157",
     "items": [
       {
