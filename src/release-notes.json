@@ -14,7 +14,8 @@
     "breakingChanges": [
       "The setting CHAT_MESSAGE_THUMBS is removed: thumbs are always shown on agent messages, and setting CHAT_MESSAGE_THUMBS no longer has any effect.",
       "The messageThumbs property of the Chat component is removed: pages that embed Chat always show thumbs."
-    ]
+    ],
+    "breakingChangesReview": {"reviewer": "reviewer:chat-thumbs-on", "commit": "c88734c282c1011fb586ec3c8c0deb68057fecf8", "result": "confirmed"}
   },
   {
     "version": "v0.1.157",
