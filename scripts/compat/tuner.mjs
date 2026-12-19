@@ -574,6 +574,21 @@ try {
     await page.click('.tuner-chrome button[aria-label="Show agents"]');
   });
 
+  // What the Apple app reads besides the routes the page uses. Provider accounts may be off on this Gateway.
+  await step('app-reads', null, async () => {
+    const roster = await (await fetch(`${CHAT}/__chat/api/tuner/roster`)).json();
+    if (roster.agents.length !== 3 || roster.agents.some(agent => agent.host !== os.hostname() || agent.pinnedAccountId !== null)) {
+      throw new Error(`unexpected hosts or pinned accounts: ${JSON.stringify(roster.agents)}`);
+    }
+    const reply = await fetch(`${CHAT}/__chat/api/tuner/plan-usage`);
+    const usage = await reply.json();
+    const shown = reply.status === 200 && Array.isArray(usage.accounts?.accounts) && Array.isArray(usage.capacity?.results);
+    if (!shown && !(reply.status === 404 && usage.error?.code === 'plan_usage_unavailable')) {
+      throw new Error(`unexpected plan usage: HTTP ${reply.status} ${JSON.stringify(usage)}`);
+    }
+    process.stdout.write(`plan usage: HTTP ${reply.status} ${JSON.stringify(usage)}\n`);
+  });
+
   // The scratch Gateway runs only the pi harness (others need real provider sign-ins), so this view
   // rewrites the list in the browser to draw the other makers' logos and an incomplete count.
   await step('maker-logos-and-incomplete', page, async () => {
