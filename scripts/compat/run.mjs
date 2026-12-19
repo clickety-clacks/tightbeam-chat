@@ -241,5 +241,6 @@ try {
   try { await stopGateway(); } catch { /* already stopped */ }
   for (const child of children) child.kill('SIGKILL');
   provider.close();
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   process.exit(passed ? 0 : 1);
 }
