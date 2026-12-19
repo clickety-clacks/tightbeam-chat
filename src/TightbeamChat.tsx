@@ -84,11 +84,6 @@ export interface TightbeamChatProps {
    */
   readonly longPromptClamp?: boolean;
   /**
-   * Thumbs up and down on each agent message, sent as the reader's short reply. Unfinished;
-   * off by default (CHAT_MESSAGE_THUMBS, docs/feature-flags.md).
-   */
-  readonly messageThumbs?: boolean;
-  /**
    * Rows the host adds to the connection details popup. A row whose label matches one of
    * Chat's own (Gateway, Session, Agent, Model, Harness) shows the host's value in its place.
    */
@@ -167,9 +162,9 @@ interface UserPrompt {
 }
 
 /** A prompt as plain text for the pinned cards. A thumb reads as its answer, not as its quote. */
-function promptText(content: string, messageThumbs: boolean): string {
+function promptText(content: string): string {
   const text = stripProvenanceMarkup(content);
-  const thumb = messageThumbs ? parseThumbReply(text) : undefined;
+  const thumb = parseThumbReply(text);
   return thumb ? thumbReplyText(thumb) : text;
 }
 
@@ -200,17 +195,17 @@ function readerThumbs(timeline: readonly TimelineItem[]): ReadonlyMap<string, Th
   return thumbs;
 }
 
-function userPrompts(timeline: readonly TimelineItem[], messageThumbs: boolean): UserPrompt[] {
+function userPrompts(timeline: readonly TimelineItem[]): UserPrompt[] {
   const prompts: UserPrompt[] = [];
   const seen = new Set<string>();
   for (const item of timeline) {
     let prompt: UserPrompt | undefined;
     if (item.kind === 'bubble' && item.bubble.side === 'human' && item.bubble.ownerScoped) {
       prompt = { identity: bubblePromptIdentity(item.bubble),
-        content: promptText(item.bubble.displayContent ?? item.bubble.record.content, messageThumbs), targetKey: item.bubble.key,
+        content: promptText(item.bubble.displayContent ?? item.bubble.record.content), targetKey: item.bubble.key,
         scrollKey: item.scrollKey ?? (item.bubble.derived ? item.bubble.key : item.bubble.record.id) };
     } else if (item.kind === 'local') {
-      prompt = { identity: `send:${sendIdentity(item.send)}`, content: promptText(item.send.content, messageThumbs),
+      prompt = { identity: `send:${sendIdentity(item.send)}`, content: promptText(item.send.content),
         targetKey: `local-${item.send.clientMessageId}`, scrollKey: `local-${item.send.clientMessageId}` };
     }
     if (!prompt || seen.has(prompt.identity)) continue;
@@ -1209,7 +1204,7 @@ function StatusIcon({ state }: { state: RuntimeState }) {
 
 const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, registerRow, readAttachment, preservePosition,
   reconcileLayout, onRetryRender, onRestoreFailedMessage, canEditResend, scrollKey: scrollKeyOverride, promptTargetPrefix,
-  longPromptClamp, messageThumbs, thumb, onThumb, thumbsDisabled, modelChoice }: {
+  longPromptClamp, thumb, onThumb, thumbsDisabled, modelChoice }: {
   bubble: Bubble;
   renderMessage?: TightbeamChatProps['renderMessage'];
   agentName: string;
@@ -1221,7 +1216,6 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
   onRestoreFailedMessage: (bubble: Bubble) => void;
   canEditResend: boolean;
   longPromptClamp?: boolean;
-  messageThumbs: boolean;
   /** The reader's current thumb on this message. */
   thumb?: Thumb;
   onThumb: (bubble: Bubble, thumb: Thumb) => void;
@@ -1240,7 +1234,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
   const displayContent = bubbleText(bubble);
   const failureReason = bubble.failureReason;
   const ownPrompt = longPromptClamp === true && bubble.side === 'human' && bubble.ownerScoped;
-  const thumbReply = messageThumbs && bubble.side === 'human' ? parseThumbReply(displayContent) : undefined;
+  const thumbReply = bubble.side === 'human' ? parseThumbReply(displayContent) : undefined;
   const context: RenderContext = {
     sessionKey: record.sessionKey,
     recordKey: bubble.key,
@@ -1294,7 +1288,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     {bubble.side === 'human' ? <div className="tb-chat-bubble-meta">
       <span className="tb-chat-bubble-sender" aria-hidden="true">{formatVisibleIds(bubble.sender)}</span>
       <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
-    </div> : messageThumbs && !bubble.writing ? <div className="tb-chat-thumbs-line">
+    </div> : !bubble.writing ? <div className="tb-chat-thumbs-line">
       <MessageThumbs thumb={thumb} disabled={thumbsDisabled} onThumb={answer => onThumb(bubble, answer)} />
       <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
     </div> : <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>}
@@ -1314,7 +1308,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     previous.onRetryRender === next.onRetryRender && previous.readAttachment === next.readAttachment &&
     previous.onRestoreFailedMessage === next.onRestoreFailedMessage &&
     previous.promptTargetPrefix === next.promptTargetPrefix && previous.longPromptClamp === next.longPromptClamp &&
-    previous.messageThumbs === next.messageThumbs && previous.thumb === next.thumb && before.writing === after.writing &&
+    previous.thumb === next.thumb && before.writing === after.writing &&
     previous.onThumb === next.onThumb && previous.thumbsDisabled === next.thumbsDisabled &&
     previous.agentName === next.agentName && previous.registerRow === next.registerRow &&
     previous.preservePosition === next.preservePosition && previous.reconcileLayout === next.reconcileLayout &&
@@ -2760,7 +2754,7 @@ const KEYBOARD_SETTLE_MS = 1000;
 
 function ChatBody({ runtime, renderMessage, className, hostBridge, configuredConversationHref, activitySummaries,
   submitterAttributionEnabled, personLinkTarget, sessionNotFoundText = SESSION_NOT_FOUND_TEXT, scrollPinnedPrompts, longPromptClamp,
-  messageThumbs = false, recoverySnapshot, sessionModelChoice, connectionDetails, releaseNotesPlatform = 'chat' }: {
+  recoverySnapshot, sessionModelChoice, connectionDetails, releaseNotesPlatform = 'chat' }: {
   releaseNotesPlatform?: ReleaseNotesPlatform;
   connectionDetails?: readonly ConnectionDetailRow[];
   activitySummaries?: ActivitySummaryTransport;
@@ -2775,7 +2769,6 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   sessionNotFoundText?: string;
   scrollPinnedPrompts?: boolean;
   longPromptClamp?: boolean;
-  messageThumbs?: boolean;
   recoverySnapshot: ChatRecoverySnapshot;
 }) {
   const state = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot);
@@ -2920,7 +2913,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     scrollPinnedPromptsHandle.current?.settledBottom(scrollKey), []);
   const root = useRef<HTMLElement>(null);
   // Before the reading position, so it is restored against the layout the reader will see.
-  useThumbPlacement(root, messageThumbs);
+  useThumbPlacement(root);
   const reading = useReadingPosition(state.status === 'ready', readingRevision, box =>
     Boolean(state.loadingOlder || state.recordEventsLoading || (!state.historyError && (state.hasOlder || state.recordEventsHasOlder) && box.scrollTop < olderHistoryPrefetchDistance(box))),
     arrivalEligible, state.sessionKey, markReadPosition, state.activeTurn?.turn.status === 'running',
@@ -3307,14 +3300,14 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     return rows;
   }, [timeline]);
   reading.setMessageRows(messageRows);
-  const promptCandidates = useMemo(() => userPrompts(timeline, messageThumbs), [timeline, messageThumbs]);
+  const promptCandidates = useMemo(() => userPrompts(timeline), [timeline]);
   const thumbsRef = useRef<ReadonlyMap<string, Thumb>>(new Map());
   // The same map until a thumb changes, so a reply being written doesn't redraw every row.
   const thumbs = useMemo(() => {
-    const next = messageThumbs ? readerThumbs(timeline) : new Map<string, Thumb>();
+    const next = readerThumbs(timeline);
     const previous = thumbsRef.current;
     return next.size === previous.size && [...next].every(([target, thumb]) => previous.get(target) === thumb) ? previous : next;
-  }, [timeline, messageThumbs]);
+  }, [timeline]);
   thumbsRef.current = thumbs;
   // A thumb goes out as the reader's ordinary prompt. Unlike a typed one it leaves the transcript where it
   // is, so answering an older message doesn't lose the reader's place.
@@ -4114,8 +4107,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             preservePosition={preserveReadingPosition} reconcileLayout={reading.reconcileViewportLayout}
             onRetryRender={retryTranscript} onRestoreFailedMessage={restoreFailedMessage} canEditResend={canEditResend}
             promptTargetPrefix={promptTargetPrefix} longPromptClamp={clampOwnPrompts}
-            messageThumbs={messageThumbs} onThumb={sendThumb} thumbsDisabled={state.status === 'unauthorized'}
-            thumb={messageThumbs && bubble.side === 'agent' ? thumbs.get(thumbTarget(bubble.record.id, bubbleText(bubble))) : undefined}
+            onThumb={sendThumb} thumbsDisabled={state.status === 'unauthorized'}
+            thumb={bubble.side === 'agent' ? thumbs.get(thumbTarget(bubble.record.id, bubbleText(bubble))) : undefined}
             {...(modelChoice && bubble.key === modelChoiceKey ? { modelChoice } : {})} />;
         }
         const { send } = item;
@@ -4167,7 +4160,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
               ? uncertaintyCopy
               : 'Your message is sending.';
         const targetKey = `local-${send.clientMessageId}`;
-        const thumbReply = messageThumbs ? parseThumbReply(stripProvenanceMarkup(send.content)) : undefined;
+        const thumbReply = parseThumbReply(stripProvenanceMarkup(send.content));
         return <article ref={element => reading.registerRow(targetKey, element)}
           id={`${promptTargetPrefix}-${encodeURIComponent(`local-${send.clientMessageId}`)}`}
           className="tb-chat-bubble tb-chat-bubble-human tb-chat-local" key={send.clientMessageId}
@@ -4212,7 +4205,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     revealingActivityItems, finishActivityReveal, reading.registerRow, reading.preserveVisiblePosition,
     reading.reconcileViewportLayout, preserveReadingPosition, expandRun,
     renderMessage, agentName, state.status, runtime, retryTranscript, restoreFailedMessage,
-    pendingSendClock, promptTargetPrefix, sendsByIdentity, clampOwnPrompts, messageThumbs, thumbs, sendThumb, host.composerHidden, host.restoreRequested, host.ready,
+    pendingSendClock, promptTargetPrefix, sendsByIdentity, clampOwnPrompts, thumbs, sendThumb, host.composerHidden, host.restoreRequested, host.ready,
     state.sessionKey, projection.compactionsDuringFailedTurn, modelChoice, modelChoiceKey]);
 
   return <ActivitySummaryProvider transport={activitySummaries}
@@ -4337,7 +4330,7 @@ function detailRows(own: readonly ConnectionDetailRow[], host: readonly Connecti
 /** One host-selected session. Changing selection/identity disposes the old runtime. */
 export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage, className,
   configuredConversationHref, submitterAttributionEnabled, personLinkTarget, sessionNotFoundText, scrollPinnedPrompts,
-  longPromptClamp, messageThumbs, connectionDetails, releaseNotesPlatform }: TightbeamChatProps) {
+  longPromptClamp, connectionDetails, releaseNotesPlatform }: TightbeamChatProps) {
   const key = `${sessionKey}\u0000${identityKey || ''}`;
   const recoverySnapshot = useRef<ChatRecoverySnapshot>({ key, draft: '', editRevision: 0,
     submittedRevisions: new Map(), scrollTop: 0, followLatest: true, hasReadingPosition: false });
@@ -4394,7 +4387,6 @@ export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage,
       {...(sessionNotFoundText ? { sessionNotFoundText } : {})}
       scrollPinnedPrompts={scrollPinnedPrompts === true}
       longPromptClamp={longPromptClamp === true}
-      messageThumbs={messageThumbs === true}
       activitySummaries={adapter.activitySummaries} recoverySnapshot={recoverySnapshot.current}
       sessionModelChoice={adapter.sessionModelChoice} connectionDetails={connectionDetails}
       releaseNotesPlatform={releaseNotesPlatform} />

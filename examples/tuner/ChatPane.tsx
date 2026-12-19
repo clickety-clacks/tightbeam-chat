@@ -54,6 +54,5 @@ export function ChatPane({ target, observer, connectionDetails }: {
     submitterAttributionEnabled
     scrollPinnedPrompts={target.scrollPinnedPromptsEnabled === true}
     longPromptClamp={target.longPromptClampEnabled === true}
-    messageThumbs={target.messageThumbsEnabled === true}
     connectionDetails={connectionDetails} releaseNotesPlatform="tuner-web" />;
 }

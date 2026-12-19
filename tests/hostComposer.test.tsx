@@ -1388,7 +1388,8 @@ describe('host restore-requested for failed turns', () => {
     await within(failedBubble('Synthetic own failed prompt')).findByRole('button', { name: 'Edit and resend' });
     expect(screen.getAllByRole('button', { name: 'Edit and resend' })).toHaveLength(1);
     expect(screen.getByText('Synthetic answered prompt').closest('article')?.querySelector('button')).toBeNull();
-    expect(screen.getByText('Synthetic answer').closest('article')?.querySelector('button')).toBeNull();
+    const answer = screen.getByText('Synthetic answer').closest('article');
+    expect(answer && within(answer).queryByRole('button', { name: 'Edit and resend' })).toBeNull();
     const other = screen.getByText('Synthetic prompt from someone else').closest('article');
     expect(other && within(other).queryByRole('button', { name: 'Edit and resend' })).toBeNull();
 

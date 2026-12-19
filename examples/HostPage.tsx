@@ -84,8 +84,7 @@ export function HostPage({ defaultTarget, configurationError }: {
         gateway: selected.gateway, sessionKey: selected.sessionKey, listUsers }}
       {...(actingUser ? { sessionNotFoundText: `Tightbeam answered “not found” when the user “${actingUser}” opened this conversation, so it may not be open to that user. Ask the person who shared this link.` } : {})}
       scrollPinnedPrompts={selected.scrollPinnedPromptsEnabled === true}
-      longPromptClamp={selected.longPromptClampEnabled === true}
-      messageThumbs={selected.messageThumbsEnabled === true} />;
+      longPromptClamp={selected.longPromptClampEnabled === true} />;
     return chat;
   }
   if (resolution.kind === 'configuration-error') return <main className="chat-entry-state">

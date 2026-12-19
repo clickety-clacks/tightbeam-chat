@@ -28,11 +28,11 @@ export function MessageThumbs({ thumb, disabled, onThumb }: {
  * them room, otherwise on the time line. Measured from the transcript, not the window, because a host can
  * put a narrow Chat in a wide page.
  */
-export function useThumbPlacement(chat: RefObject<HTMLElement | null>, enabled: boolean): void {
+export function useThumbPlacement(chat: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const box = chat.current;
     const content = box?.querySelector<HTMLElement>('.tb-chat-message-content');
-    if (!enabled || !box || !content) return;
+    if (!box || !content) return;
     const place = () => {
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       box.toggleAttribute('data-thumbs-beside', content.clientWidth >= BESIDE_MIN_REM * rem);
@@ -41,7 +41,7 @@ export function useThumbPlacement(chat: RefObject<HTMLElement | null>, enabled: 
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place);
     observer?.observe(content);
     return () => { observer?.disconnect(); box.removeAttribute('data-thumbs-beside'); };
-  }, [enabled, chat]);
+  }, [chat]);
 }
 
 /** Bubbles take up to 86% of the transcript. From this width the rest fits both thumbs and their gap. */
