@@ -4,8 +4,7 @@ import { isSettingsCommand } from './settingsCommand';
 import { newUuid } from './uuid';
 import { isPaddedBase64 } from './base64';
 import { composerModelText } from './runningModel';
-import { fencedBlocks, type FencedBlock } from './hostBlocks';
-import { hostBlockKey } from './HostBlocks';
+import { hostLinks } from './hostLinks';
 import { stripProvenanceMarkup } from './displayText';
 
 /** Public, fixed in-page names for host-composer protocol version 1. */
@@ -15,7 +14,7 @@ export const HOST_COMMAND_NAME = '__TIGHTBEAM_CHAT_COMMAND__';
 export type HostConnectionState = 'connected' | 'reconnecting' | 'disconnected';
 
 export type HostComposerEvent =
-  | HostBlockEvent
+  | HostLinkEvent
   | { readonly event: 'declined'; readonly reason: 'malformed-declaration' | 'unsupported-version' }
   | { readonly event: 'ready'; readonly version: 1; readonly lifetimeId: string; readonly sessionKey: string;
       readonly gatewayOrigin: string; readonly agentDisplayName: string;
@@ -63,46 +62,21 @@ export interface HostAttachmentAssessmentEvent {
 export const HOST_RESTORE_REQUESTED_EVENT = 'restore-requested';
 export const HOST_AGENT_MODEL_EVENT = 'agent-model';
 const HOST_DRAFT_INSERT_REQUESTED_EVENT = 'draft-insert-requested';
-export const HOST_BLOCK_EVENT = 'host-block';
+export const HOST_LINK_EVENT = 'host-link';
 
-/** A fenced block in a language the host listed in `blocks`, in one finished agent message. */
-export interface HostBlockEvent {
-  readonly event: 'host-block';
+/** A link in a scheme the host listed in `linkSchemes`, in one finished agent message. */
+export interface HostLinkEvent {
+  readonly event: 'host-link';
   readonly version: 1;
   readonly lifetimeId: string;
   readonly sessionKey: string;
   readonly messageId: string;
-  /** Place among the listed blocks of this message, from zero. */
+  /** Place among the listed links of this message, from zero. */
   readonly index: number;
   /** The message's Gateway time. */
   readonly createdAt?: string;
-  readonly language: string;
-  /** The rest of the fence line. */
-  readonly info: string;
-  /** The exact block text. */
-  readonly content: string;
-  /** `message` once per finished message; `toggle` when the person taps the card's button. */
-  readonly reason: 'message' | 'toggle';
-}
-
-export interface HostBlockState {
-  readonly state: 'shown' | 'hidden';
-  readonly error?: string;
-}
-
-export interface HostBlockStateCommand {
-  readonly type: 'host-block-state';
-  readonly lifetimeId: unknown;
-  readonly sessionKey: unknown;
-  readonly messageId: unknown;
-  readonly index: unknown;
-  readonly state: unknown;
-  readonly error?: unknown;
-}
-
-export interface HostBlockMessage {
-  readonly createdAt?: string;
-  readonly blocks: readonly FencedBlock[];
+  readonly href: string;
+  readonly text: string;
 }
 
 /**
@@ -156,9 +130,9 @@ export interface HostComposerDeclaration {
   readonly onEvent: (event: HostComposerEvent) => void;
   /** Optional events the host handles, by name, each with the event versions it accepts. */
   readonly events?: { readonly 'restore-requested'?: readonly number[]; readonly 'agent-model'?: readonly number[];
-    readonly 'draft-insert-requested'?: readonly number[]; readonly 'host-block'?: readonly number[] };
-  /** Fence languages to show as cards and hand over; needs `events['host-block']`. */
-  readonly blocks?: readonly string[];
+    readonly 'draft-insert-requested'?: readonly number[]; readonly 'host-link'?: readonly number[] };
+  /** Link schemes to hand over, without the colon; needs `events['host-link']`. */
+  readonly linkSchemes?: readonly string[];
   /** Fence languages to fold to one line in the person's own messages. */
   readonly foldBlocks?: readonly string[];
 }
@@ -197,8 +171,7 @@ export interface HostComposerReconnectCommand {
   readonly sessionKey: unknown;
 }
 
-export type HostComposerCommand = HostComposerSendCommand | HostComposerReconnectCommand | HostComposerAssessAttachmentsCommand |
-  HostBlockStateCommand;
+export type HostComposerCommand = HostComposerSendCommand | HostComposerReconnectCommand | HostComposerAssessAttachmentsCommand;
 export type HostComposerCommandEntry = (command: HostComposerCommand) => void;
 
 export interface HostComposerSnapshot {
@@ -209,10 +182,7 @@ export interface HostComposerSnapshot {
   /** The declaration lists restore-requested version 1. */
   readonly restoreRequested: boolean;
   readonly draftInsertRequested: boolean;
-  readonly blockLanguages: readonly string[];
   readonly foldLanguages: readonly string[];
-  readonly blockMessages: ReadonlyMap<string, HostBlockMessage>;
-  readonly blockStates: ReadonlyMap<string, HostBlockState>;
 }
 
 interface Attempt {
@@ -239,19 +209,15 @@ interface Lifetime {
   lastModel?: string | null;
   /** Agent messages already looked at, so each is handed over once. */
   readonly seenMessages: Set<string>;
-  blockMessages: ReadonlyMap<string, HostBlockMessage>;
-  blockStates: ReadonlyMap<string, HostBlockState>;
   connectionState?: HostConnectionState;
   unavailableReason?: string;
   unsubscribe: () => void;
 }
 
-const noLanguages: readonly string[] = Object.freeze([]);
-const noBlockMessages: ReadonlyMap<string, HostBlockMessage> = new Map();
-const noBlockStates: ReadonlyMap<string, HostBlockState> = new Map();
+const noNames: readonly string[] = Object.freeze([]);
 
 const emptySnapshot: HostComposerSnapshot = Object.freeze({
-  blockLanguages: noLanguages, foldLanguages: noLanguages, blockMessages: noBlockMessages, blockStates: noBlockStates,
+  foldLanguages: noNames,
   optedIn: false, composerHidden: false, ready: false, settingsRequestRevision: 0, restoreRequested: false, draftInsertRequested: false,
 });
 const correlationPattern = /^c_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -278,8 +244,8 @@ function liveFeedState(state: RuntimeState): HostConnectionState {
   return 'disconnected';
 }
 
-function languageList(value: unknown): readonly string[] {
-  return Array.isArray(value) ? Object.freeze(value.filter((item): item is string => typeof item === 'string' && item !== '')) : noLanguages;
+function nameList(value: unknown): readonly string[] {
+  return Array.isArray(value) ? Object.freeze(value.filter((item): item is string => typeof item === 'string' && item !== '')) : noNames;
 }
 
 /** An absent or malformed `events` field declares no optional events; it never declines the seam. */
@@ -334,7 +300,8 @@ export class HostComposerBridge {
     const fileAttachments = Array.isArray(fileVersions) && fileVersions.includes(1);
     return new HostComposerBridge(target, handler, declaresEvent(raw, HOST_RESTORE_REQUESTED_EVENT),
       declaresEvent(raw, HOST_AGENT_MODEL_EVENT), declaresEvent(raw, HOST_DRAFT_INSERT_REQUESTED_EVENT), fileAttachments,
-      declaresEvent(raw, HOST_BLOCK_EVENT) ? languageList(raw.blocks) : noLanguages, languageList(raw.foldBlocks));
+      declaresEvent(raw, HOST_LINK_EVENT) ? nameList(raw.linkSchemes).map(scheme => scheme.toLowerCase()) : noNames,
+      nameList(raw.foldBlocks));
   }
 
   private readonly listeners = new Set<() => void>();
@@ -353,9 +320,8 @@ export class HostComposerBridge {
   private constructor(private readonly target: Window, private readonly onEvent: (event: HostComposerEvent) => void,
     private readonly restoreRequested: boolean, private readonly agentModel: boolean,
     private readonly draftInsertRequested: boolean, private readonly fileAttachments: boolean,
-    private readonly blockLanguages: readonly string[], private readonly foldLanguages: readonly string[]) {
-    this.snapshot = Object.freeze({ ...emptySnapshot, optedIn: true, restoreRequested, draftInsertRequested,
-      blockLanguages, foldLanguages });
+    private readonly linkSchemes: readonly string[], private readonly foldLanguages: readonly string[]) {
+    this.snapshot = Object.freeze({ ...emptySnapshot, optedIn: true, restoreRequested, draftInsertRequested, foldLanguages });
     this.priorCommand = Object.getOwnPropertyDescriptor(target, HOST_COMMAND_NAME);
     this.command = (command) => this.receive(command);
     Object.defineProperty(target, HOST_COMMAND_NAME, { configurable: true, writable: true, value: this.command });
@@ -379,10 +345,7 @@ export class HostComposerBridge {
       settingsRequestRevision: this.settingsRequestRevision,
       restoreRequested: this.restoreRequested,
       draftInsertRequested: this.draftInsertRequested,
-      blockLanguages: this.blockLanguages,
       foldLanguages: this.foldLanguages,
-      blockMessages: this.current?.blockMessages ?? noBlockMessages,
-      blockStates: this.current?.blockStates ?? noBlockStates,
     });
     for (const listener of this.listeners) listener();
   }
@@ -439,8 +402,6 @@ export class HostComposerBridge {
       assessments: new Map(),
       unavailableReason: undefined,
       seenMessages: new Set(),
-      blockMessages: noBlockMessages,
-      blockStates: noBlockStates,
       unsubscribe: () => {},
     };
     this.current = lifetime;
@@ -543,48 +504,19 @@ export class HostComposerBridge {
     this.emit({ event: 'connection', version: 1, lifetimeId: lifetime.lifetimeId, state: next });
   }
 
-  /** Hands the listed blocks of each not-yet-seen finished agent message to the host. */
-  reportBlocks(records: readonly { readonly id: string; readonly sessionKey: string; readonly content: string;
+  /** Hands the listed links of each not-yet-seen finished agent message to the host. */
+  reportLinks(records: readonly { readonly id: string; readonly sessionKey: string; readonly content: string;
     readonly createdAt?: string }[]): void {
     const lifetime = this.current;
-    if (!lifetime?.ready || !this.blockLanguages.length) return;
-    const found: (readonly [string, HostBlockMessage])[] = [];
+    if (!lifetime?.ready || !this.linkSchemes.length) return;
     for (const record of records) {
       if (record.sessionKey !== lifetime.sessionKey || lifetime.seenMessages.has(record.id)) continue;
       lifetime.seenMessages.add(record.id);
-      const blocks = fencedBlocks(stripProvenanceMarkup(record.content), this.blockLanguages);
-      if (blocks.length) found.push([record.id, Object.freeze({ createdAt: record.createdAt, blocks })]);
+      hostLinks(stripProvenanceMarkup(record.content), this.linkSchemes).forEach((link, index) => {
+        this.emit({ event: 'host-link', version: 1, lifetimeId: lifetime.lifetimeId, sessionKey: lifetime.sessionKey,
+          messageId: record.id, index, createdAt: record.createdAt, href: link.href, text: link.text });
+      });
     }
-    if (!found.length) return;
-    lifetime.blockMessages = new Map([...lifetime.blockMessages, ...found]);
-    this.publish();
-    for (const [messageId, message] of found) {
-      message.blocks.forEach((_, index) => this.emitBlock(lifetime, messageId, index, 'message'));
-    }
-  }
-
-  toggleBlock(messageId: string, index: number): void {
-    const lifetime = this.current;
-    if (lifetime?.ready) this.emitBlock(lifetime, messageId, index, 'toggle');
-  }
-
-  private emitBlock(lifetime: Lifetime, messageId: string, index: number, reason: HostBlockEvent['reason']): void {
-    const message = lifetime.blockMessages.get(messageId);
-    const block = message?.blocks[index];
-    if (!block) return;
-    this.emit({ event: 'host-block', version: 1, lifetimeId: lifetime.lifetimeId, sessionKey: lifetime.sessionKey,
-      messageId, index, createdAt: message.createdAt, language: block.language, info: block.info,
-      content: block.content, reason });
-  }
-
-  private setBlockState(command: HostBlockStateCommand): void {
-    const lifetime = this.current;
-    if (!lifetime || command.lifetimeId !== lifetime.lifetimeId || command.sessionKey !== lifetime.sessionKey) return;
-    const { messageId, index, state, error } = command;
-    if (typeof messageId !== 'string' || typeof index !== 'number' || (state !== 'shown' && state !== 'hidden')) return;
-    lifetime.blockStates = new Map(lifetime.blockStates).set(hostBlockKey(messageId, index),
-      Object.freeze({ state, ...(typeof error === 'string' && error ? { error } : {}) }));
-    this.publish();
   }
 
   setOverlayOpen(open: boolean): void {
@@ -701,7 +633,6 @@ export class HostComposerBridge {
   private receive(command: HostComposerCommand): void {
     if (this.disposed || !isObject(command)) return;
     if (command.type === 'assess-attachments') return this.assess(command);
-    if (command.type === 'host-block-state') return this.setBlockState(command);
     if (command.type === 'reconnect') {
       const lifetime = this.current;
       if (!lifetime?.ready) return;
