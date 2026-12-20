@@ -1,5 +1,23 @@
 [
   {
+    "version": "v0.1.161",
+    "items": [
+      {
+        "title": "Tuner scene links stay tappable",
+        "description": "A tuner:// link in a message is now a link you can tap, and it opens in an app that handles it."
+      },
+      {
+        "title": "Groundwork for Tuner on Vision Pro",
+        "description": "An app that hosts Chat can ask to be told when a finished reply holds a tuner:// link, and to fold chosen blocks in your own messages to one line. Unless an app asks, neither happens."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.160",
     "items": [
       {
