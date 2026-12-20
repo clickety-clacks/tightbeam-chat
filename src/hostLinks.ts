@@ -33,23 +33,32 @@ function trimmedUrl(url: string): string {
  */
 export function linkBareTunerUrls(markdown: string): string {
   if (!/tuner:\/\//i.test(markdown)) return markdown;
+  // A web autolink that starts inside a tuner URL never contains its start, so it is no obstacle;
+  // one that starts earlier holds the `tuner://` as part of its own address.
   const literal: (readonly [number, number])[] = [];
+  const tables: (readonly [number, number])[] = [];
   const visit = (node: SyntaxNode): void => {
-    // A GFM web autolink starting inside a tuner URL is part of that URL, not a literal range.
-    if (literalNodes.has(node.type) && node.position) {
-      const { start, end } = node.position;
-      if (!(node.type === 'link' && /^(https?:|www\.)/i.test(markdown.slice(start.offset!, end.offset!)))) {
-        literal.push([start.offset!, end.offset!]);
-      }
+    if (node.position) {
+      const range = [node.position.start.offset!, node.position.end.offset!] as const;
+      if (literalNodes.has(node.type)) literal.push(range);
+      if (node.type === 'table') tables.push(range);
     }
     node.children?.forEach(visit);
   };
   visit(processor.parse(markdown) as SyntaxNode);
-  return markdown.replace(/(?<![A-Za-z0-9+.<-])tuner:\/\/[^\s<>`]+/gi, (match, offset: number) => {
-    if (literal.some(([start, end]) => offset >= start && offset < end)) return match;
-    const url = trimmedUrl(match);
-    return `<${url}>${match.slice(url.length)}`;
-  });
+  const within = (ranges: typeof literal, offset: number) => ranges.some(([start, end]) => offset >= start && offset < end);
+  let linked = '';
+  let done = 0;
+  for (const { index } of markdown.matchAll(/(?<![A-Za-z0-9+.<-])tuner:\/\//gi)) {
+    if (index < done || within(literal, index)) continue;
+    // In a table an unescaped pipe ends the cell, with or without a space before it.
+    const stop = within(tables, index) ? /[\s<>`]|(?<!\\)\|/g : /[\s<>`]/g;
+    stop.lastIndex = index;
+    const url = trimmedUrl(markdown.slice(index, stop.exec(markdown)?.index));
+    linked += `${markdown.slice(done, index)}<${url}>`;
+    done = index + url.length;
+  }
+  return linked + markdown.slice(done);
 }
 
 export interface MessageHostLink {
