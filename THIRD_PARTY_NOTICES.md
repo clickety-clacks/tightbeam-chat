@@ -11,6 +11,8 @@ The checked-in `package-lock.json` identifies direct packages and the full trans
 | scheduler | 0.28.0 | React DOM runtime dependency | MIT |
 | react-markdown | 10.1.0 | safe default Markdown rendering | MIT |
 | remark-gfm | 4.0.1 | Markdown tables and other GFM syntax | MIT |
+| unified | 11.0.5 | Markdown parsing for host-declared code blocks | MIT |
+| remark-parse | 11.0.0 | Markdown parsing for host-declared code blocks | MIT |
 | highlight.js | 11.11.2 | registered syntax grammars | BSD-3-Clause |
 | lowlight | 3.3.0 | syntax-token AST rendering | MIT |
 | devlop | 1.1.0 | lowlight runtime dependency | MIT |
