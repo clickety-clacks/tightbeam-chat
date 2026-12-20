@@ -5,11 +5,11 @@ import type { SessionRecordEvent } from './types';
 import { Component, Fragment, createContext, forwardRef, memo, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent, type FormEvent, type HTMLAttributes, type ImgHTMLAttributes,
   type ErrorInfo, type ReactNode, type TableHTMLAttributes } from 'react';
-import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type UrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { AttachmentPreparationError } from './types';
 import { highlightRecognizedCode } from './markdownHighlight';
-import { HostBlockBody, HostBlockMessageContext, HostBlocksContext, HostCodeBlock, type HostBlocks } from './HostBlocks';
+import { linkBareTunerUrls, tunerUrl } from './hostLinks';
 import type { AttachmentInput, AttachmentReference, ChatRuntime, CanonicalMessage, CanonicalTransition, ToolCallRecord, ToolCallIndex, ConversationRecord, LocalSend, RuntimeState, TightbeamAdapter, TurnProvenance } from './types';
 import type { RoleModelChoice, SessionControlRequest, SessionControlResult, SessionModelChoiceStatus,
   SessionModelChoiceTransport } from './types';
@@ -685,7 +685,6 @@ const IndexedTimeline = memo(function IndexedTimelineBranch({ messages, tools, p
 });
 
 const markdownPlugins = [remarkGfm];
-const ownMessage = { side: 'human' } as const;
 function formatVisibleMarkdownIds(linkItems = false) {
   return (tree: unknown) => {
     const visit = (candidate: unknown, allowLink: boolean): void => {
@@ -739,14 +738,33 @@ const MessageLink: NonNullable<Components['a']> = ({ node, href, children, ...pr
       open(id, event.currentTarget);
     }}>{children}</a>;
   }
+  // A tuner link is an ordinary navigation, which the host catches.
+  if (href && tunerUrl.test(href)) return <a {...props} href={href}>{children}</a>;
   return <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
 };
+const markdownUrlTransform: UrlTransform = (url, key) =>
+  key === 'href' && tunerUrl.test(url) ? url : defaultUrlTransform(url);
+/** The host's fold languages, and whether the Markdown being rendered is the reader's own. */
+const FoldLanguagesContext = createContext<readonly string[]>([]);
+const OwnMessageContext = createContext(false);
+function MessagePre({ node, children, ...props }: HTMLAttributes<HTMLPreElement> & ExtraProps) {
+  const languages = useContext(FoldLanguagesContext);
+  const own = useContext(OwnMessageContext);
+  const block = <div className="tb-chat-code-scroll"><pre {...props}>{children}</pre></div>;
+  const code = own ? node?.children[0] : undefined;
+  if (code?.type !== 'element') return block;
+  const classes = Array.isArray(code.properties.className) ? code.properties.className.map(String) : [];
+  const language = languages.find(name => classes.includes(`language-${name}`));
+  if (!language) return block;
+  const info = (code.data as { meta?: string } | undefined)?.meta;
+  return <details className="tb-chat-folded-block">
+    <summary>{formatVisibleIds(info || language)}</summary>
+    {block}
+  </details>;
+}
 const markdownComponents = {
   a: MessageLink,
-  pre: ({ node, children, ...props }: HTMLAttributes<HTMLPreElement> & ExtraProps) =>
-    <HostCodeBlock offset={node?.position?.start.offset}>
-      <div className="tb-chat-code-scroll"><pre {...props}>{children}</pre></div>
-    </HostCodeBlock>,
+  pre: MessagePre,
   table: ({ children, ...props }: TableHTMLAttributes<HTMLTableElement>) =>
     <div className="tb-chat-table-scroll"><table {...props}>{children}</table></div>,
   img: ({ src, alt }: ImgHTMLAttributes<HTMLImageElement>) =>
@@ -756,10 +774,8 @@ const markdownComponents = {
 function MarkdownBody({ content }: { content: string }) {
   const links = useContext(WorkItemLinkContext);
   return <div className="tb-chat-markdown">
-    <HostBlockBody content={content}>
-      <ReactMarkdown remarkPlugins={markdownPlugins} rehypePlugins={links ? workItemMarkdownPlugins : markdownRehypePlugins}
-        components={markdownComponents} skipHtml>{content}</ReactMarkdown>
-    </HostBlockBody>
+    <ReactMarkdown remarkPlugins={markdownPlugins} rehypePlugins={links ? workItemMarkdownPlugins : markdownRehypePlugins}
+      components={markdownComponents} urlTransform={markdownUrlTransform} skipHtml>{linkBareTunerUrls(content)}</ReactMarkdown>
   </div>;
 }
 
@@ -1258,8 +1274,6 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
       ? navigator.clipboard.writeText(bubble.displayContent ?? record.content)
       : Promise.reject(new Error('Copying is unavailable here.')),
   };
-  const blockMessage = useMemo(() => bubble.side === 'agent' ? { side: 'agent' as const, messageId: record.id }
-    : bubble.ownerScoped ? { side: 'human' as const } : undefined, [bubble.side, bubble.ownerScoped, record.id]);
   // Existing renderers consume record.content. Give them only the member view;
   // source context identifies the carrier without exposing hidden siblings.
   const displayRecord: CanonicalMessage = bubble.member ? Object.freeze({
@@ -1281,9 +1295,9 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
           <div className="tb-chat-render-failure-text">{formatVisibleIds(displayContent)}</div>
           <button type="button" onClick={retry}>Try formatting again</button>
         </TranscriptRenderFailure>}>
-        <HostBlockMessageContext.Provider value={blockMessage}>
+        <OwnMessageContext.Provider value={bubble.side === 'human' && bubble.ownerScoped}>
           <RenderedRecordBody record={displayRecord} context={context} renderMessage={renderMessage} />
-        </HostBlockMessageContext.Provider>
+        </OwnMessageContext.Provider>
       </TranscriptRenderBoundary>
     </div>
     {failureReason && <div className="tb-chat-persisted-failure" role="alert">
@@ -2897,13 +2911,6 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const subscribeHost = useCallback((listener: () => void) => subscribeHostComposer(hostBridge, listener), [hostBridge]);
   const getHostSnapshot = useCallback(() => getHostComposerSnapshot(hostBridge), [hostBridge]);
   const host = useSyncExternalStore(subscribeHost, getHostSnapshot, getHostSnapshot);
-  const hostBlocks: HostBlocks | undefined = useMemo(() =>
-    host.blockLanguages.length || host.foldLanguages.length ? {
-      cardLanguages: host.blockLanguages, foldLanguages: host.foldLanguages,
-      messages: host.blockMessages, states: host.blockStates,
-      toggle: (messageId, index) => hostBridge?.toggleBlock(messageId, index),
-    } : undefined,
-  [hostBridge, host.blockLanguages, host.foldLanguages, host.blockMessages, host.blockStates]);
   const [expandedRuns, setExpandedRuns] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedActivityRuns, setExpandedActivityRuns] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedToolCalls, setExpandedToolCalls] = useState<ReadonlySet<string>>(() => new Set());
@@ -3100,7 +3107,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     }), [projection, agentName, submitterAttributionEnabled]);
   // Recorded agent messages are finished; a reply still being written is not among them.
   useEffect(() => {
-    if (host.ready) hostBridge?.reportBlocks(projection.messages
+    if (host.ready) hostBridge?.reportLinks(projection.messages
       .filter(message => message.side === 'agent').map(message => message.source));
   }, [hostBridge, host.ready, projection]);
   const caption = state.activityTurnStateAvailable === true ? activeCaption(state.activeTurn) : undefined;
@@ -4189,11 +4196,11 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           data-record-key={targetKey} data-scroll-key={targetKey}
           aria-label={formatVisibleIds(announcement)}
           data-send-state={send.reconciled ? 'solid' : refused ? 'refused' : timedOut ? 'timed-out' : uncertain ? 'uncertain' : 'ghosted'}>
-          <div className="tb-chat-bubble-body"><HostBlockMessageContext.Provider value={ownMessage}>
+          <div className="tb-chat-bubble-body"><OwnMessageContext.Provider value={true}>
             {thumbReply ? <ThumbReplyBody reply={thumbReply} /> : clampOwnPrompts ? <PromptClamp conversation={send.sessionKey} identity={`send:${sendIdentity(send)}`}
               beforeExpand={reading.preserveVisiblePosition}><MarkdownBody content={stripProvenanceMarkup(send.content)} /></PromptClamp>
               : <MarkdownBody content={stripProvenanceMarkup(send.content)} />}
-          </HostBlockMessageContext.Provider></div>
+          </OwnMessageContext.Provider></div>
           {attachmentItems.length > 0 && <PendingSendImages items={attachmentItems.filter((_, index) =>
             !send.omittedAttachments?.some(item => item.index === index))} />}
           {omittedAttachmentEntries(send).length > 0 && <AttachmentDisclosure attachments={omittedAttachmentEntries(send)}
@@ -4232,7 +4239,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
 
   return <ActivitySummaryProvider transport={activitySummaries}
     connected={state.liveConnectionState ? state.liveConnectionState === 'connected' : state.status === 'ready'}
-    reconcile={reading.reconcileViewportLayout}><HostBlocksContext.Provider value={hostBlocks}><WorkItemLinkContext.Provider value={runtime.workItemPills ? openWorkItem : undefined}>
+    reconcile={reading.reconcileViewportLayout}><FoldLanguagesContext.Provider value={host.foldLanguages}><WorkItemLinkContext.Provider value={runtime.workItemPills ? openWorkItem : undefined}>
     <section ref={root} className={`tb-chat ${host.composerHidden ? 'tb-chat-host-composer-hidden' : ''} ${workItemsShown ? 'tb-chat-has-work-items' : ''} ${className || ''}`}
     aria-label={agentName ? `${agentName} conversation` : 'Conversation'}>
     {/* Outside the scrolling transcript so the notice stays in view wherever the reader is scrolled. */}
@@ -4333,7 +4340,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       onOpenReleaseNotes={openReleaseNotes} onBack={backToSettings}
       submitterAttributionEnabled={submitterAttributionEnabled === true}
       personLinkTarget={submitterAttributionEnabled === true ? personLinkTarget : undefined} />}
-  </section></WorkItemLinkContext.Provider></HostBlocksContext.Provider></ActivitySummaryProvider>;
+  </section></WorkItemLinkContext.Provider></FoldLanguagesContext.Provider></ActivitySummaryProvider>;
 }
 
 /** Chat's own detail rows with the host's rows in place of same-labelled ones, then the rest. */

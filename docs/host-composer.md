@@ -270,45 +270,33 @@ Chat then reuses the files it already prepared and uploaded and the Gateway's an
 The send never pauses or asks for confirmation. Files the Gateway reported it would refuse in the post (today, `over-limit`) are left out of the post so the text and the other files still send. Each left-out file is shown on that message as "Not delivered to the agent" with the Gateway's reason. Chat keeps this mark only while the page is loaded, because the Gateway never received the file. After a reload, that message shows only the files that were posted. Other `will-not-deliver` files are posted, and the Gateway's own per-file delivery report marks them in the transcript. If the Gateway refuses the post itself because a file is over its limit (for example after an `unknown` assessment), Chat posts again without the files the refusal names and marks them the same way. If the page reloads and the host retries a send that left files out, Chat recognizes the posted message by the files it does hold, reports it delivered, and marks the rest as left out of the sent message.
 
 
-## Fenced blocks: cards and folded lines
+## Tuner links and folded blocks
 
-Version 1 stays. A host can ask Chat to show fenced code blocks in certain languages as cards and hand them over, and to fold others in the person's own messages:
+Version 1 stays. Every Chat page, with or without a host, keeps `tuner://` links in messages, written as Markdown (`[Bezier](tuner://scene?url=…)`) or bare. Tapping one is an ordinary navigation, which the host catches. No other scheme is added to the links Chat keeps.
+
+A host can also ask to be told about links, and to fold fenced blocks in the person's own messages:
 
 ```ts
 window.__TIGHTBEAM_CHAT_HOST__ = {
   versions: [1],
-  events: { 'host-block': [1] },
-  blocks: ['tuner-scene'],            // fence languages to show as cards
+  events: { 'host-link': [1] },
+  linkSchemes: ['tuner'],             // link schemes to hand over, without the colon
   foldBlocks: ['tuner-scene-state'],  // fence languages to fold in the person's own messages
   onEvent,
 };
 ```
 
-`blocks` takes effect only with `events['host-block']`; `foldBlocks` needs no event. A host that declares neither, or no host, sees ordinary code blocks.
-
-**Cards.** In an agent message, a block in a listed language shows as a card: its name (the rest of the fence line, or the language when there is none), a Show or Hide button, any error from the host, and the code behind **Code**. The button appears once the message is recorded.
+`linkSchemes` takes effect only with `events['host-link']`; `foldBlocks` needs no event. A host that declares neither, or no host, gets no event and no folding.
 
 **Chat to host.**
 
 ```ts
-{ event: 'host-block', version: 1, lifetimeId, sessionKey, messageId, index, createdAt,
-  language, info, content, reason }
+{ event: 'host-link', version: 1, lifetimeId, sessionKey, messageId, index, createdAt, href, text }
 ```
 
-One event describes one block. `content` is the exact block text, `info` the rest of the fence line (empty when there is none), `index` the block's place among the listed blocks of that message, from zero, and `createdAt` the message's Gateway time as an ISO 8601 string (absent if the Gateway gave none). `reason` is `'message'` once per block of a finished agent message, loaded history included, and never for a reply still being written; and `'toggle'` when the person taps the card's button. "Once" is per lifetime: a new `ready` lifetime hands loaded messages over again. Older history loaded later arrives later, so order by `createdAt`, not by arrival.
+One event per link, once for each finished agent message, loaded history included, never for a reply still being written. `href` is the link as rendered, `text` its visible text, `index` its place among the listed links of that message, from zero, and `createdAt` the message's Gateway time as an ISO 8601 string (absent if the Gateway gave none), so the host can tell new from old. "Once" is per lifetime: a new `ready` lifetime hands loaded messages over again. Loaded messages go oldest first; older history fetched later arrives later.
 
-**Host to Chat.**
-
-```ts
-window.__TIGHTBEAM_CHAT_COMMAND__({
-  type: 'host-block-state', lifetimeId, sessionKey, messageId, index,
-  state: 'shown' /* or 'hidden' */, error: 'optional text',
-});
-```
-
-It sets the card's button (Hide when shown, Show when hidden) and shows `error` under the name; a later state without `error` clears it. Chat ignores a state for another lifetime or conversation. Until the host sends one, the button says Show.
-
-**Folded blocks.** In the person's own messages, a block in a `foldBlocks` language is one small line with the block's name that opens to show the text. The message itself is unchanged: Retry, Edit and resend and copy carry the full text.
+**Folded blocks.** In the person's own messages, a block in a `foldBlocks` language is one small line with the fence line's name (the language when there is none) that opens to show the text. The message itself is unchanged: Retry, Edit and resend and copy carry the full text.
 
 ## Agent model
 
