@@ -84,3 +84,22 @@ export function hostLinks(markdown: string, schemes: readonly string[]): readonl
   visit(processor.runSync(processor.parse(linkBareTunerUrls(markdown))) as unknown as RenderedNode);
   return links;
 }
+
+interface FenceNode extends SyntaxNode {
+  readonly lang?: string | null;
+  readonly meta?: string | null;
+}
+
+/** Plain text with each block in these fence languages written as its one-line name, for previews. */
+export function foldedText(markdown: string, languages: readonly string[]): string {
+  if (!languages.some(language => markdown.includes(language))) return markdown;
+  const folds: { start: number; end: number; name: string }[] = [];
+  const visit = (node: FenceNode): void => {
+    if (node.type === 'code' && node.lang && languages.includes(node.lang) && node.position) {
+      folds.push({ start: node.position.start.offset!, end: node.position.end.offset!, name: node.meta || node.lang });
+    }
+    node.children?.forEach(visit);
+  };
+  visit(processor.parse(markdown) as FenceNode);
+  return folds.reduceRight((text, { start, end, name }) => text.slice(0, start) + name + text.slice(end), markdown);
+}

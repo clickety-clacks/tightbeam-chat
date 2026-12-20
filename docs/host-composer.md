@@ -296,7 +296,7 @@ window.__TIGHTBEAM_CHAT_HOST__ = {
 
 One event per link, once for each finished agent message, loaded history included, never for a reply still being written. `href` is the link as rendered, `text` its visible text, `index` its place among the listed links of that message, from zero, and `createdAt` the message's Gateway time as an ISO 8601 string (absent if the Gateway gave none), so the host can tell new from old. "Once" is per lifetime: a new `ready` lifetime hands loaded messages over again. Loaded messages go oldest first; older history fetched later arrives later.
 
-**Folded blocks.** In the person's own messages, a block in a `foldBlocks` language is one small line with the fence line's name (the language when there is none) that opens to show the text. The message itself is unchanged: Retry, Edit and resend and copy carry the full text.
+**Folded blocks.** In the person's own messages, a block in a `foldBlocks` language is one small line with the fence line's name (the language when there is none) that opens to show the text. The latest-prompt preview shows the same name in place of the block. The message itself is unchanged: Retry, Edit and resend and copy carry the full text.
 
 ## Agent model
 
