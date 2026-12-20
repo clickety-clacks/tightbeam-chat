@@ -9,7 +9,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, t
 import remarkGfm from 'remark-gfm';
 import { AttachmentPreparationError } from './types';
 import { highlightRecognizedCode } from './markdownHighlight';
-import { linkBareTunerUrls, tunerUrl } from './hostLinks';
+import { foldedText, linkBareTunerUrls, tunerUrl } from './hostLinks';
 import type { AttachmentInput, AttachmentReference, ChatRuntime, CanonicalMessage, CanonicalTransition, ToolCallRecord, ToolCallIndex, ConversationRecord, LocalSend, RuntimeState, TightbeamAdapter, TurnProvenance } from './types';
 import type { RoleModelChoice, SessionControlRequest, SessionControlResult, SessionModelChoiceStatus,
   SessionModelChoiceTransport } from './types';
@@ -3329,7 +3329,9 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     return rows;
   }, [timeline]);
   reading.setMessageRows(messageRows);
-  const promptCandidates = useMemo(() => userPrompts(timeline), [timeline]);
+  // The preview strips show plain text, so the host's folded blocks are named there too.
+  const promptCandidates = useMemo(() => userPrompts(timeline)
+    .map(prompt => ({ ...prompt, content: foldedText(prompt.content, host.foldLanguages) })), [timeline, host.foldLanguages]);
   const thumbsRef = useRef<ReadonlyMap<string, Thumb>>(new Map());
   // The same map until a thumb changes, so a reply being written doesn't redraw every row.
   const thumbs = useMemo(() => {
