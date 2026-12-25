@@ -1,5 +1,23 @@
 [
   {
+    "version": "v0.1.163",
+    "items": [
+      {
+        "title": "Tuner links to another conversation switch in place",
+        "description": "In Tuner on the web, tapping a link in a message that points to another conversation in the same Tuner now opens it in the same tab instead of a new one."
+      },
+      {
+        "title": "Tuner says when a link does not match",
+        "description": "A Tuner link to an agent that is no longer active now says so, and a link naming a different Gateway than this Chat is set up for says so instead of quietly opening the usual one."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.162",
     "items": [
       {
