@@ -147,6 +147,7 @@ async function openBrowser(name) {
   };
   await call('Page.enable');
   const page = {
+    devtools: `http://127.0.0.1:${port}`,
     evaluate,
     call,
     on(method, listener) {
@@ -536,7 +537,12 @@ try {
     await until(async () => !(await row(page, 'Agents', 'Fresh helper')), 30_000, 'a retired agent disappears');
     await until(() => page.evaluate(`!document.querySelector('.tuner-chat textarea') && !!document.querySelector('.tuner-empty') &&
       !new URLSearchParams(location.search).has('session')`), 10_000, 'retiring the agent on screen closes its conversation');
+    // The page says why the conversation closed, naming the agent as the list did, and the notice can be dismissed.
+    await until(() => page.evaluate(`document.querySelector('.tuner-notice')?.textContent === 'Fresh helper is no longer active.'`),
+      5_000, 'a notice names the retired agent');
     await page.shot('retired-on-screen-closed-light');
+    await page.click('.tuner-notice-dismiss');
+    await until(() => page.evaluate(`!document.querySelector('.tuner-notice')`), 5_000, 'the notice dismisses');
   });
 
   await step('dismiss-and-remove', page, async () => {
@@ -572,6 +578,72 @@ try {
     await until(() => page.evaluate(`document.querySelector('.tuner')?.classList.contains('tuner-sidebar-closed')`), 10_000, 'still hidden after reload');
     await page.shot('desktop-sidebar-hidden-light');
     await page.click('.tuner-chrome button[aria-label="Show agents"]');
+  });
+
+  // Links to Tuner: a link for another Gateway or to an agent that is gone says so on the page, and a link
+  // to this Chat's Tuner in a message switches the conversation in place instead of opening a tab.
+  await step('tuner-links', page, async () => {
+    const notices = () => page.evaluate(`[...document.querySelectorAll('.tuner-notice')].map(n => n.textContent)`);
+    const composerFor = agent => until(() => page.evaluate(`document.querySelector('.tb-chat textarea')?.getAttribute('aria-label') === ${JSON.stringify(`Message to ${agent}`)}`),
+      30_000, `the composer for ${agent}`);
+    const link = key => `${CHAT}/tuner?session=${encodeURIComponent(key)}`;
+
+    // A link naming another Gateway says so; one naming this Chat's own Gateway does not.
+    await page.go(`${CHAT}/tuner?gateway=${encodeURIComponent('http://127.0.0.1:25999')}&session=${encodeURIComponent(sessions.coordinator)}`);
+    await until(async () => (await notices()).some(text => text.includes('another Gateway') && text.includes('127.0.0.1:25999') && text.includes(GATEWAY)),
+      15_000, 'a notice for a link to another Gateway');
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'the configured Gateway still opens the conversation');
+    await page.shot('link-other-gateway-light');
+    await page.click('.tuner-notice-dismiss');
+    await until(async () => (await notices()).length === 0, 5_000, 'the Gateway notice dismisses');
+    await page.go(`${CHAT}/tuner?gateway=${encodeURIComponent(GATEWAY)}&session=${encodeURIComponent(sessions.coordinator)}`);
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'Connected');
+    await delay(1000);
+    if ((await notices()).length) throw new Error(`a link to this Gateway showed a notice: ${(await notices()).join(' | ')}`);
+
+    // A link to an agent that is no longer in the list says so, and opens no conversation.
+    sessions.gone = await spawnAgent('Short-lived helper', 'test:gone', 'tuner-gone', 'test:coord');
+    await asOwner('retire', '--session', sessions.gone);
+    await page.go(link(sessions.gone));
+    await until(async () => (await notices()).some(text => text.includes(sessions.gone) && text.endsWith('is no longer active.')),
+      30_000, 'a notice for a link to an agent that is gone');
+    await until(() => page.evaluate(`!!document.querySelector('.tuner-empty') && !new URLSearchParams(location.search).has('session')`),
+      10_000, 'no conversation opens for it');
+    await page.shot('link-inactive-agent-light');
+
+    // A same-Chat Tuner link in a message switches in place: no navigation, no new tab.
+    await page.go(link(sessions.coordinator));
+    await composerFor('Release coordinator');
+    await send(page, `see ${link(sessions.docs)}`);
+    const anchor = href => `[...document.querySelectorAll('[role=log] a')].find(a => a.href === ${JSON.stringify(href)})`;
+    await until(() => page.evaluate(`!!(${anchor(link(sessions.docs))})`), 30_000, 'the link in the message');
+    await page.evaluate(`window.__stillHere = true`);
+    const tabs = async () => (await (await fetch(`${page.devtools}/json/list`)).json()).filter(item => item.type === 'page').length;
+    const tabsBefore = await tabs();
+    // A modified click keeps the browser's own behavior: this conversation stays.
+    await page.evaluate(`${anchor(link(sessions.docs))}.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))`);
+    await delay(1000);
+    if (!(await page.evaluate(`document.querySelector('.tb-chat textarea')?.getAttribute('aria-label') === 'Message to Release coordinator'`))) {
+      throw new Error('a ctrl-click switched the conversation in place');
+    }
+    // A plain click switches the conversation here.
+    await page.evaluate(`${anchor(link(sessions.docs))}.click()`);
+    await composerFor('Docs writer');
+    await until(() => page.evaluate(`new URLSearchParams(location.search).get('session') === ${JSON.stringify(sessions.docs)}`), 5_000, 'the address follows');
+    if (!(await page.evaluate(`window.__stillHere === true`))) throw new Error('the page was reloaded by the link');
+    if (await tabs() !== tabsBefore + 1) throw new Error(`the plain click opened a tab or window (${tabsBefore} -> ${await tabs()}); only the ctrl-click should have`);
+    if ((await notices()).length) throw new Error(`switching in place showed a notice: ${(await notices()).join(' | ')}`);
+    await page.shot('link-in-place-light');
+
+    // An in-place link to an agent that is gone says so, as opening it from the address bar does.
+    await page.go(link(sessions.coordinator));
+    await composerFor('Release coordinator');
+    await send(page, `and ${link(sessions.gone)}`);
+    await until(() => page.evaluate(`!!(${anchor(link(sessions.gone))})`), 30_000, 'the link to the retired agent in the message');
+    await page.evaluate(`${anchor(link(sessions.gone))}.click()`);
+    await until(async () => (await notices()).some(text => text.includes(sessions.gone) && text.endsWith('is no longer active.')),
+      30_000, 'a notice for an in-place link to an agent that is gone');
+    await until(() => page.evaluate(`!!document.querySelector('.tuner-empty')`), 10_000, 'its conversation closes');
   });
 
   // What the Apple app reads besides the routes the page uses. Provider accounts may be off on this Gateway.
