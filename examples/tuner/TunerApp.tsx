@@ -27,8 +27,8 @@ function tunerLinkSession(url: URL): string | undefined {
 }
 
 /** The link's `gateway` when it names one other than the Gateway this Chat is configured with. */
-function otherGatewayFromLocation(configured: string): string | undefined {
-  const values = new URLSearchParams(window.location.search).getAll('gateway');
+function otherGateway(params: URLSearchParams, configured: string): string | undefined {
+  const values = params.getAll('gateway');
   const other = values.find(value => canonicalGateway(value) !== configured);
   return other === undefined ? undefined : canonicalGateway(other) ?? other;
 }
@@ -79,7 +79,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
   const [spotlightOpen, setSpotlightOpen] = useState(() => !selectedFromLocation() && !window.matchMedia(NARROW_QUERY).matches);
   const [archetypeMenuOpen, setArchetypeMenuOpen] = useState(false);
   // What the page says about its link: a Gateway other than this Chat's, an agent no longer active.
-  const [otherGateway, setOtherGateway] = useState(() => otherGatewayFromLocation(configured.gateway));
+  const [linkGateway, setLinkGateway] = useState(() => otherGateway(new URLSearchParams(window.location.search), configured.gateway));
   const [inactive, setInactive] = useState<string>();
   const filterInput = useRef<HTMLInputElement>(null);
   const repliesRef = useRef(replies);
@@ -264,6 +264,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
   const select = useCallback((key: string, history: 'push' | 'none' = 'push') => {
     setSelected(key);
     setInactive(undefined);
+    setLinkGateway(undefined);
     setRecent(list => [key, ...list.filter(item => item !== key)]);
     setDrawerOpen(false);
     setSpotlightOpen(false);
@@ -274,10 +275,15 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
     }
   }, []);
   useEffect(() => {
-    const pop = () => { const key = selectedFromLocation(); setSelected(key); if (key) setRecent(list => [key, ...list.filter(item => item !== key)]); };
+    const pop = () => {
+      const key = selectedFromLocation();
+      setSelected(key);
+      setInactive(undefined);
+      setLinkGateway(otherGateway(new URLSearchParams(window.location.search), configured.gateway));       if (key) setRecent(list => [key, ...list.filter(item => item !== key)]);
+    };
     window.addEventListener('popstate', pop);
     return () => window.removeEventListener('popstate', pop);
-  }, []);
+  }, [configured.gateway]);
   useEffect(() => { if (selected) setRecent(list => list[0] === selected ? list : [selected, ...list.filter(item => item !== selected)]); }, []);
 
   // A Tuner link of this Chat in a message switches the conversation here, as the sidebar does; an
@@ -286,9 +292,11 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
     const key = tunerLinkSession(url);
     if (key === undefined) return false;
     select(key);
+    // A link naming another Gateway says so, as it does when the page opens with it.
+    setLinkGateway(otherGateway(url.searchParams, configured.gateway));
     if (!agentsRef.current.some(agent => agent.sessionKey === key)) refreshRoster();
     return true;
-  }, [select, refreshRoster]);
+  }, [select, refreshRoster, configured.gateway]);
 
   const toggleSidebar = useCallback(() => {
     if (window.matchMedia(NARROW_QUERY).matches) setDrawerOpen(open => !open);
@@ -436,12 +444,13 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
         </button>
       </div>
-      {(otherGateway !== undefined || inactive !== undefined) && <div className="tuner-notices">
-        {otherGateway !== undefined && <Notice onDismiss={() => setOtherGateway(undefined)}>
-          This link is for another Gateway, {otherGateway}. Tuner shows the agents of this Chat’s Gateway, {configured.gateway}.
+      {/* One live region stays mounted, so a notice that appears later is announced. */}
+      <div className="tuner-notices" role="status" aria-live="polite">
+        {linkGateway !== undefined && <Notice onDismiss={() => setLinkGateway(undefined)}>
+          This link is for another Gateway, {linkGateway}. Tuner shows the agents of this Chat’s Gateway, {configured.gateway}.
         </Notice>}
         {inactive !== undefined && <Notice onDismiss={() => setInactive(undefined)}>{inactive} is no longer active.</Notice>}
-      </div>}
+      </div>
       {target ? <ChatPane target={target} observer={observer} connectionDetails={connectionDetails} onWebLinkClick={onWebLinkClick} />
         : <div className="tuner-empty"><p>Choose an agent to open its conversation.</p></div>}
     </main>
@@ -454,7 +463,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
 const incompleteMessage = (count: number) => `Incomplete roster: ${count} unreadable ${count === 1 ? 'entry' : 'entries'}.`;
 
 function Notice({ children, onDismiss }: { readonly children: ReactNode; readonly onDismiss: () => void }) {
-  return <div className="tuner-notice" role="status">
+  return <div className="tuner-notice">
     <p>{children}</p>
     <button type="button" className="tuner-notice-dismiss" aria-label="Dismiss" onClick={onDismiss}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" /></svg>

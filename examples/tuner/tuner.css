@@ -161,8 +161,8 @@
 .tuner-unread { width: .55rem; height: .55rem; border-radius: 50%; background: var(--tuner-moss); animation: tuner-pop .2s ease-out; }
 
 /* The conversation fills its pane; the chrome floats over it and the transcript scrolls underneath. */
-.tuner-chat { position: relative; flex: 1; min-width: 0; min-height: 0; }
-.tuner-chat > .tb-chat { height: 100%; }
+.tuner-chat { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.tuner-chat > .tb-chat { flex: 1; min-height: 0; }
 .tuner-chrome {
   position: absolute; z-index: 10; top: max(.75rem, env(safe-area-inset-top)); left: max(.75rem, env(safe-area-inset-left));
   display: flex; gap: .4rem;
@@ -176,7 +176,7 @@
 }
 .tuner-glass-button svg { width: 1.2rem; height: 1.2rem; }
 .tuner-glass-button:active { transform: scale(.94); }
-.tuner-empty { display: grid; place-content: center; height: 100%; padding: 2rem; color: var(--tuner-secondary); text-align: center;
+.tuner-empty { display: grid; place-content: center; flex: 1; min-height: 0; padding: 2rem; color: var(--tuner-secondary); text-align: center;
   background: linear-gradient(180deg, var(--tb-chat-background), var(--tb-chat-background-end)); }
 .tuner-detail-harness { display: inline-flex; align-items: center; gap: .35rem; }
 
@@ -220,14 +220,14 @@
 .tuner-spotlight .tuner-incomplete { margin: 0; padding: .5rem .8rem; border-top: 1px solid var(--tuner-border); }
 .tuner-spotlight-none { display: flex; align-items: center; gap: .55rem; }
 
-/* What the page says about the link it was opened with, over the top of the conversation. */
-.tuner-notices {
-  position: absolute; z-index: 20; top: max(.75rem, env(safe-area-inset-top)); left: 7rem; right: .75rem;
-  display: flex; flex-direction: column; align-items: center; gap: .4rem; pointer-events: none;
+/* What the page says about the link it was opened with: a row above the conversation, in flow, so it covers nothing. */
+.tuner-notices { flex: none; display: flex; flex-direction: column; align-items: center; gap: .4rem; }
+.tuner-notices:not(:empty) { padding: max(.75rem, env(safe-area-inset-top)) .75rem .5rem 7rem; }
+.tuner-narrow .tuner-notices:not(:empty) { padding-left: 6rem; }
+/* With the agent drawer open on a narrow screen, where the conversation is behind the scrim, they sit at the bottom over the drawer. */
+.tuner-narrow.tuner-sidebar-open .tuner-notices:not(:empty) {
+  position: absolute; z-index: 25; bottom: max(.75rem, env(safe-area-inset-bottom)); left: .75rem; right: .75rem; padding: 0;
 }
-.tuner-narrow .tuner-notices { left: 6rem; }
-/* With the agent drawer open on a narrow screen they sit at the bottom, over the drawer. */
-.tuner-narrow.tuner-sidebar-open .tuner-notices { z-index: 25; top: auto; bottom: max(.75rem, env(safe-area-inset-bottom)); left: .75rem; }
 .tuner-notice {
   display: flex; align-items: center; gap: .5rem; max-width: 36rem; padding: .5rem .5rem .5rem .9rem; pointer-events: auto;
   border: 1px solid var(--tb-chat-glass-edge, var(--tuner-border)); border-radius: 14px; background: var(--tuner-glass);
