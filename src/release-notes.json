@@ -1,5 +1,20 @@
 [
   {
+    "version": "v0.1.162",
+    "items": [
+      {
+        "title": "No visible changes",
+        "description": "Chat looks and works as it did in v0.1.161. Installing and updating Chat no longer depends on GitHub's limit on unauthenticated requests, which could make a new install fail. Installed copies benefit from the update after this one."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none",
+    "breakingChangesReview": {"reviewer": "reviewer:chat-162", "commit": "4cf84dc45552c5d7f64b831ea08d38c66a92c505", "result": "confirmed"}
+  },
+  {
     "version": "v0.1.161",
     "items": [
       {
