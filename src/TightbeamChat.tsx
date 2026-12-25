@@ -94,6 +94,12 @@ export interface TightbeamChatProps {
    * default) or 'tuner-web' for Tuner on the web. A page with a native host always shows 'chat'.
    */
   readonly releaseNotesPlatform?: ReleaseNotesPlatform;
+  /**
+   * Offered each plain click (primary button, no modifier key) on a web link in a message, with the
+   * link's address resolved against the page. Return true to take the click: Chat then keeps the
+   * browser from opening the link. Otherwise, and for every other click, the link opens in a new tab.
+   */
+  readonly onWebLinkClick?: (url: URL) => boolean;
   /** Change when the host changes principal or transport lifetime. */
   readonly identityKey?: string;
   readonly renderMessage?: (record: ConversationRecord, context: RenderContext) => ReactNode | undefined;
@@ -729,8 +735,10 @@ function formatVisibleMarkdownIds(linkItems = false) {
 const markdownRehypePlugins = [formatVisibleMarkdownIds, highlightRecognizedCode];
 const workItemMarkdownPlugins = [() => formatVisibleMarkdownIds(true), highlightRecognizedCode];
 const WorkItemLinkContext = createContext<((id: string, trigger: HTMLElement) => void) | undefined>(undefined);
+const WebLinkClickContext = createContext<((url: URL) => boolean) | undefined>(undefined);
 const MessageLink: NonNullable<Components['a']> = ({ node, href, children, ...props }) => {
   const open = useContext(WorkItemLinkContext);
+  const onWebLinkClick = useContext(WebLinkClickContext);
   const id = node?.properties.dataWorkItemId;
   if (open && typeof id === 'string') {
     return <a href={href} aria-haspopup="dialog" onClick={(event) => {
@@ -740,7 +748,13 @@ const MessageLink: NonNullable<Components['a']> = ({ node, href, children, ...pr
   }
   // A tuner link is an ordinary navigation, which the host catches.
   if (href && tunerUrl.test(href)) return <a {...props} href={href}>{children}</a>;
-  return <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
+  return <a {...props} href={href} target="_blank" rel="noreferrer noopener" onClick={onWebLinkClick ? (event) => {
+    // A modified or non-primary click keeps the browser's own behavior.
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    let url: URL;
+    try { url = new URL(event.currentTarget.href); } catch { return; }
+    if (onWebLinkClick(url)) event.preventDefault();
+  } : undefined}>{children}</a>;
 };
 const markdownUrlTransform: UrlTransform = (url, key) =>
   key === 'href' && tunerUrl.test(url) ? url : defaultUrlTransform(url);
@@ -4361,7 +4375,7 @@ function detailRows(own: readonly ConnectionDetailRow[], host: readonly Connecti
 /** One host-selected session. Changing selection/identity disposes the old runtime. */
 export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage, className,
   configuredConversationHref, submitterAttributionEnabled, personLinkTarget, sessionNotFoundText, scrollPinnedPrompts,
-  longPromptClamp, connectionDetails, releaseNotesPlatform }: TightbeamChatProps) {
+  longPromptClamp, connectionDetails, releaseNotesPlatform, onWebLinkClick }: TightbeamChatProps) {
   const key = `${sessionKey}\u0000${identityKey || ''}`;
   const recoverySnapshot = useRef<ChatRecoverySnapshot>({ key, draft: '', editRevision: 0,
     submittedRevisions: new Map(), scrollTop: 0, followLatest: true, hasReadingPosition: false });
@@ -4411,7 +4425,7 @@ export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage,
       <span>The conversation could not be displayed. Its history is still available.</span>
       <button type="button" onClick={retry}>Reconnect and try again</button>
     </div>
-  </section>}>
+  </section>}><WebLinkClickContext.Provider value={onWebLinkClick}>
     <ChatBody key={key} runtime={opened.runtime} renderMessage={renderMessage}
       className={className} hostBridge={hostBridge} configuredConversationHref={configuredConversationHref}
       submitterAttributionEnabled={submitterAttributionEnabled} personLinkTarget={personLinkTarget}
@@ -4421,5 +4435,5 @@ export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage,
       activitySummaries={adapter.activitySummaries} recoverySnapshot={recoverySnapshot.current}
       sessionModelChoice={adapter.sessionModelChoice} connectionDetails={connectionDetails}
       releaseNotesPlatform={releaseNotesPlatform} />
-  </TranscriptRenderBoundary>;
+  </WebLinkClickContext.Provider></TranscriptRenderBoundary>;
 }

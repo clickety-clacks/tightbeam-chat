@@ -40,10 +40,11 @@ function tunerAdapter(target: ChatTarget, observer: { current: ChatObserver }): 
   };
 }
 
-export function ChatPane({ target, observer, connectionDetails }: {
+export function ChatPane({ target, observer, connectionDetails, onWebLinkClick }: {
   readonly target: ChatTarget;
   readonly observer: ChatObserver;
   readonly connectionDetails?: readonly ConnectionDetailRow[];
+  readonly onWebLinkClick?: (url: URL) => boolean;
 }) {
   const observerRef = useRef(observer);
   useEffect(() => { observerRef.current = observer; }, [observer]);
@@ -54,5 +55,5 @@ export function ChatPane({ target, observer, connectionDetails }: {
     submitterAttributionEnabled
     scrollPinnedPrompts={target.scrollPinnedPromptsEnabled === true}
     longPromptClamp={target.longPromptClampEnabled === true}
-    connectionDetails={connectionDetails} releaseNotesPlatform="tuner-web" />;
+    connectionDetails={connectionDetails} releaseNotesPlatform="tuner-web" onWebLinkClick={onWebLinkClick} />;
 }
