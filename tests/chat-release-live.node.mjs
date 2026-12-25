@@ -9,10 +9,9 @@ import test from 'node:test';
 import { installChatRelease } from '../scripts/chat-release-updater.mjs';
 import { updateToLatestChatRelease } from '../scripts/chat-release-watch.mjs';
 
-// The newest published release whose provenance needs no release statements, so verifying it needs
-// nothing but github.com. Later releases carry their statements in their provenance from the first
-// release packaged with them; until one is published, the latest still reads them from the API.
-const TAG = 'v0.1.114';
+// The first release that carries its release statements in its provenance, so that installing it needs
+// nothing but github.com. Earlier ones, back to v0.1.115, read them from the API.
+const TAG = 'v0.1.162';
 
 function recordingFetch() {
   const hosts = [];
