@@ -635,6 +635,20 @@ try {
     if ((await notices()).length) throw new Error(`switching in place showed a notice: ${(await notices()).join(' | ')}`);
     await page.shot('link-in-place-light');
 
+    // An in-place link naming another Gateway says so, as opening it from the address bar does; Back clears it.
+    await page.go(link(sessions.coordinator));
+    await composerFor('Release coordinator');
+    const foreign = `${link(sessions.docs)}&gateway=${encodeURIComponent('http://127.0.0.1:25999')}`;
+    await send(page, `from elsewhere ${foreign}`);
+    await until(() => page.evaluate(`!!(${anchor(foreign)})`), 30_000, 'the link naming another Gateway in the message');
+    await page.evaluate(`${anchor(foreign)}.click()`);
+    await composerFor('Docs writer');
+    await until(async () => (await notices()).some(text => text.includes('another Gateway') && text.includes('127.0.0.1:25999')),
+      10_000, 'a notice for an in-place link naming another Gateway');
+    await page.evaluate(`history.back()`);
+    await composerFor('Release coordinator');
+    await until(async () => (await notices()).length === 0, 10_000, 'Back clears the Gateway notice');
+
     // An in-place link to an agent that is gone says so, as opening it from the address bar does.
     await page.go(link(sessions.coordinator));
     await composerFor('Release coordinator');
@@ -644,6 +658,13 @@ try {
     await until(async () => (await notices()).some(text => text.includes(sessions.gone) && text.endsWith('is no longer active.')),
       30_000, 'a notice for an in-place link to an agent that is gone');
     await until(() => page.evaluate(`!!document.querySelector('.tuner-empty')`), 10_000, 'its conversation closes');
+    await page.evaluate(`history.back()`);
+    await composerFor('Release coordinator');
+    await until(async () => (await notices()).length === 0, 10_000, 'Back clears the no-longer-active notice');
+    // One live region stays mounted, so a notice that appears later is announced.
+    if (await page.evaluate(`(() => { const r = document.querySelector('.tuner-notices'); return !(r && r.getAttribute('role') === 'status' && r.getAttribute('aria-live') === 'polite'); })()`)) {
+      throw new Error('the notices live region is missing');
+    }
   });
 
   // What the Apple app reads besides the routes the page uses. Provider accounts may be off on this Gateway.
