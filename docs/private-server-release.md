@@ -6,7 +6,7 @@ A `vMAJOR.MINOR.PATCH` tag runs the Chat checks, builds the browser application 
 
 - `tightbeam-chat-<tag>.tar.gz`, with the browser assets, persistent server, checksum-verifying updater, hourly release watcher, Chat service and watcher units, license and dependency notices;
 - `SHA256SUMS`, which records the bundle checksum; and
-- `release-provenance.json`, which records the tag, exact source commit, asset name, checksum and build tool versions.
+- `release-provenance.json`, which records the tag, exact source commit, asset name, checksum, build tool versions and the two release statements.
 
 The packaged `release.json` records supported Gateway versions. `GET /__chat/version` returns that compatibility list alongside the Chat tag and source commit.
 
@@ -113,6 +113,8 @@ node ~/.local/share/tightbeam-chat/current/bin/update-chat-release.mjs rollback
 ```
 
 The updater accepts only a published Chat release with the exact requested version tag, one matching server archive, a matching checksum, and provenance whose source commit resolves from that GitHub tag. It stages a verified version under `~/.local/share/tightbeam-chat/releases`, atomically switches the `current` pointer, restarts only the Chat user service and checks the served tag and source commit. If staging, restart or the served-version check fails, it restores the prior Chat pointer and restarts that version. The first release containing the watcher installs a user-level hourly timer after Chat health passes; later releases keep its existing enabled or disabled state.
+
+The updater and watcher read releases, tags and downloads from `github.com`, not `api.github.com`, whose limit on unauthenticated requests is shared by everyone on one network address. Only installing a release from before `release-provenance.json` carried the release statements (v0.1.115 to v0.1.161) still looks up its release record there.
 
 The watcher looks up the latest published stable Chat tag and delegates installation to the same checksum- and provenance-verifying updater. A failed activation that restores the prior release is held so the timer does not repeatedly activate the same failed tag; a newer release or an explicit operator retry remains available. Rolling back to a release without the watcher disables and removes its timer and service units. The explicit rollback command switches to the last verified Chat version and checks its served identity.
 

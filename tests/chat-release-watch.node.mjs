@@ -7,20 +7,14 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { updateToLatestChatRelease } from '../scripts/chat-release-watch.mjs';
 
-const LATEST_URL = 'https://api.github.com/repos/clickety-clacks/tightbeam-chat/releases/latest';
+const LATEST_URL = 'https://github.com/clickety-clacks/tightbeam-chat/releases/latest';
 
-function release(tag, overrides = {}) {
-  return {
-    tag_name: tag,
-    draft: false,
-    prerelease: false,
-    published_at: '2026-10-16T00:00:00Z',
-    ...overrides,
-  };
-}
-
-function response(body, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+// GitHub's answer for the latest published stable release: a redirect to its page.
+function latest(tag) {
+  return new Response(null, {
+    status: 302,
+    headers: { location: `https://github.com/clickety-clacks/tightbeam-chat/releases/tag/${tag}` },
+  });
 }
 
 async function installedHome(tag = 'v0.1.1', previousTag) {
@@ -46,14 +40,14 @@ test('routes a newer published tag through the existing checksum-verifying updat
     homeDir,
     fetchImpl: async (url, options) => {
       requests.push({ url, options });
-      return response(release('v0.1.2'));
+      return latest('v0.1.2');
     },
     runUpdater: async (...args) => invocations.push(args),
   });
 
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, LATEST_URL);
-  assert.equal(requests[0].options.redirect, 'error');
+  assert.equal(requests[0].options.redirect, 'manual');
   assert.equal(requests[0].options.headers.authorization, undefined);
   assert.deepEqual(invocations, [[
     process.execPath,
@@ -76,7 +70,7 @@ test('does not reinstall the current release or downgrade to an older published 
     let invoked = false;
     const result = await updateToLatestChatRelease({
       homeDir,
-      fetchImpl: async () => response(release(tag)),
+      fetchImpl: async () => latest(tag),
       runUpdater: async () => { invoked = true; },
     });
     assert.equal(invoked, false);
@@ -84,32 +78,22 @@ test('does not reinstall the current release or downgrade to an older published 
   }
 });
 
-test('refuses unpublished, prerelease, malformed, or failed latest-release lookups without invoking the updater', async () => {
-  const scenarios = [
-    { body: release('v0.1.2', { draft: true }) },
-    { body: release('v0.1.2', { prerelease: true }) },
-    { body: release('branch-name') },
-    { body: release('v0.1.2', { published_at: '' }) },
-  ];
-  for (const scenario of scenarios) {
+test('refuses a missing, malformed, or failed latest-release lookup without invoking the updater', async () => {
+  for (const [answer, error] of [
+    // With no published stable release, GitHub redirects to the release list.
+    [new Response(null, { status: 302, headers: { location: 'https://github.com/clickety-clacks/tightbeam-chat/releases' } }), /valid version tag/],
+    [latest('branch-name'), /valid version tag/],
+    [new Response('', { status: 503 }), /HTTP 503/],
+  ]) {
     const homeDir = await installedHome();
     let invoked = false;
     await assert.rejects(updateToLatestChatRelease({
       homeDir,
-      fetchImpl: async () => response(scenario.body),
+      fetchImpl: async () => answer,
       runUpdater: async () => { invoked = true; },
-    }));
+    }), error);
     assert.equal(invoked, false);
   }
-
-  const homeDir = await installedHome();
-  let invoked = false;
-  await assert.rejects(updateToLatestChatRelease({
-    homeDir,
-    fetchImpl: async () => response({}, 503),
-    runUpdater: async () => { invoked = true; },
-  }), /HTTP 503/);
-  assert.equal(invoked, false);
 });
 
 test('fails closed if the installed Chat release identity is unavailable or invalid', async () => {
@@ -117,7 +101,7 @@ test('fails closed if the installed Chat release identity is unavailable or inva
   let invoked = false;
   await assert.rejects(updateToLatestChatRelease({
     homeDir,
-    fetchImpl: async () => response(release('v0.1.2')),
+    fetchImpl: async () => latest('v0.1.2'),
     runUpdater: async () => { invoked = true; },
   }), /identity is unavailable/);
   assert.equal(invoked, false);
@@ -125,7 +109,7 @@ test('fails closed if the installed Chat release identity is unavailable or inva
   const invalidHome = await installedHome('latest');
   await assert.rejects(updateToLatestChatRelease({
     homeDir: invalidHome,
-    fetchImpl: async () => response(release('v0.1.2')),
+    fetchImpl: async () => latest('v0.1.2'),
     runUpdater: async () => { invoked = true; },
   }), /identity is invalid/);
   assert.equal(invoked, false);
@@ -148,7 +132,7 @@ test('holds an activation-failed tag on the next poll while leaving a newer rele
 
   await assert.rejects(updateToLatestChatRelease({
     homeDir,
-    fetchImpl: async () => response(release('v0.1.2')),
+    fetchImpl: async () => latest('v0.1.2'),
   }), /prior Chat version was restored/);
 
   assert.equal(await fs.readFile(failedTagPath, 'utf8'), 'v0.1.2\n');
@@ -156,7 +140,7 @@ test('holds an activation-failed tag on the next poll while leaving a newer rele
 
   const held = await updateToLatestChatRelease({
     homeDir,
-    fetchImpl: async () => response(release('v0.1.2')),
+    fetchImpl: async () => latest('v0.1.2'),
   });
   assert.deepEqual(held, { action: 'failed-release-held', installedTag: 'v0.1.1', latestTag: 'v0.1.2' });
   assert.equal((await fs.readFile(attemptsPath, 'utf8')).trim().split('\n').length, 1);
@@ -164,7 +148,7 @@ test('holds an activation-failed tag on the next poll while leaving a newer rele
 
   const newer = await updateToLatestChatRelease({
     homeDir,
-    fetchImpl: async () => response(release('v0.1.3')),
+    fetchImpl: async () => latest('v0.1.3'),
     runUpdater: async () => {
       updaterInvocations += 1;
       await fs.writeFile(identityPath, JSON.stringify({ tag: 'v0.1.3' }));
@@ -182,7 +166,7 @@ test('allows an explicit retry of the held published tag', async () => {
 
   await assert.rejects(updateToLatestChatRelease({
     homeDir,
-    fetchImpl: async () => response(release('v0.1.2')),
+    fetchImpl: async () => latest('v0.1.2'),
     runUpdater: async () => {
       updaterInvocations += 1;
       throw new Error('The prior Chat version was restored.');
@@ -191,7 +175,7 @@ test('allows an explicit retry of the held published tag', async () => {
 
   const retried = await updateToLatestChatRelease({
     homeDir,
-    fetchImpl: async () => response(release('v0.1.2')),
+    fetchImpl: async () => latest('v0.1.2'),
     retryFailed: true,
     runUpdater: async () => {
       updaterInvocations += 1;
@@ -208,7 +192,7 @@ test('does not hold a tag when the updater failure did not restore the prior rel
   let updaterInvocations = 0;
   const update = () => updateToLatestChatRelease({
     homeDir,
-    fetchImpl: async () => response(release('v0.1.2')),
+    fetchImpl: async () => latest('v0.1.2'),
     runUpdater: async () => {
       updaterInvocations += 1;
       throw new Error('Temporary download failure.');
@@ -242,7 +226,7 @@ test('runs the watcher when the service starts it through the current-release sy
       `globalThis.fetch = async (url) => {`,
       `  if (url !== ${JSON.stringify(LATEST_URL)}) throw new Error('Unexpected release URL.');`,
       `  writeFileSync(${JSON.stringify(fetchMarker)}, String(url));`,
-      "  return { ok: true, json: async () => ({ tag_name: 'v0.1.2', draft: false, prerelease: false, published_at: '2026-10-16T00:00:00Z' }) };",
+      `  return new Response(null, { status: 302, headers: { location: ${JSON.stringify(LATEST_URL.replace('/latest', '/tag/v0.1.2'))} } });`,
       '};',
     ].join('\n'));
 

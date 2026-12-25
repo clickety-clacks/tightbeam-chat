@@ -101,6 +101,8 @@ export async function packageChatRelease({
       npmVersion,
       asset: assetName,
       sha256: assetSha256,
+      // The updater reads these here, so installing needs no api.github.com lookup.
+      releaseStatements: statement.lines.filter(Boolean),
     };
     await fs.writeFile(path.join(outputDir, 'SHA256SUMS'), `${assetSha256}  ${assetName}\n`);
     await fs.writeFile(path.join(outputDir, 'release-provenance.json'), `${JSON.stringify(provenance, null, 2)}\n`);

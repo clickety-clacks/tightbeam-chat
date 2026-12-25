@@ -321,12 +321,6 @@ async function createBundleFixture(tag, sourceCommit, { noticeContent, includeEx
     prerelease: false,
     published_at: '2026-01-01T00:00:00Z',
     body: 'Compatible with Tightbeam: 0.1.16\n\nBreaking changes: none\n',
-    assets: [...assets.entries()].map(([name, bytes]) => ({
-      name,
-      size: bytes.length,
-      state: 'uploaded',
-      browser_download_url: `https://github.com/${CHAT_RELEASE_REPOSITORY}/releases/download/${tag}/${name}`,
-    })),
   };
   return { root, archivePath, assets, archiveBytes, provenance, release };
 }
@@ -357,17 +351,29 @@ async function createPackageSourceFixture(rootDir) {
   await fs.writeFile(page, '<main>Chat</main>');
 }
 
-function fixtureFetch(tag, sourceCommit, fixture, { corruptAsset, failAsset, absentRelease = false } = {}) {
+// GitHub's answer to git's own ref listing, in git's pkt-line form.
+function tagRefs(tag, commit) {
+  const line = text => `${(text.length + 4).toString(16).padStart(4, '0')}${text}`;
+  return `${line('# service=git-upload-pack\n')}0000${line(`${commit} HEAD\0symref=HEAD:refs/heads/main\n`)}` +
+    `${line(`${'9'.repeat(40)} refs/tags/${tag}0\n`)}${line(`${commit} refs/tags/${tag}\n`)}0000`;
+}
+
+function fixtureFetch(tag, sourceCommit, fixture, {
+  corruptAsset, failAsset, absentRelease = false, apiLimited = false, refs,
+} = {}) {
   return async (request) => {
     const url = new URL(request);
     const releaseUrl = `https://api.github.com/repos/${CHAT_RELEASE_REPOSITORY}/releases/tags/${tag}`;
-    const commitUrl = `https://api.github.com/repos/${CHAT_RELEASE_REPOSITORY}/commits/${tag}`;
+    if (absentRelease) return new Response('', { status: 404 });
     if (url.href === releaseUrl) {
-      if (absentRelease) return new Response('', { status: 404 });
+      if (apiLimited) return new Response('', { status: 403 });
       return new Response(JSON.stringify(fixture.release), { headers: { 'content-type': 'application/json' } });
     }
-    if (url.href === commitUrl) {
-      return new Response(JSON.stringify({ sha: sourceCommit }), { headers: { 'content-type': 'application/json' } });
+    if (url.href === `https://github.com/${CHAT_RELEASE_REPOSITORY}/info/refs?service=git-upload-pack`) {
+      return new Response(refs ?? tagRefs(tag, sourceCommit));
+    }
+    if (!url.href.startsWith(`https://github.com/${CHAT_RELEASE_REPOSITORY}/releases/download/${tag}/`)) {
+      return new Response('', { status: 404 });
     }
     const assetName = decodeURIComponent(url.pathname.split('/').at(-1));
     if (fixture.assets.has(assetName)) {
@@ -484,6 +490,25 @@ describe('Chat release packaging and updater', () => {
     await expect(fetchVerifiedChatRelease(tag, { fetchImpl })).resolves.toMatchObject({ provenance: { tag } });
   });
 
+  it('verifies a release while api.github.com refuses this network address', async () => {
+    const tag = 'v1.2.3';
+    const fixture = await createBundleFixture(tag, SOURCE_COMMIT);
+    const state = releaseStatements => new Map([...fixture.assets, ['release-provenance.json',
+      Buffer.from(JSON.stringify({ ...fixture.provenance, releaseStatements }))]]);
+    const verify = (releaseStatements, options) => fetchVerifiedChatRelease(tag, {
+      fetchImpl: fixtureFetch(tag, SOURCE_COMMIT, { ...fixture, assets: state(releaseStatements) }, { apiLimited: true, ...options }),
+    });
+    const statements = ['Compatible with Tightbeam: 0.1.17, 0.1.18', 'Breaking changes: none'];
+    await expect(verify(statements)).resolves.toMatchObject({ provenance: { tag } });
+    await expect(verify(statements.slice(0, 1))).rejects.toThrow(/does not end with its .*not installing it/);
+    // The tag must still name the commit in the provenance, also when it is an annotated tag.
+    const other = 'b'.repeat(40);
+    await expect(verify(statements, { refs: tagRefs(tag, other) })).rejects.toThrow(/does not match the tagged source commit/);
+    await expect(verify(statements, { refs: tagRefs('v1.2.4', SOURCE_COMMIT) })).rejects.toThrow(/does not match the tagged source commit/);
+    await expect(verify(statements, { refs: `${tagRefs(tag, other)}003f${SOURCE_COMMIT} refs/tags/${tag}^{}\n` }))
+      .resolves.toMatchObject({ provenance: { tag } });
+  });
+
   it('packages a tagged server with a checksum and exact source provenance', async () => {
     const rootDir = await temporaryDirectory('chat-package-source-');
     const notices = await fs.readFile(path.resolve('THIRD_PARTY_NOTICES.md'));
@@ -524,7 +549,10 @@ describe('Chat release packaging and updater', () => {
     expect(releaseNotes).toContain(`SHA-256: ${actualHash}`);
     expect(releaseNotes).toContain('\nCompatible with Tightbeam: 0.1.17, 0.1.18\n\nBreaking changes: none\n');
     expect(JSON.parse(await fs.readFile(path.join(outputDir, 'release-provenance.json'), 'utf8')))
-      .toMatchObject({ tag: 'v1.2.3', sourceCommit: SOURCE_COMMIT, sha256: actualHash, nodeVersion: 'v24.7.0' });
+      .toMatchObject({
+        tag: 'v1.2.3', sourceCommit: SOURCE_COMMIT, sha256: actualHash, nodeVersion: 'v24.7.0',
+        releaseStatements: ['Compatible with Tightbeam: 0.1.17, 0.1.18', 'Breaking changes: none'],
+      });
     expect(JSON.parse(execFileSync('tar', ['-xOzf', result.assetPath, './release.json'], { encoding: 'utf8' })))
       .toMatchObject({ gatewayCompatibility: { supportedVersions: ['0.1.17', '0.1.18'] } });
     const members = execFileSync('tar', ['-tzf', result.assetPath], { encoding: 'utf8' });
@@ -573,12 +601,6 @@ describe('Chat release packaging and updater', () => {
       prerelease: false,
       published_at: '2026-10-30T00:00:00Z',
       body: 'Compatible with Tightbeam: 0.1.16\n\nBreaking changes: none\n',
-      assets: [...assets.entries()].map(([name, bytes]) => ({
-        name,
-        size: bytes.length,
-        state: 'uploaded',
-        browser_download_url: 'https://github.com/' + CHAT_RELEASE_REPOSITORY + '/releases/download/' + tag + '/' + name,
-      })),
     };
     const fixture = { assets, release };
     const homeDir = await temporaryDirectory('chat-summary-updater-v62-home-');
@@ -784,7 +806,7 @@ describe('Chat release packaging and updater', () => {
       const tag = process.argv[4];
       const repository = 'clickety-clacks/tightbeam-chat';
       const releaseUrl = 'https://api.github.com/repos/' + repository + '/releases/tags/' + encodeURIComponent(tag);
-      const commitUrl = 'https://api.github.com/repos/' + repository + '/commits/' + encodeURIComponent(tag);
+      const refsUrl = 'https://github.com/' + repository + '/info/refs?service=git-upload-pack';
       const calls = [];
       let watchTimerEnabled = false;
       const serviceManager = {
@@ -803,8 +825,8 @@ describe('Chat release packaging and updater', () => {
         if (url.href === releaseUrl) {
           return new Response(JSON.stringify(fixture.release), { headers: { 'content-type': 'application/json' } });
         }
-        if (url.href === commitUrl) {
-          return new Response(JSON.stringify({ sha: fixture.sourceCommit }), { headers: { 'content-type': 'application/json' } });
+        if (url.href === refsUrl) {
+          return new Response('003d' + fixture.sourceCommit + ' refs/tags/' + tag + '\\n0000');
         }
         const name = decodeURIComponent(url.pathname.split('/').at(-1));
         const encoded = fixture.assets[name];
@@ -928,7 +950,7 @@ describe('Chat release packaging and updater', () => {
     const tag = 'v1.2.3';
     const cases = [
       { label: 'unpublished', options: { absentRelease: true }, message: /HTTP 404/ },
-      { label: 'corrupt', options: { corruptAsset: `tightbeam-chat-${tag}.tar.gz` }, message: /size does not match/ },
+      { label: 'corrupt', options: { corruptAsset: `tightbeam-chat-${tag}.tar.gz` }, message: /does not match the downloaded asset \(sha256\)/ },
       { label: 'failed transfer', options: { failAsset: 'SHA256SUMS' }, message: /HTTP 503/ },
     ];
     for (const scenario of cases) {
