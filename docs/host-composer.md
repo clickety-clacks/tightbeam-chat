@@ -298,6 +298,17 @@ One event per link, once for each finished agent message, loaded history include
 
 **Folded blocks.** In the person's own messages, a block in a `foldBlocks` language is one small line with the fence line's name (the language when there is none) that opens to show the text. The latest-prompt preview shows the same name in place of the block. The message itself is unchanged: Retry, Edit and resend and copy carry the full text.
 
+### Web links in an embedding page
+
+A page that embeds the Chat component itself, rather than through `window.__TIGHTBEAM_CHAT_HOST__`, can take clicks on web links in messages with the `onWebLinkClick` prop:
+
+```tsx
+<TightbeamChat sessionKey={key} adapter={adapter}
+  onWebLinkClick={url => { if (!mine(url)) return false; show(url); return true; }} />
+```
+
+Chat calls it for each plain click (primary button, no modifier key) on a web link in a message, with the link's address resolved against the page. Returning `true` takes the click and Chat stops the browser from opening the link; returning `false` leaves it to open in a new tab as usual. Modified and middle clicks, `tuner://` links and work-item links never reach it. Without the prop nothing changes. Tuner on the web (`examples/tuner`) uses it to switch conversations in place when a message links to the same Chat's `/tuner?session=…`.
+
 ## Agent model
 
 Chat's own composer shows `Name • model` when the Gateway reports the model the agent is running now. A host that replaces the composer can ask for the same text by declaring `events: { 'agent-model': [1] }`. Without the declaration nothing changes, and `ready` keeps its six fields. An absent, malformed or unsupported `events` field declares nothing and never declines the seam.

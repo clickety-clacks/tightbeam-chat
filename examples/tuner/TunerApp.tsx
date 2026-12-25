@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import type { ConnectionDetailRow } from '../../src';
+import { canonicalGateway } from '../../src/gatewayOrigin';
 import { loadConfiguredChatTarget, type ChatTarget } from '../entry';
 import { ChatPane, type ChatObserver } from './ChatPane';
 import { advanceSharedMarker, fetchEndedTurns, fetchMarkers, fetchMessagesAfter, fetchSequences, followChanges, type FeedEvent } from './feed';
@@ -16,6 +17,20 @@ const NARROW_QUERY = '(max-width: 760px)';
 function selectedFromLocation(): string | undefined {
   const values = new URLSearchParams(window.location.search).getAll('session');
   return values.length === 1 && values[0].trim() ? values[0] : undefined;
+}
+
+/** The session a web link names when it is a Tuner link of this Chat: same origin, path /tuner. */
+function tunerLinkSession(url: URL): string | undefined {
+  if (url.origin !== window.location.origin || url.pathname !== '/tuner') return undefined;
+  const values = url.searchParams.getAll('session');
+  return values.length === 1 && values[0].trim() ? values[0] : undefined;
+}
+
+/** The link's `gateway` when it names one other than the Gateway this Chat is configured with. */
+function otherGateway(params: URLSearchParams, configured: string): string | undefined {
+  const values = params.getAll('gateway');
+  const other = values.find(value => canonicalGateway(value) !== configured);
+  return other === undefined ? undefined : canonicalGateway(other) ?? other;
 }
 
 function useMediaQuery(query: string): boolean {
@@ -63,6 +78,9 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
   const [query, setQuery] = useState('');
   const [spotlightOpen, setSpotlightOpen] = useState(() => !selectedFromLocation() && !window.matchMedia(NARROW_QUERY).matches);
   const [archetypeMenuOpen, setArchetypeMenuOpen] = useState(false);
+  // What the page says about its link: a Gateway other than this Chat's, an agent no longer active.
+  const [linkGateway, setLinkGateway] = useState(() => otherGateway(new URLSearchParams(window.location.search), configured.gateway));
+  const [inactive, setInactive] = useState<string>();
   const filterInput = useRef<HTMLInputElement>(null);
   const repliesRef = useRef(replies);
   repliesRef.current = replies;
@@ -92,6 +110,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
     if (selectedRef.current !== key) return;
     selectedRef.current = undefined;
     setSelected(undefined);
+    setInactive(agentsRef.current.find(agent => agent.sessionKey === key)?.displayName ?? key);
     if (window.matchMedia(NARROW_QUERY).matches) setDrawerOpen(true);
     if (selectedFromLocation() !== undefined) {
       const url = new URL(window.location.href);
@@ -244,6 +263,8 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
 
   const select = useCallback((key: string, history: 'push' | 'none' = 'push') => {
     setSelected(key);
+    setInactive(undefined);
+    setLinkGateway(undefined);
     setRecent(list => [key, ...list.filter(item => item !== key)]);
     setDrawerOpen(false);
     setSpotlightOpen(false);
@@ -254,11 +275,28 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
     }
   }, []);
   useEffect(() => {
-    const pop = () => { const key = selectedFromLocation(); setSelected(key); if (key) setRecent(list => [key, ...list.filter(item => item !== key)]); };
+    const pop = () => {
+      const key = selectedFromLocation();
+      setSelected(key);
+      setInactive(undefined);
+      setLinkGateway(otherGateway(new URLSearchParams(window.location.search), configured.gateway));       if (key) setRecent(list => [key, ...list.filter(item => item !== key)]);
+    };
     window.addEventListener('popstate', pop);
     return () => window.removeEventListener('popstate', pop);
-  }, []);
+  }, [configured.gateway]);
   useEffect(() => { if (selected) setRecent(list => list[0] === selected ? list : [selected, ...list.filter(item => item !== selected)]); }, []);
+
+  // A Tuner link of this Chat in a message switches the conversation here, as the sidebar does; an
+  // agent the list does not know yet is checked against a fresh list, which closes it if it is gone.
+  const onWebLinkClick = useCallback((url: URL) => {
+    const key = tunerLinkSession(url);
+    if (key === undefined) return false;
+    select(key);
+    // A link naming another Gateway says so, as it does when the page opens with it.
+    setLinkGateway(otherGateway(url.searchParams, configured.gateway));
+    if (!agentsRef.current.some(agent => agent.sessionKey === key)) refreshRoster();
+    return true;
+  }, [select, refreshRoster, configured.gateway]);
 
   const toggleSidebar = useCallback(() => {
     if (window.matchMedia(NARROW_QUERY).matches) setDrawerOpen(open => !open);
@@ -406,7 +444,14 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
         </button>
       </div>
-      {target ? <ChatPane target={target} observer={observer} connectionDetails={connectionDetails} />
+      {/* One live region stays mounted, so a notice that appears later is announced. */}
+      <div className="tuner-notices" role="status" aria-live="polite">
+        {linkGateway !== undefined && <Notice onDismiss={() => setLinkGateway(undefined)}>
+          This link is for another Gateway, {linkGateway}. Tuner shows the agents of this Chat’s Gateway, {configured.gateway}.
+        </Notice>}
+        {inactive !== undefined && <Notice onDismiss={() => setInactive(undefined)}>{inactive} is no longer active.</Notice>}
+      </div>
+      {target ? <ChatPane target={target} observer={observer} connectionDetails={connectionDetails} onWebLinkClick={onWebLinkClick} />
         : <div className="tuner-empty"><p>Choose an agent to open its conversation.</p></div>}
     </main>
     {spotlightOpen && <Spotlight agents={agents} loading={!listKnown} incompleteCount={incompleteCount} onClose={() => setSpotlightOpen(false)} onSelect={key => select(key)} />}
@@ -416,6 +461,15 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
 
 /** The desktop app's words for agents the list could not read. */
 const incompleteMessage = (count: number) => `Incomplete roster: ${count} unreadable ${count === 1 ? 'entry' : 'entries'}.`;
+
+function Notice({ children, onDismiss }: { readonly children: ReactNode; readonly onDismiss: () => void }) {
+  return <div className="tuner-notice">
+    <p>{children}</p>
+    <button type="button" className="tuner-notice-dismiss" aria-label="Dismiss" onClick={onDismiss}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" /></svg>
+    </button>
+  </div>;
+}
 
 function Section({ name, count, open, onToggle, status, note, children }: {
   readonly name: string; readonly count: number; readonly open: boolean; readonly onToggle: () => void;

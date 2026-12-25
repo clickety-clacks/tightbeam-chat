@@ -50,7 +50,9 @@ The Chat server also serves Tuner at `/tuner`: the configured Chat user's agents
 - **Spotlight.** Ctrl+Space, Cmd+K, or Ctrl+K outside the conversation searches every active agent; on a first visit it shows a loading spinner until the list arrives. Ctrl+\\ toggles the sidebar and Ctrl+/ focuses its filter. The sidebar toggle floats over the conversation and its state is remembered.
 - **Narrow windows.** Below 760 px the sidebar is a drawer over the conversation that closes when you choose an agent.
 - **Status dot.** Chat's status dot opens the connection details, where Tuner shows the agent's harness with its maker's logo, model and effort; Reconnect appears when Chat is not connected.
-- The selected conversation is in the address (`/tuner?session=<session key>`), so reloads and links keep it. Colours follow the system's light or dark appearance with the shared Nordic palette.
+- The selected conversation is in the address (`/tuner?session=<percent-encoded session key>`), so reloads and links keep it. Colours follow the system's light or dark appearance with the shared Nordic palette.
+- **Link query.** `/tuner` takes the same query as the root page: `session` and, optionally, `gateway`. Tuner always shows the agents of the Chat service's own Gateway; when `gateway` names a different one (compared as canonical origins), the page says so above the conversation. A link to an agent that is no longer active says so too, naming the agent as the list did (or its session key), and opens no conversation; the same notice appears when the agent on screen retires.
+- **Tuner links in messages.** Clicking a link to this Chat's own `/tuner?session=…` in a message switches to that conversation in place, as choosing it in the sidebar does, and puts it in the address; one that names another Gateway shows the same notice as opening the page with it. Choosing another agent, or going Back, clears the notices. A modified or middle click, every other web link, and Chat's root page still open a new tab.
 
 Tuner's server routes are listed in [the private server notes](docs/private-server-release.md). `scripts/compat/tuner.mjs` checks all of this in headless Chrome against a published Tightbeam on a scratch base of its own, including that the root page is unchanged, and keeps screenshots; the compatibility workflow runs it. It and `scripts/compat/run.mjs` start the Tightbeam CLI and Gateway from a scratch directory beside that base, so running them from inside an agent's workdir does not reach that agent's org.
 
@@ -76,6 +78,8 @@ const adapter = createTightbeamAdapter(transport, profile);
 ```
 
 A host may pass `connectionDetails`, a list of `{ label, value }` rows for the connection details popup that opens from the status dot. A row labelled like one of Chat's own (Gateway, Session, Agent, Model, Harness) shows the host's value in its place; other rows follow Chat's. Without it the popup is unchanged.
+
+A host may pass `onWebLinkClick(url)` to take plain clicks on web links in messages: return `true` and Chat keeps the browser from opening the link; see [Web links in an embedding page](docs/host-composer.md#web-links-in-an-embedding-page). Without it every web link opens in a new tab.
 
 The host chooses `sessionKey`, owns the human principal and authenticated REST/Firehose connections, and changes `identityKey` when that principal or transport lifetime changes. The component opens one isolated runtime for that selection and disposes it on switch or unmount. There is no sidebar, picker, terminal, provider control, attachment composition, or credential UI. See [the browser example](examples/main.tsx) for a complete local host and [the adapter contract](docs/adapter-contract.md) before connecting a real target.
 
