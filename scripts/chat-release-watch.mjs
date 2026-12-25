@@ -6,10 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Redirects to the latest published stable release's page. Unlike api.github.com, it is not limited to a
-// few unauthenticated requests per hour from one network address.
-const LATEST_URL = 'https://github.com/clickety-clacks/tightbeam-chat/releases/latest';
-const TAG_PAGE = 'https://github.com/clickety-clacks/tightbeam-chat/releases/tag/';
+const API_URL = 'https://api.github.com/repos/clickety-clacks/tightbeam-chat/releases/latest';
 const TAG_PATTERN = /^v\d+\.\d+\.\d+$/;
 const RESTORED_PRIOR_RELEASE = 'The prior Chat version was restored.';
 
@@ -90,15 +87,28 @@ function compareVersions(left, right) {
 
 async function fetchLatestRelease(fetchImpl) {
   if (typeof fetchImpl !== 'function') throw new Error('A Chat release lookup transport is required.');
-  const response = await fetchImpl(LATEST_URL, {
-    headers: { 'user-agent': 'tightbeam-chat-release-watch' },
-    redirect: 'manual',
+  const response = await fetchImpl(API_URL, {
+    headers: {
+      accept: 'application/vnd.github+json',
+      'user-agent': 'tightbeam-chat-release-watch',
+      'x-github-api-version': '2022-11-28',
+    },
+    redirect: 'error',
   });
-  if (response.status !== 302) throw new Error(`Latest Chat release lookup returned HTTP ${response.status}.`);
-  const location = response.headers.get('location') ?? '';
-  const tag = location.startsWith(TAG_PAGE) ? location.slice(TAG_PAGE.length) : undefined;
-  parseVersion(tag);
-  return tag;
+  if (!response.ok) throw new Error(`Latest Chat release lookup returned HTTP ${response.status}.`);
+
+  let release;
+  try {
+    release = await response.json();
+  } catch {
+    throw new Error('Latest Chat release lookup returned invalid JSON.');
+  }
+  if (release?.draft !== false || release?.prerelease !== false ||
+      typeof release?.published_at !== 'string' || !release.published_at) {
+    throw new Error('Latest Chat release is not a published stable release.');
+  }
+  parseVersion(release.tag_name);
+  return release.tag_name;
 }
 
 async function readInstalledTag(homeDir) {

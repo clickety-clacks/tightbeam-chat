@@ -11,7 +11,6 @@ export const CHAT_SERVICE_PORT = 4178;
 export const CHAT_RELEASE_WATCH_SERVICE_NAME = 'tightbeam-chat-release-watch.service';
 export const CHAT_RELEASE_WATCH_TIMER_NAME = 'tightbeam-chat-release-watch.timer';
 
-const REPOSITORY_URL = `https://github.com/${CHAT_RELEASE_REPOSITORY}`;
 const API_ROOT = `https://api.github.com/repos/${CHAT_RELEASE_REPOSITORY}`;
 const TAG_PATTERN = /^v\d+\.\d+\.\d+$/;
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
@@ -48,28 +47,35 @@ async function fetchJson(fetchImpl, url, label) {
   }
 }
 
-// Only a published release's assets are downloadable here; a draft's return 404. Unlike api.github.com,
-// these downloads are not limited to a few unauthenticated requests per hour from one network address.
-async function downloadAsset(fetchImpl, name, tag) {
-  const response = await readResponse(await fetchImpl(`${REPOSITORY_URL}/releases/download/${tag}/${name}`, {
-    headers: { accept: 'application/octet-stream', 'user-agent': 'tightbeam-chat-updater' },
-    redirect: 'follow',
-  }), `Download of ${name} for ${tag}`);
-  return Buffer.from(await response.arrayBuffer());
+function findPublishedAsset(release, name, tag) {
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const matches = assets.filter((asset) => asset?.name === name);
+  if (matches.length !== 1) throw new Error(`Published release ${tag} must contain exactly one ${name} asset.`);
+  const asset = matches[0];
+  const expectedPath = `/${CHAT_RELEASE_REPOSITORY}/releases/download/${tag}/${name}`;
+  let downloadUrl;
+  try {
+    downloadUrl = new URL(asset.browser_download_url);
+  } catch {
+    throw new Error(`Published release ${tag} has an invalid ${name} URL.`);
+  }
+  if (downloadUrl.protocol !== 'https:' || downloadUrl.hostname !== 'github.com' ||
+      downloadUrl.pathname !== expectedPath || downloadUrl.username || downloadUrl.password ||
+      downloadUrl.search || downloadUrl.hash || asset.state !== 'uploaded' ||
+      !Number.isSafeInteger(asset.size) || asset.size < 1) {
+    throw new Error(`Published release ${tag} has an invalid ${name} asset record.`);
+  }
+  return { name, size: asset.size, url: downloadUrl.href };
 }
 
-// The commit a tag points at, from the ref list git itself reads. An annotated tag also lists its
-// commit, marked ^{}.
-async function fetchTagCommit(fetchImpl, tag) {
-  const label = `Tag source lookup for ${tag}`;
-  const response = await readResponse(await fetchImpl(`${REPOSITORY_URL}/info/refs?service=git-upload-pack`, {
-    headers: { 'user-agent': 'tightbeam-chat-updater' },
-    redirect: 'error',
-  }), label);
-  const refs = new Map((await response.text()).split('\n')
-    .map((line) => /([a-f0-9]{40}) (refs\/tags\/\S+)$/.exec(line))
-    .filter(Boolean).map(([, commit, ref]) => [ref, commit]));
-  return refs.get(`refs/tags/${tag}^{}`) ?? refs.get(`refs/tags/${tag}`);
+async function downloadAsset(fetchImpl, asset, tag) {
+  const response = await readResponse(await fetchImpl(asset.url, {
+    headers: { accept: 'application/octet-stream', 'user-agent': 'tightbeam-chat-updater' },
+    redirect: 'follow',
+  }), `Download of ${asset.name} for ${tag}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length !== asset.size) throw new Error(`Downloaded ${asset.name} size does not match the published asset record.`);
+  return bytes;
 }
 
 function parseChecksum(checksumBytes, tag, assetName, expectedHash) {
@@ -90,13 +96,10 @@ const TRAILER = [
   ['"Breaking changes:" line', /^Breaking changes: \S.*$/],
 ];
 
-function predatesReleaseStatements(tag) {
+function requireReleaseStatements(tag, body) {
   const parts = tag.slice(1).split('.').map(Number);
   const newer = parts.findIndex((part, index) => part !== LAST_UNSTATED_RELEASE[index]);
-  return newer === -1 || parts[newer] < LAST_UNSTATED_RELEASE[newer];
-}
-
-function requireReleaseStatements(tag, body) {
+  if (newer === -1 || parts[newer] < LAST_UNSTATED_RELEASE[newer]) return;
   const lines = (typeof body === 'string' ? body : '').split(/\r?\n/).filter(line => line.trim()).slice(-2);
   const missing = TRAILER.filter(([, pattern], index) => !pattern.test(lines[index] ?? '')).map(([name]) => name);
   if (missing.length) {
@@ -104,17 +107,19 @@ function requireReleaseStatements(tag, body) {
   }
 }
 
-async function fetchReleaseBody(fetchImpl, tag) {
-  const release = await fetchJson(fetchImpl, `${API_ROOT}/releases/tags/${encodeURIComponent(tag)}`, `Release lookup for ${tag}`);
-  return release.body;
-}
-
 export async function fetchVerifiedChatRelease(tag, { fetchImpl = globalThis.fetch } = {}) {
   validateTag(tag);
   if (typeof fetchImpl !== 'function') throw new Error('A release transport is required.');
-  const archiveName = assetNameFor(tag);
+  const release = await fetchJson(fetchImpl, `${API_ROOT}/releases/tags/${encodeURIComponent(tag)}`, `Release lookup for ${tag}`);
+  if (release.tag_name !== tag || release.draft !== false || typeof release.published_at !== 'string' || !release.published_at) {
+    throw new Error(`Chat tag ${tag} has no published release.`);
+  }
+  requireReleaseStatements(tag, release.body);
+
+  const names = [assetNameFor(tag), 'SHA256SUMS', 'release-provenance.json'];
+  const assets = names.map((name) => findPublishedAsset(release, name, tag));
   const [archiveBytes, checksumBytes, provenanceBytes] = await Promise.all(
-    [archiveName, 'SHA256SUMS', 'release-provenance.json'].map((name) => downloadAsset(fetchImpl, name, tag)),
+    assets.map((asset) => downloadAsset(fetchImpl, asset, tag)),
   );
 
   let provenance;
@@ -123,6 +128,7 @@ export async function fetchVerifiedChatRelease(tag, { fetchImpl = globalThis.fet
   } catch {
     throw new Error(`Published provenance for ${tag} is invalid JSON.`);
   }
+  const archiveName = assetNameFor(tag);
   const actualHash = crypto.createHash('sha256').update(archiveBytes).digest('hex');
   const mismatches = [];
   if (provenance.product !== 'tightbeam-chat') mismatches.push('product');
@@ -138,17 +144,12 @@ export async function fetchVerifiedChatRelease(tag, { fetchImpl = globalThis.fet
   }
   parseChecksum(checksumBytes, tag, archiveName, actualHash);
 
-  // Releases before the provenance carried the statements have them only in the release body.
-  if (!predatesReleaseStatements(tag)) {
-    requireReleaseStatements(tag, provenance.releaseStatements === undefined
-      ? await fetchReleaseBody(fetchImpl, tag) : provenance.releaseStatements.join('\n'));
-  }
-
-  if (await fetchTagCommit(fetchImpl, tag) !== provenance.sourceCommit) {
+  const commit = await fetchJson(fetchImpl, `${API_ROOT}/commits/${encodeURIComponent(tag)}`, `Tag source lookup for ${tag}`);
+  if (!SHA_PATTERN.test(commit.sha ?? '') || commit.sha !== provenance.sourceCommit) {
     throw new Error(`Published provenance for ${tag} does not match the tagged source commit.`);
   }
 
-  return { archiveBytes, provenance };
+  return { archiveBytes, provenance, assets };
 }
 
 function runTar(arguments_) {
