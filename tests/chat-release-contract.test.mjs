@@ -39,7 +39,7 @@ describe('release contract', () => {
     expect(current.routes).toEqual([
       '/__chat/agent/dispatch', '/__chat/api/tuner', '/__chat/api/tuner/changes', '/__chat/api/users', '/__chat/gateway/version',
       '/__chat/summaries', '/__chat/upload',
-      '/__chat/version', '/__chat/ws/changes', '/__chat/ws/work-changes',
+      '/__chat/version', '/__chat/ws/changes', '/__chat/ws/decision-changes', '/__chat/ws/work-changes',
     ]);
     expect(current.envKeys).toEqual(expect.arrayContaining([
       'CHAT_DEFAULT_GATEWAY_ORIGIN', 'CHAT_GATEWAY_MAP_FILE', 'CHAT_PUBLIC_ORIGIN',

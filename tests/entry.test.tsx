@@ -105,7 +105,8 @@ describe('direct browser entry', () => {
     }
     const fetchSpy = vi.fn<typeof fetch>(async (input) => {
       const path = new URL(String(input)).pathname;
-      const body = path.includes('/tool-calls')
+      const body = path.endsWith('/decision-requests') ? { items: [] }
+        : path.includes('/tool-calls')
         ? { schemaVersion: 1, resource: 'tool calls', items: [], page: { hasMoreBefore: false } }
         : path.endsWith('/record-events')
         ? { schemaVersion: 1, resource: 'record events', items: [], page: { hasMoreBefore: false } }
@@ -126,10 +127,12 @@ describe('direct browser entry', () => {
 
     render(<HostPage defaultTarget={defaultTarget} />);
 
-    await waitFor(() => expect(sockets).toHaveLength(1));
-    const socketUrl = new URL(sockets[0].url);
-    expect(socketUrl.pathname).toBe('/__chat/ws/changes');
-    expect(socketUrl.searchParams.get('protocolVersion')).toBe('2');
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    const urls = sockets.map(socket => new URL(socket.url));
+    expect(urls.map(url => url.pathname)).toEqual(expect.arrayContaining([
+      '/__chat/ws/changes', '/__chat/ws/decision-changes',
+    ]));
+    expect(urls.every(url => url.searchParams.get('protocolVersion') === '2')).toBe(true);
     await waitFor(() => {
       const paths = fetchSpy.mock.calls.map(([input]) => new URL(String(input)).pathname);
       expect(paths).toContain(`/__chat/api/sessions/${encodeURIComponent(defaultTarget.sessionKey)}/messages`);
