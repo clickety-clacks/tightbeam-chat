@@ -581,6 +581,13 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
       ? parseWorkItemPillsTarget(request.pathname, routeParams, runtime.principalKey) : undefined;
     if (pills) return { kind: 'work-item-pills', gatewayOrigin, ...pills };
 
+    const decision = /^\/__chat\/api\/sessions\/([^/]+)\/decision-requests(?:\/([^/]+))?$/.exec(request.pathname);
+    const decisionSession = decision && decodeSessionPath(decision[1]);
+    const decisionId = decision?.[2] && decodeSessionPath(decision[2]);
+    if (runtime.principalKey && decisionSession && (!decision[2] || decisionId) && routeParams.length === 0) {
+      return { kind: 'decision-requests', gatewayOrigin, sessionKey: decisionSession, decisionId };
+    }
+
     const attest = /^\/__chat\/api\/attests\/([^/]+)$/.exec(request.pathname);
     const attestId = attest && decodeSessionPath(attest[1]);
     if (attestId && routeParams.length === 0) {
@@ -806,6 +813,12 @@ export function parseServiceWebSocketTarget(rawUrl, runtime) {
     if (request.origin !== 'http://chat-service.invalid') return undefined;
     const gatewayOrigin = selectedGatewayOrigin(request.searchParams, runtime.gatewayOrigin);
     if (!gatewayOrigin) return undefined;
+    if (request.pathname === '/__chat/ws/decision-changes') {
+      const names = [...request.searchParams.keys()];
+      if (!runtime.principalKey || names.some(name => name !== 'gateway' && name !== 'protocolVersion') ||
+          request.searchParams.getAll('protocolVersion').join() !== '2') return undefined;
+      return { path: '/ws/changes?protocolVersion=2', kind: 'decision-changes', gatewayOrigin };
+    }
     if (request.pathname === '/__chat/ws/work-changes') {
       const names = [...request.searchParams.keys()];
       if (runtime.workItemPillsEnabled !== true || !runtime.principalKey ||
@@ -993,6 +1006,58 @@ function filedWorkItemsReply(reply, principalKey) {
     ...(value.page?.partial === true ? { partial: true } : {}) })) };
 }
 
+// Operator requests use the dispatch reads. The public state collection omits them,
+// and decision_request.changed notices can carry just the request ID.
+async function serveDecisionRequests(request, response, gateway, target, principalKey) {
+  const dispatch = (verb, params) => gatewayRequest(gateway, '/agent/dispatch', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify({ verb, asUser: principalKey, params })),
+  });
+  const inConversation = row => {
+    const raiser = row?.currentRaiserSessionKey ?? row?.raiserSessionKey ??
+      (typeof row?.raiserId === 'string' && row.raiserId.startsWith('session:') ? row.raiserId.slice('session:'.length) : undefined);
+    return raiser === target.sessionKey && (row.kind === 'operator' || row.kind === 'statute' ||
+      (row.kind === 'agent' && !row.expecterSessionKey && (!row.expecterUserId || row.expecterUserId === principalKey)));
+  };
+  if (!target.decisionId) {
+    const reply = await dispatch('decision-requests', { status: 'open' });
+    if (reply.status !== 200) return writeGatewayReply(response, reply);
+    const rows = JSON.parse(reply.body.toString('utf8')).result?.decisionRequests;
+    if (!Array.isArray(rows)) return jsonResponse(response, 502, { error: { code: 'gateway_unusable' } });
+    return jsonResponse(response, 200, { items: rows.filter(inConversation).map(({ id }) => ({ id })) });
+  }
+
+  const requestId = target.decisionId;
+  const detail = await dispatch('decision-request', { requestId });
+  if (detail.status !== 200) return writeGatewayReply(response, detail);
+  const row = JSON.parse(detail.body.toString('utf8')).result?.decisionRequest;
+  if (row?.id !== requestId || !inConversation(row)) {
+    return jsonResponse(response, 404, { error: { code: 'not_found' } });
+  }
+  if (request.method === 'GET') return jsonResponse(response, 200, { item: row });
+  if (row.status !== 'open') return jsonResponse(response, 409, { error: { code: 'not_open' } });
+
+  let input;
+  try {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    return jsonResponse(response, 400, { error: { code: 'invalid_request' } });
+  }
+  if (!nonEmptyText(input?.value) || !['choice', 'text'].includes(input?.mode)) {
+    return jsonResponse(response, 400, { error: { code: 'invalid_request' } });
+  }
+
+  const value = input.value;
+  const reply = row.kind === 'agent' ? await dispatch('answer', { requestId, answer: value })
+    : row.kind === 'operator' ? await dispatch('operator-rule', {
+      requestId, ...(input.mode === 'choice' ? { decision: value } : { response: value }),
+    })
+      : await dispatch('rule', { requestId, decision: value });
+  return writeGatewayReply(response, reply);
+}
+
 async function serviceHttp(request, response, runtime) {
   if (request.method === 'POST' && request.url?.startsWith('/__chat/agent/dispatch')) {
     await serviceAgentDispatch(request, response, runtime);
@@ -1008,8 +1073,9 @@ async function serviceHttp(request, response, runtime) {
     return;
   }
   const method = target.kind === 'upload' ? 'POST' : 'GET';
-  if (request.method !== method) {
-    response.writeHead(405, { allow: method, 'cache-control': 'no-store' }).end();
+  const decisionWrite = target.kind === 'decision-requests' && target.decisionId && request.method === 'POST';
+  if (request.method !== method && !decisionWrite) {
+    response.writeHead(405, { allow: target.kind === 'decision-requests' && target.decisionId ? 'GET, POST' : method, 'cache-control': 'no-store' }).end();
     return;
   }
   const gateway = runtime.gateways.get(target.gatewayOrigin);
@@ -1045,6 +1111,10 @@ async function serviceHttp(request, response, runtime) {
     return;
   }
   try {
+    if (target.kind === 'decision-requests') {
+      await serveDecisionRequests(request, response, gateway, target, runtime.principalKey);
+      return;
+    }
     if (target.kind === 'tuner-roster') {
       await serveTunerRoster(response, gateway, target);
       return;
@@ -1297,7 +1367,7 @@ function websocketClientPingFrame() {
 }
 
 export function startChangesFeedKeepalive(target, remote) {
-  if (target.kind !== 'changes' && target.kind !== 'work-changes' && target.kind !== 'tuner-changes') return () => {};
+  if (target.kind !== 'changes' && target.kind !== 'work-changes' && target.kind !== 'tuner-changes' && target.kind !== 'decision-changes') return () => {};
 
   const keepalive = setInterval(() => {
     if (!remote.destroyed && remote.writable) remote.write(websocketClientPingFrame());

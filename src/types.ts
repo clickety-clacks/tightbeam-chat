@@ -438,6 +438,7 @@ export interface ChangeCallbacks {
  * passed to the component, stored here, or placed in a URL by this package.
  */
 export interface ChatTransport {
+  readonly decisionRequests?: import('./decisionRequests').DecisionRequestTransport;
   currentIdentity(): HostIdentity;
   /** Deployment-configured principal allowed to use optional read markers. */
   readonly readMarkerOperatorPrincipalKey?: string;
@@ -720,6 +721,7 @@ export interface SessionModelChoiceTransport {
 }
 
 export interface TightbeamAdapter {
+  readonly decisionRequests?: import('./decisionRequests').DecisionRequestTransport;
   readonly activitySummaries?: ActivitySummaryTransport;
   /** Offers a choice of model when a person's first turn was refused its role's first model. */
   readonly sessionModelChoice?: SessionModelChoiceTransport;

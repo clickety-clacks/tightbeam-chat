@@ -355,7 +355,8 @@ function mergeConversationRanges(ranges: readonly ConversationRange[]): readonly
 
 /** A target-independent runtime. Its transport is the only backend-specific code. */
 export function createTightbeamAdapter(transport: ChatTransport, profile: TargetProfile): TightbeamAdapter {
-  return { open: (sessionKey) => new SessionRuntime(sessionKey, transport, profile) };
+  return { decisionRequests: transport.decisionRequests,
+    open: (sessionKey) => new SessionRuntime(sessionKey, transport, profile) };
 }
 
 class SessionRuntime implements ChatRuntime {
