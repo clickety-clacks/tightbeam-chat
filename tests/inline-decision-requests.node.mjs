@@ -1,0 +1,247 @@
+// Build with npm run build:chat-server, then run with Node 22.13 or newer.
+// Install playwright and ws in a scratch directory and run its Playwright CLI install chromium.
+// CHAT_REPLAY_TOOLS=<scratch-directory> node --test tests/inline-decision-requests.node.mjs
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { createChatServer } from '../server/chat-server.mjs';
+
+const require = createRequire(path.resolve(process.env.CHAT_REPLAY_TOOLS ?? '.', 'package.json'));
+const { chromium } = require('playwright');
+const { WebSocketServer } = require('ws');
+
+const sessionKey = 'agent:example:conversation';
+const principalKey = 'example-person';
+const agentName = 'Sample planner';
+const raisedAt = Date.UTC(2026, 0, 1);
+const deadlineAt = raisedAt + 86_400_000;
+const question = 'Which route should we take? The northern route stays open after sunset.';
+const option = 'Take the northern route\nMeet at the station after sunset';
+const answer = 'Take the ferry instead';
+const evidenceLink = 'https://example.com/route-map';
+const page = { hasMoreBefore: false, hasMoreAfter: false, oldestCursor: null, newestCursor: null };
+
+function request(id, fields = {}) {
+  return { id, kind: 'agent', status: 'open', question, raisedAt, rowVersion: 1,
+    raiserSessionKey: sessionKey, expecterUserId: principalKey, options: [option, 'Wait until morning'], ...fields };
+}
+
+async function listen(server, port = 0) {
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+function close(server) {
+  server.closeAllConnections();
+  return new Promise(resolve => server.close(resolve));
+}
+
+function json(response, payload, status = 200) {
+  response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
+}
+
+test('answers inline decision requests and follows Firehose updates in the open conversation', { timeout: 60_000 }, async () => {
+  const hydrated = request('dr_hydrated', {
+    conciseAsk: 'Choose a route', deadlineAt, assignmentId: 'asg_route',
+    context: { project: 'Route planning', workItemId: 'wi_route', note: 'Bring the **printed schedule**.',
+      artifacts: [{ title: 'Route map', url: evidenceLink }] },
+  });
+  const rows = new Map([[hydrated.id, hydrated]]);
+  const submissions = [];
+  const fixtureErrors = [];
+  const gateway = http.createServer(async (incoming, response) => {
+    const { pathname, searchParams } = new URL(incoming.url, 'http://fixture.invalid');
+    try {
+      if (pathname === '/agent/dispatch') {
+        const chunks = [];
+        for await (const chunk of incoming) chunks.push(chunk);
+        const command = JSON.parse(Buffer.concat(chunks));
+        const { verb, asUser, params } = command;
+        assert.equal(asUser, principalKey);
+        if (verb === 'decision-requests') {
+          // Snapshot of the requests present before opening Chat. New rows arrive via the Firehose.
+          return json(response, { result: { decisionRequests: hydrated.status === 'open' ? [hydrated] : [] } });
+        }
+        const row = rows.get(params.requestId);
+        assert.ok(row, `Unknown request ${params.requestId}`);
+        if (verb === 'decision-request') return json(response, { result: { decisionRequest: row } });
+        assert.equal(verb, 'answer');
+        assert.equal(row.status, 'open');
+        submissions.push(command);
+        Object.assign(row, { status: 'answered', answer: params.answer, rowVersion: 2 });
+        return json(response, { result: row });
+      }
+      if (pathname === '/version') return json(response, { server: 'tightbeam', version: '0.1.19', protocolVersion: 1 });
+      for (const resource of ['messages', 'record events', 'tool calls', 'turn events', 'turns']) {
+        if (!pathname.endsWith('/' + resource.replaceAll(' ', '-'))) continue;
+        const initialHistory = resource === 'messages' && !searchParams.has('after');
+        const items = initialHistory ? [{
+          id: 'message-1', seq: 1, rowVersion: 1, sessionKey, role: 'user', sender: `user:${principalKey}`,
+          content: 'The route plan is ready.', at: raisedAt - 1000,
+        }] : [];
+        return json(response, { schemaVersion: 1, resource: resource === 'messages' ? 'transcript messages' : resource, items,
+          page: initialHistory ? { ...page, oldestCursor: 'message-1', newestCursor: 'message-1' } : page });
+      }
+      if (pathname === '/api/sessions/' + encodeURIComponent(sessionKey)) {
+        return json(response, { schemaVersion: 1, resource: 'sessions',
+          item: { sessionKey, rowVersion: 1, displayName: agentName, model: 'example', state: 'active' } });
+      }
+      return json(response, {}, 404);
+    } catch (error) {
+      fixtureErrors.push(error);
+      return json(response, {}, 500);
+    }
+  });
+  const firehose = new WebSocketServer({ server: gateway, path: '/ws/changes' });
+  const subscriptionId = 'chat-decision-requests';
+  let decisionSocket;
+  let sequence = 0;
+  firehose.on('connection', socket => {
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      const send = value => socket.send(JSON.stringify(value));
+      if (frame.type === 'auth') {
+        send({ type: 'auth_result', success: true, userId: frame.asUser, sessionKey: frame.sessionKey });
+      } else if (frame.type === 'subscribe') {
+        if (frame.subscriptionId === subscriptionId) {
+          if (frame.protocolVersion !== 2 || !frame.filters?.classes?.includes('decision_request.')) {
+            fixtureErrors.push(new Error('Incorrect decision request subscription'));
+            return;
+          }
+          decisionSocket = socket;
+          sequence = 0;
+        }
+        send({ type: 'subscription_ready', subscriptionId: frame.subscriptionId });
+      }
+    });
+  });
+  function publish(event, row) {
+    assert.ok(decisionSocket, 'Chat subscribed to the decision request Firehose');
+    rows.set(row.id, row);
+    decisionSocket.send(JSON.stringify({ type: 'change', seq: ++sequence, subscriptionId,
+      class: `decision_request.${event}`, refs: { decisionRequestId: row.id } }));
+  }
+
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-decisions-'));
+  let chat;
+  let browser;
+  let reservation;
+  try {
+    const gatewayOrigin = `http://127.0.0.1:${await listen(gateway)}`;
+    reservation = http.createServer();
+    const chatPort = await listen(reservation);
+    const origin = `http://127.0.0.1:${chatPort}`;
+    await fs.writeFile(path.join(scratch, 'gateway.json'), JSON.stringify({ url: gatewayOrigin, cliToken: 'fixture' }));
+    chat = createChatServer({
+      publicDir: path.resolve('dist/chat-server/public'),
+      releaseInfo: { tag: 'fixture', sourceCommit: 'fixture' },
+      environment: { HOME: scratch, TIGHTBEAM_BASE_DIR: scratch, CHAT_PUBLIC_ORIGIN: origin,
+        CHAT_DEFAULT_GATEWAY_ORIGIN: gatewayOrigin, CHAT_DEFAULT_SESSION_KEY: sessionKey,
+        CHAT_DEFAULT_PRINCIPAL_KEY: principalKey, CHAT_WORK_ITEM_PILLS: '0' },
+    });
+    await close(reservation);
+    await listen(chat, chatPort);
+    browser = await chromium.launch({ ...(process.env.CHROMIUM_EXECUTABLE
+      ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
+    const tab = await browser.newPage({ viewport: { width: 390, height: 850 } });
+    tab.setDefaultTimeout(8000);
+    const pageErrors = [];
+    tab.on('pageerror', error => pageErrors.push(error));
+    const decisionRoute = `/__chat/api/sessions/${encodeURIComponent(sessionKey)}/decision-requests`;
+    const hydrateAfterSubscribe = tab.waitForResponse(response =>
+      new URL(response.url()).pathname === decisionRoute && Boolean(decisionSocket));
+    await tab.goto(origin);
+    await hydrateAfterSubscribe;
+    const conversation = tab.getByRole('log');
+    await conversation.getByText('The route plan is ready.').waitFor();
+    const releaseNotes = tab.getByRole('button', { name: "Close What's new", exact: true });
+    if (await releaseNotes.count()) await releaseNotes.click();
+
+    const card = name => conversation.getByRole('article', { name, exact: true });
+    const initial = card('Choose a route');
+    await initial.waitFor();
+    assert.match(await initial.innerText(), /Sample planner · Decision request/);
+    const details = initial.locator('details');
+    assert.equal(await details.getAttribute('open'), null);
+    assert.ok(await details.evaluate(element => parseFloat(getComputedStyle(element).paddingTop) > 0));
+    const label = initial.getByText('Take the northern route', { exact: false });
+    assert.ok(await label.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return new Set(Array.from(range.getClientRects(), rect => rect.top)).size > 1 &&
+        getComputedStyle(element).whiteSpace === 'pre-wrap';
+    }));
+    assert.equal(await initial.getByRole('textbox').count(), 0);
+    assert.ok(await initial.getByRole('button', { name: 'Send answer' }).isDisabled());
+    const summary = initial.getByText('Request details', { exact: true });
+    await summary.click();
+    await details.getByText(question, { exact: true }).waitFor();
+    await details.getByText('printed schedule', { exact: true }).waitFor();
+    assert.equal(await details.getByRole('link', { name: 'Route map' }).getAttribute('href'), evidenceLink);
+    assert.match(await details.innerText(), /Route planning · Sample planner · dr_hydrated · wi_route · asg_route/);
+    assert.deepEqual(await details.locator('time').evaluateAll(times => times.map(time => time.dateTime)),
+      [new Date(raisedAt).toISOString(), new Date(deadlineAt).toISOString()]);
+    await summary.click();
+
+    const foreign = request('dr_foreign', { conciseAsk: 'Another conversation', raiserSessionKey: 'agent:example:other' });
+    const foreignRead = tab.waitForResponse(response => new URL(response.url()).pathname === decisionRoute + '/' + foreign.id);
+    publish('filed', foreign);
+    assert.equal((await foreignRead).status(), 404);
+
+    const legacy = request('dr_legacy', { raisedAt: raisedAt + 1000 });
+    publish('filed', legacy);
+    const live = card('Which route should we take? …');
+    await live.waitFor();
+    assert.equal(await card('Another conversation').count(), 0);
+    const custom = live.getByRole('textbox', { name: 'Your answer' });
+    assert.equal(await custom.count(), 0);
+    await live.getByRole('radio', { name: 'Other', exact: true }).check();
+    assert.ok(await custom.evaluate(element => document.activeElement === element));
+    await custom.fill(answer);
+    await live.getByRole('radio', { name: 'Wait until morning' }).check();
+    assert.equal(await custom.count(), 0);
+    await live.getByRole('radio', { name: 'Other', exact: true }).check();
+    await live.getByRole('button', { name: 'Send answer' }).click();
+    await live.getByRole('status').getByText(`Answered · ${answer}`, { exact: true }).waitFor();
+
+    await initial.getByRole('radio', { name: /Take the northern route/ }).check();
+    await initial.getByRole('button', { name: 'Send answer' }).click();
+    await initial.getByRole('status').waitFor();
+    assert.equal(await initial.getByRole('button', { name: 'Send answer' }).count(), 0);
+    assert.deepEqual(submissions, [
+      { verb: 'answer', asUser: principalKey, params: { requestId: legacy.id, answer } },
+      { verb: 'answer', asUser: principalKey, params: { requestId: hydrated.id, answer: option } },
+    ]);
+
+    for (const [status, label] of [['ruled', 'Ruled'], ['answered', 'Answered'],
+      ['withdrawn', 'Withdrawn'], ['superseded', 'Superseded']]) {
+      const pending = request(`dr_external_${status}`, {
+        conciseAsk: `External ${status} example`, kind: status === 'ruled' ? 'operator' : 'agent',
+      });
+      publish('filed', pending);
+      const external = card(pending.conciseAsk);
+      await external.getByRole('button', { name: /Send (answer|ruling)/ }).waitFor();
+      publish('changed', { ...pending, status, rowVersion: 2 });
+      await external.getByRole('status').getByText(label, { exact: true }).waitFor();
+      assert.equal(await external.getByRole('radio').count(), 0);
+      assert.equal(await external.getByRole('button', { name: /Send (answer|ruling)/ }).count(), 0);
+    }
+    assert.equal(submissions.length, 2);
+    assert.deepEqual(pageErrors, []);
+    assert.deepEqual(fixtureErrors, []);
+  } finally {
+    await browser?.close();
+    for (const socket of firehose.clients) socket.terminate();
+    await new Promise(resolve => firehose.close(resolve));
+    if (chat?.listening) await close(chat);
+    if (reservation?.listening) await close(reservation);
+    if (gateway.listening) await close(gateway);
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+});
