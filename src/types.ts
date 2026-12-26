@@ -568,7 +568,6 @@ export interface RuntimeState {
   /** False until typed turn data is observed or retrieved for this runtime. */
   readonly provenanceAvailable?: boolean;
   readonly activeTurn?: TurnProvenance;
-  /** A local caption-only failure; it never makes conversation or sending unavailable. */
   /** True only after this live subscription has delivered at least one turn record. */
   readonly activityTurnStateAvailable?: boolean;
   /** @deprecated Retained for source compatibility; runtime snapshots no longer populate this field. */

@@ -85,16 +85,14 @@ export function PromptClamp({ conversation, identity, beforeExpand, children }: 
     if (clip === null) {
       // No line boxes to read: ten line-heights from CSS, overflow judged by height.
       element.style.removeProperty('max-height');
-      const next = element.scrollHeight > element.clientHeight + 1;
-      setOverflowing(current => current === next ? current : next);
+      setOverflowing(element.scrollHeight > element.clientHeight + 1);
       return;
     }
     // Write only a change: the clip resizes this element, and a needless write would ask the
     // browser for another resize pass.
     const maxHeight = clip === undefined ? 'none' : `${Math.ceil(clip)}px`;
     if (element.style.getPropertyValue('max-height') !== maxHeight) element.style.setProperty('max-height', maxHeight);
-    const next = clip !== undefined;
-    setOverflowing(current => current === next ? current : next);
+    setOverflowing(clip !== undefined);
   }, []);
 
   useLayoutEffect(() => {
