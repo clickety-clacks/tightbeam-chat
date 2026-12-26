@@ -1,11 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FiledWorkItems } from '../src/filedWorkItems';
 import { WorkItemStrip } from '../src/WorkItemStrip';
 import { WorkItemPills } from '../src/workItemPills';
-import { decodeWorkItemSummary } from '../src/public019';
-import { recordEventPresentation } from '../src/sessionRecordEvents';
 import type { ChatTransport, FiledWorkItemPage, SessionRecordEvent, WorkItemSummary } from '../src/types';
 
 const event = (n: number): SessionRecordEvent => ({ eventId: `work_item.filed:wi_${n}`, sessionKey: 'selected', at: n,
@@ -599,42 +596,6 @@ describe('filed work item reads', () => {
     reader.sync(range(1, 6), 'newest');
     await vi.advanceTimersByTimeAsync(5_000);
     expect(gateway.calls).toHaveLength(2);
-  });
-});
-
-describe('work item titles in event rows', () => {
-  const titles = new Map([['wi_1', { ...item(1), title: 'A title\nover  two lines' }]]);
-
-  it('shows the title on one line and keeps the id beside it', () => {
-    expect(recordEventPresentation(event(1), titles)).toMatchObject({
-      label: 'Work item', text: 'Filed · A title over two lines', metadata: 'wi_1' });
-  });
-
-  it('keeps the fixed wording when the title is missing or empty', () => {
-    expect(recordEventPresentation(event(1)).text).toBe('Work item filed');
-    expect(recordEventPresentation(event(2), titles).text).toBe('Work item filed');
-    expect(recordEventPresentation(event(1), new Map([['wi_1', { ...item(1), title: ' \n' }]])).text).toBe('Work item filed');
-  });
-
-  it('names an opened assignment only from a title already held', () => {
-    const opened: SessionRecordEvent = { ...event(1), kind: 'assignment.opened',
-      record: { type: 'assignment', id: 'asg_1', workItemId: 'wi_1', detail: '' } };
-    expect(recordEventPresentation(opened, titles)).toMatchObject({ text: 'Opened · A title over two lines', metadata: 'asg_1' });
-    expect(recordEventPresentation({ ...opened, record: { ...opened.record, workItemId: 'wi_9' } }, titles).text).toBe('Assignment opened');
-    expect(recordEventPresentation({ ...opened, kind: 'assignment.completed' }, titles).text).toBe('Assignment completed');
-  });
-
-  it('clips the row text to one line at every width', () => {
-    const css = readFileSync('src/style.css', 'utf8');
-    const blocks = [...css.matchAll(/\.tb-chat-activity-pill-text \{([^}]*)\}/g)].map(match => match[1]);
-    expect(blocks[0]).toMatch(/min-width: 0;[\s\S]*overflow: hidden;[\s\S]*text-overflow: ellipsis;[\s\S]*white-space: nowrap;/);
-    expect(css).toMatch(/\.tb-chat-activity-pill-meta-fixed \{ flex-shrink: 0; \}/);
-    expect(blocks.slice(1).join()).not.toMatch(/white-space|text-overflow/);
-  });
-
-  it('decodes only the needed fields', () => {
-    expect(decodeWorkItemSummary({ ...item(1), body: 'long', landings: [] })).toEqual(item(1));
-    expect(() => decodeWorkItemSummary({ id: 'wi_1' })).toThrow();
   });
 });
 

@@ -39,6 +39,10 @@ npm run build
 
 `npm run build` emits the component library into `dist`. It does not build or deploy the example server. This repository is not published to npm.
 
+## CI compatibility journeys
+
+The compatibility workflow runs on pull requests that change any file outside `docs/**` and Markdown files, so new shared build inputs and shipped Chat paths are included. It checks the supported Tightbeam releases against a source build for pull requests; the release workflow calls the same matrix with the packaged Chat. Its uploaded compatibility artifact keeps each journey's evidence and a receipt under `compat-result/receipts/` with the tested commit, command, runner OS and architecture, exit code, and evidence path. Live work item pill replay receipts are kept separately for Chromium and WebKit.
+
 ## Tuner on the web
 
 The Chat server also serves Tuner at `/tuner`: the configured Chat user's agents beside one conversation, like the desktop and iPad Tuner apps. The conversation pane is this repository's Chat component, connected the same way as the root page, which stays unchanged.

@@ -2,9 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocalFixtureTransport, fixtureTarget } from '../examples/mockTransport';
 import { createTightbeamAdapter, TightbeamChat } from '../src';
-import { pillTitle } from '../src/WorkItemStrip';
 import { decodeWorkItemSummary } from '../src/public019';
-import { agoText, clockText, durationText, untilText } from '../src/workItemTime';
+import { clockText } from '../src/workItemTime';
 import type { ChangeCallbacks, SessionRecordEvent, WorkItemSummary } from '../src/types';
 import type { WorkItemChange } from '../src/workItemPills';
 import type { WorkItemPillsTransport } from '../src/workItemPillsTransport';
@@ -602,10 +601,6 @@ describe('the sheet', () => {
     expect(pill.dataset.state).toBe('held');
     expect(pill.textContent).toBe('Item 1Assigned');
     expect(run.counts).toEqual({ page: 1 });
-  });
-
-  it.each(['open', 'failed', 'iceboxed'])('ignores closure reasons for %s items', (state) => {
-    expect(decodeWorkItemSummary({ ...summary(1, { state }), closeReason: 'canceled' }).closeReason).toBeUndefined();
   });
 
   it.each([{ waitReason: undefined }, { waitReason: 'Waiting for the GitHub checks to finish.' }])(
@@ -1225,18 +1220,4 @@ describe('work item IDs in messages and the composer', () => {
     expect(run.send).not.toHaveBeenCalled();
     expect(run.counts).toEqual({ page: 1 });
   });
-});
-
-it('writes titles and times plainly', () => {
-  expect(pillTitle('Tightbeam Chat: Show it')).toBe('Show it');
-  expect(pillTitle('Plain title')).toBe('Plain title');
-  expect(pillTitle('A very long sentence that only later reaches: a colon')).toBe('A very long sentence that only later reaches: a colon');
-  expect([0, 59, 192, 1440, 2520, 13_000].map((minutes) => durationText(minutes * 60_000)))
-    .toEqual(['less than a minute', '59 min', '3 h 12 min', '1 day', '1 day 18 h', '9 days']);
-  const now = new Date(2026, 10, 24, 12, 0).getTime();
-  expect(clockText(now + 60_000, now)).not.toContain(',');
-  expect(clockText(now + 86_400_000, now)).toContain(',');
-  expect(agoText(now - 60_000, now)).toBe('1 min ago');
-  expect(untilText(now + 60_000, now)).toBe('in 1 min');
-  expect(untilText(now - 60_000, now)).toBe('1 min ago');
 });

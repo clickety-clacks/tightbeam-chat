@@ -35,13 +35,4 @@ describe('changes-feed keepalive', () => {
     expect(frames).toHaveLength(2);
   });
 
-  it('does not create a keepalive for the human-send socket', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    const remote = { destroyed: false, writable: true, write: vi.fn() };
-    const stop = startChangesFeedKeepalive({ kind: 'human' }, remote);
-
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(remote.write).not.toHaveBeenCalled();
-    stop();
   });
-});

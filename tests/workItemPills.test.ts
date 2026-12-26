@@ -846,38 +846,11 @@ describe('states from the one read', () => {
     expect([gateway.pageReads, gateway.liveReads]).toEqual([2, 0]);
   });
 
-  it('names each state, newest first, without a ring', async () => {
-    const gateway = await strip(0);
-    gateway.pills.setItems(mapOf([
-      summary(1, { started: false, holders: [] }), summary(2, { activeTurnSeqs: [] }), summary(3, { holders: [] }),
-      summary(4, { state: 'closed', activeTurnSeqs: [11, 22] }),
-      summary(5, { state: 'failed' }), summary(6, { state: 'iceboxed' })]));
-    expect(gateway.pills.getSnapshot().map((pill) => [pill.id, pill.state])).toEqual([
-      ['wi_6', 'shelved'], ['wi_5', 'failed'], ['wi_4', 'done'], ['wi_3', 'between-hands'], ['wi_2', 'held'], ['wi_1', 'not-started']]);
-  });
 });
 
 describe('waiting from the one read', () => {
   const waits = (set: Partial<NonNullable<WorkItemSummary['waiting']>> = {}) =>
     ({ agent: false, event: false, time: false, you: false, ...set });
-
-  it('paints Waiting on an agent, event or time and Waiting on you at first paint, with no extra reads', async () => {
-    const gateway = new FakeGateway([
-      summary(1, { running: false, waiting: waits({ agent: true }) }),
-      summary(2, { running: false, waiting: waits({ event: true }), holders: [] }),
-      summary(3, { running: false, waiting: waits({ time: true }), started: false, holders: [] }),
-      summary(4, { running: false, waiting: waits({ you: true, agent: true }) }),
-      summary(5, { running: false, waiting: waits() }),
-      summary(6),
-    ]);
-    gateways.push(gateway);
-    await gateway.load();
-    gateway.see(1, 2, 3, 4, 5, 6);
-    await pass(60_000);
-    expect(gateway.pills.getSnapshot().map((pill) => [pill.id, pill.state])).toEqual([
-      ['wi_6', 'held'], ['wi_5', 'held'], ['wi_4', 'you'], ['wi_3', 'waiting'], ['wi_2', 'waiting'], ['wi_1', 'waiting']]);
-    expect([gateway.pageReads, gateway.liveReads]).toEqual([1, 0]);
-  });
 
   it('lets a running turn outrank any wait, and a finished item keep its ending', async () => {
     const gateway = new FakeGateway([

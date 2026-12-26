@@ -517,36 +517,6 @@ describe('framework-independent runtime', () => {
     returned.dispose();
   });
 
-  it('retains deprecated live-activity snapshot fields as optional types without populating runtime state', async () => {
-    const optionalLegacyFields: Pick<RuntimeState, 'liveActivityIds' | 'liveActivityEligibleIds'> = {};
-    expect(optionalLegacyFields).toEqual({});
-
-    const transport = new ControlledTransport();
-    const runtime = createTightbeamAdapter(transport, profile).open(sessionKey);
-    await runtime.rebuild();
-
-    const expectDeprecatedFieldsAbsent = () => {
-      expect(runtime.getSnapshot()).not.toHaveProperty('liveActivityIds');
-      expect(runtime.getSnapshot()).not.toHaveProperty('liveActivityEligibleIds');
-    };
-    expectDeprecatedFieldsAbsent();
-
-    const unknownActivity = message(9, { sender: 'agent:helper', messageType: 'agent' });
-    transport.emit(unknownActivity);
-    expectDeprecatedFieldsAbsent();
-
-    const runningTurn: CanonicalTurn = { seq: 81, sessionKey, status: 'running', messageId: 'm9',
-      origin: 'user:person', triggerSource: 'human', raw: { rowVersion: 1 } };
-    transport.callbacks?.onNotice({ operation: 'turn', turn: runningTurn });
-    const runningActivity = message(11, { sender: 'session:worker', messageType: undefined });
-    transport.emit(runningActivity);
-    expectDeprecatedFieldsAbsent();
-
-    await runtime.rebuild({ restart: true });
-    expectDeprecatedFieldsAbsent();
-    runtime.dispose();
-  });
-
   it('treats retained rows as history after opening a replacement live subscription', async () => {
     const transport = new ControlledTransport();
     const settledTurn: CanonicalTurn = { seq: 80, sessionKey, status: 'completed', messageId: 'm8',

@@ -14,11 +14,9 @@ on:
         description: The support window that was tested.
         value: ${{ jobs.window.outputs.window }}
   pull_request:
-    paths:
-      - scripts/compat/**
-      - examples/tuner/**
-      - examples/tuner.html
-      - .github/workflows/chat-compat.yml
+    paths-ignore:
+      - '**/*.md'
+      - docs/**
 
 permissions:
   contents: read
@@ -78,12 +76,13 @@ jobs:
           cp bin/activity-summaries.mjs chat-app/bin/
           cp -R dist/chat-server/public/. chat-app/public/
           printf '{"product":"tightbeam-chat","tag":"v0.0.0","sourceCommit":"%s","gatewayCompatibility":{"supportedVersions":[]}}\n' "$GITHUB_SHA" > chat-app/release.json
-      - name: Fetch the published Tightbeam package and the model tool
+      - name: Fetch the published Tightbeam package and install compatibility tools
         run: |
           mkdir -p tightbeam tools
           gh release download "${{ matrix.tag }}" -R clickety-clacks/tightbeam -p '*linux-x86_64*.tgz' -p SHA256SUMS -D tightbeam
           (cd tightbeam && sha256sum --check --strict --ignore-missing SHA256SUMS && tar -xzf ./*.tgz)
-          npm install --prefix tools --no-audit --no-fund @earendil-works/pi-coding-agent@1.6.0
+          npm install --prefix tools --no-audit --no-fund @earendil-works/pi-coding-agent@1.6.0 playwright@1.66.1 ws@8.23.4
+          (cd tools && npx playwright install --with-deps chromium webkit)
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Start a decoy session
@@ -100,50 +99,144 @@ jobs:
       - name: Run Chat against it
         # One retry, so a passing build is not blocked by a single flaky run.
         run: |
+          set +e
+          status=1
           for attempt in 1 2; do
-            node scripts/compat/run.mjs tightbeam chat-app "compat-result/attempt-$attempt" "${{ matrix.version }}" && break
+            command="node scripts/compat/run.mjs tightbeam chat-app compat-result/attempt-$attempt ${{ matrix.version }}"
+            if node scripts/compat/run.mjs tightbeam chat-app "compat-result/attempt-$attempt" "${{ matrix.version }}"; then
+              status=0
+              break
+            else
+              status=$?
+            fi
           done
-          cp "compat-result/attempt-$attempt/result.json" compat-result/result.json
-          jq -e '.passed == true' compat-result/result.json
+          evidence="compat-result/attempt-$attempt"
+          if [ "$status" -eq 0 ]; then
+            if cp "$evidence/result.json" compat-result/result.json && jq -e '.passed == true' compat-result/result.json; then
+              status=0
+            else
+              status=$?
+            fi
+          fi
+          node scripts/compat/receipt.mjs compat-result/receipts/chat.json "$GITHUB_SHA" "$command" "$RUNNER_OS" "$RUNNER_ARCH" "$status" "$evidence"
+          exit "$status"
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
       - name: Run Tuner against it
         # Chat at / unchanged, then Tuner on the web; keeps its screenshots. One retry, as above.
         run: |
+          set +e
+          status=1
           for attempt in 1 2; do
-            node scripts/compat/tuner.mjs tightbeam chat-app "compat-result/tuner-attempt-$attempt" && break
+            command="node scripts/compat/tuner.mjs tightbeam chat-app compat-result/tuner-attempt-$attempt"
+            if node scripts/compat/tuner.mjs tightbeam chat-app "compat-result/tuner-attempt-$attempt"; then
+              status=0
+              break
+            else
+              status=$?
+            fi
           done
-          jq -e '.passed == true' "compat-result/tuner-attempt-$attempt/result.json"
+          evidence="compat-result/tuner-attempt-$attempt"
+          if [ "$status" -eq 0 ]; then
+            if jq -e '.passed == true' "$evidence/result.json"; then status=0; else status=$?; fi
+          fi
+          node scripts/compat/receipt.mjs compat-result/receipts/tuner.json "$GITHUB_SHA" "$command" "$RUNNER_OS" "$RUNNER_ARCH" "$status" "$evidence"
+          exit "$status"
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
       - name: Run message thumbs against it
         # Taps the thumbs at wide and phone widths; keeps its screenshots. One retry, as above.
         run: |
+          set +e
+          status=1
           for attempt in 1 2; do
-            node scripts/compat/thumbs.mjs tightbeam chat-app "compat-result/thumbs-attempt-$attempt" && break
+            command="node scripts/compat/thumbs.mjs tightbeam chat-app compat-result/thumbs-attempt-$attempt"
+            if node scripts/compat/thumbs.mjs tightbeam chat-app "compat-result/thumbs-attempt-$attempt"; then
+              status=0
+              break
+            else
+              status=$?
+            fi
           done
-          jq -e '.passed == true' "compat-result/thumbs-attempt-$attempt/result.json"
+          evidence="compat-result/thumbs-attempt-$attempt"
+          if [ "$status" -eq 0 ]; then
+            if jq -e '.passed == true' "$evidence/result.json"; then status=0; else status=$?; fi
+          fi
+          node scripts/compat/receipt.mjs compat-result/receipts/thumbs.json "$GITHUB_SHA" "$command" "$RUNNER_OS" "$RUNNER_ARCH" "$status" "$evidence"
+          exit "$status"
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
       - name: Run scrolling up from the newest message against it
         # Small scroll steps must not jump back to the newest message. One retry, as above.
         run: |
+          set +e
+          status=1
           for attempt in 1 2; do
-            node scripts/compat/scroll.mjs tightbeam chat-app "compat-result/scroll-attempt-$attempt" && break
+            command="node scripts/compat/scroll.mjs tightbeam chat-app compat-result/scroll-attempt-$attempt"
+            if node scripts/compat/scroll.mjs tightbeam chat-app "compat-result/scroll-attempt-$attempt"; then
+              status=0
+              break
+            else
+              status=$?
+            fi
           done
-          jq -e '.passed == true' "compat-result/scroll-attempt-$attempt/result.json"
+          evidence="compat-result/scroll-attempt-$attempt"
+          if [ "$status" -eq 0 ]; then
+            if jq -e '.passed == true' "$evidence/result.json"; then status=0; else status=$?; fi
+          fi
+          node scripts/compat/receipt.mjs compat-result/receipts/scroll.json "$GITHUB_SHA" "$command" "$RUNNER_OS" "$RUNNER_ARCH" "$status" "$evidence"
+          exit "$status"
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
       - name: Run native attach-time assessment against it
         # A host composer asks about a small file and one over the delivery limit, then sends both kept.
         # Keeps its screenshots and evidence. One retry, as above.
         run: |
+          set +e
+          status=1
           for attempt in 1 2; do
-            node scripts/compat/assess.mjs tightbeam chat-app "compat-result/assess-attempt-$attempt" && break
+            command="node scripts/compat/assess.mjs tightbeam chat-app compat-result/assess-attempt-$attempt"
+            if node scripts/compat/assess.mjs tightbeam chat-app "compat-result/assess-attempt-$attempt"; then
+              status=0
+              break
+            else
+              status=$?
+            fi
           done
-          jq -e '.passed == true' "compat-result/assess-attempt-$attempt/result.json"
+          evidence="compat-result/assess-attempt-$attempt"
+          if [ "$status" -eq 0 ]; then
+            if jq -e '.passed == true' "$evidence/result.json"; then status=0; else status=$?; fi
+          fi
+          node scripts/compat/receipt.mjs compat-result/receipts/assess.json "$GITHUB_SHA" "$command" "$RUNNER_OS" "$RUNNER_ARCH" "$status" "$evidence"
+          exit "$status"
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
+      - name: Replay live work item pills in Chromium and WebKit
+        run: |
+          set +e
+          overall=0
+          for engine in chromium webkit; do
+            status=1
+            for attempt in 1 2; do
+              evidence="compat-result/live-pills/$engine-attempt-$attempt"
+              command="node scripts/compat/live-pills.mjs chat-app/public $evidence --$engine-only"
+              if node scripts/compat/live-pills.mjs chat-app/public "$evidence" "--$engine-only"; then
+                if jq -e '.results | length > 0 and all(.[]; .passed == true)' "$evidence/$engine.json" >/dev/null; then
+                  status=0
+                  break
+                else
+                  status=$?
+                fi
+              else
+                status=$?
+              fi
+            done
+            node scripts/compat/receipt.mjs "compat-result/receipts/live-pills-$engine.json" "$GITHUB_SHA" "$command" "$RUNNER_OS" "$RUNNER_ARCH" "$status" "$evidence"
+            if [ "$status" -ne 0 ]; then overall=1; fi
+          done
+          exit "$overall"
+        env:
+          CHAT_REPLAY_TOOLS: ${{ github.workspace }}/tools
       - name: Nothing reached the decoy session
         if: always()
         run: |
