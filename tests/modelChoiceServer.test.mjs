@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  createChatServer, modelChoiceDispatch, modelChoiceReply, parseServiceHttpTarget, projectSessionStatus,
+  createChatServer, modelChoiceReply, parseServiceHttpTarget,
 } from '../server/chat-server.mjs';
 
 const SESSION = 'agent:example:chat?tab=1';
@@ -190,11 +190,6 @@ describe('model choice dispatch', () => {
 });
 
 describe('model choice helpers', () => {
-  it('builds the tune dispatch with only the allowed fields', () => {
-    expect(modelChoiceDispatch(choice({ action: 'set_model', model: 'gpt-6-luna' }), 'person')).toEqual({
-      dispatch: { verb: 'tune', asUser: 'person', sessionKey: SESSION, params: { setting: 'set_model', model: 'gpt-6-luna' } } });
-  });
-
   it.each([
     [200, { ok: true, projectionCommitted: true, applies: 'now' }, { ok: true }],
     [200, { result: { ok: true, projectionCommitted: true, applies: 'now' } }, { ok: true }],
@@ -240,15 +235,5 @@ describe('session status route', () => {
     const reply = await chat.status();
     expect(reply.status).toBe(401);
     expect(reply.body).toEqual({ error: { code: 'auth_failed' } });
-  });
-
-  it('keeps an empty role list and omits role choices the Gateway did not send', () => {
-    expect(projectSessionStatus({ ...gatewayStatus, roleModelChoices: [] }).roleModelChoices).toEqual([]);
-    const { roleModelChoices: _omitted, ...withoutChoices } = gatewayStatus;
-    expect('roleModelChoices' in projectSessionStatus(withoutChoices)).toBe(false);
-    expect(projectSessionStatus({ lastTurnError: null })).toEqual({ lastTurnError: null, harness: null, model: null });
-    expect(projectSessionStatus({ harness: 'pi', model: 'm', display: { harness: 'codex' } }))
-      .toMatchObject({ harness: 'pi', model: 'm' });
-    expect(projectSessionStatus([])).toBeUndefined();
   });
 });

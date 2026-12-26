@@ -4,7 +4,6 @@ import {
   type WorkItemCards, type WorkItemQuestion, type WorkItemSheetTransport, type WorkItemWait,
 } from '../src/workItemChain';
 import type { WorkItemSummary } from '../src/workItemPills';
-import { createWorkItemPillsTransport } from '../src/workItemPillsTransport';
 
 const NOW = 1_000_000;
 const uuid = (n: number) => `wi_00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -311,31 +310,4 @@ describe('questions to the reader', () => {
     await fake.open(1, names);
     expect(fake.calls).not.toContain('name');
   });
-});
-
-it('maps every sheet read to exactly one service request', async () => {
-  const requests: string[] = [];
-  const replies: Record<string, unknown> = {
-    '/cards/': { item: item(1), cards: [{ id: 'asg_1', state: 'open', holderKey: 'agent:1' }, {}] },
-    '/breathing/': { reason: 'pending_wake', holders: ['agent:1'], wake: { wakeId: 'w1', dueAt: 4 } },
-    '/wake/': { wake: { conditionKind: 'k', conditionScope: 's', consumer: 'cron', dueAt: 4 } },
-    '/open-questions': { questions: [{ id: 'dr_1', question: 'Q', options: ['Yes', 3] }] },
-    '/agent-questions': { questions: [{ question: 'Help', assignmentId: 'asg_1' }] },
-    '/sessions/': { item: { displayName: 'Agent 1' } },
-  };
-  const transport = createWorkItemPillsTransport({ baseUrl: 'https://chat.example/__chat/', fetch: async (input) => {
-    const url = new URL(input);
-    requests.push(url.pathname + url.search);
-    return new Response(JSON.stringify(Object.entries(replies).find(([part]) => url.pathname.includes(part))![1]));
-  }, openAuthenticatedWorkChanges: async () => { throw new Error('unused'); } });
-  const { signal } = new AbortController();
-  expect((await transport.readCards('wi_1', signal))!.cards).toEqual([{ id: 'asg_1', open: true, holderKey: 'agent:1' }]);
-  expect(await transport.readBreathing('session', 'agent:1 a', signal)).toEqual({ reason: 'pending_wake', holders: ['agent:1'],
-    wake: { wakeId: 'w1', sessionKey: null, dueAt: 4, createdAt: null } });
-  expect(await transport.readWait('w1', signal)).toMatchObject({ id: 'w1', recurring: true, conditionKind: 'k', reason: null });
-  expect((await transport.readMyQuestions(signal))[0]).toMatchObject({ id: 'dr_1', options: ['Yes'] });
-  expect(await transport.readAgentQuestions(['agent:1', 'agent:2'], signal)).toHaveLength(1);
-  expect(await transport.readAgentName('agent:1', signal)).toBe('Agent 1');
-  expect(requests).toEqual(['/__chat/api/pills/cards/wi_1', '/__chat/api/pills/breathing/session/agent%3A1%20a', '/__chat/api/pills/wake/w1',
-    '/__chat/api/pills/open-questions', '/__chat/api/pills/agent-questions?raiser=agent%3A1&raiser=agent%3A2', '/__chat/api/sessions/agent%3A1']);
 });

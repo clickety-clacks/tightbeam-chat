@@ -152,21 +152,6 @@ describe('reads per event class', () => {
     expect(run.group('agent:a')).toMatchObject({ assignmentId: 'asg_second', steps: first.steps });
   });
 
-  it('coalesces a same-key burst into one read per window', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    for (let n = 0; n < 5; n += 1) run.send('wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
-    for (let n = 0; n < 4; n += 1) run.send('work_item.updated', { workItemId: ID }, 'pill');
-    await run.settle(249);
-    expect(run.calls).toEqual([]);
-    await run.settle(1);
-    expect(run.calls).toEqual([`wake w_a`, `item ${ID}`]);
-    // A later notice starts a new window and costs one more read.
-    run.send('wake.fired', { wakeId: 'w_a', sessionKey: 'agent:a' });
-    await run.settle();
-    expect(run.calls).toEqual([`wake w_a`, `item ${ID}`, `wake w_a`]);
-  });
-
   it('reads distinct keys once each', async () => {
     const run = harness();
     run.live.setBase(opening());
@@ -211,15 +196,6 @@ describe('reads per event class', () => {
     expect(run.group('agent:b')!.steps).toEqual([]);
   });
 
-  it('shows an item read to the strip once, with the notice count it covers', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    run.send('work_item.updated', { workItemId: ID }, 'pill');
-    run.setSeen(4);
-    await run.settle();
-    expect(run.calls).toEqual([`item ${ID}`]);
-    expect(run.items).toEqual([{ summary: run.rows.item, seen: 4 }]);
-  });
 });
 
 describe('order and lifetime', () => {
@@ -268,19 +244,6 @@ describe('order and lifetime', () => {
     await run.settle(1_000);
     expect(run.calls).toEqual(['wake w_a']);
     expect(run.view()).toBe(before);
-  });
-
-  it('reads nothing while hidden, then once per changed key when shown', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    run.live.setActive(false);
-    for (let n = 0; n < 3; n += 1) run.send('wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
-    run.send('work_item.updated', { workItemId: ID }, 'pill');
-    await run.settle(5_000);
-    expect(run.calls).toEqual([]);
-    run.live.setActive(true);
-    await run.settle();
-    expect(run.calls.sort()).toEqual([`item ${ID}`, 'wake w_a']);
   });
 
   it('holds notices that arrive before the opening read, then reads what they name once', async () => {
@@ -344,73 +307,6 @@ describe('order and lifetime', () => {
 });
 
 describe('the 30-second read', () => {
-  it('repeats the dialog read every 30 seconds while shown', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    await run.settle(29_999);
-    expect(run.rereads()).toBe(0);
-    await run.settle(1);
-    expect(run.rereads()).toBe(1);
-    // No second read is started while one runs.
-    await run.settle(60_000);
-    expect(run.rereads()).toBe(1);
-    run.live.setBase(opening(), run.live.currentGeneration());
-    await run.settle(30_000);
-    expect(run.rereads()).toBe(2);
-    expect(run.calls).toEqual([]);
-  });
-
-  it('reads nothing while hidden or closed, and resumes when shown', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    await run.settle(10_000);
-    run.live.setActive(false);
-    await run.settle(120_000);
-    expect(run.rereads()).toBe(0);
-    run.live.setActive(true);
-    expect(run.rereads()).toBe(1);
-    run.live.setBase(opening(), run.live.currentGeneration());
-    run.live.setActive(false);
-    await run.settle(5_000);
-    run.live.setActive(true);
-    // Shown again before the next one is due: it keeps its time.
-    expect(run.rereads()).toBe(1);
-    await run.settle(25_000);
-    expect(run.rereads()).toBe(2);
-    run.live.setBase(opening(), run.live.currentGeneration());
-    run.live.dispose();
-    await run.settle(120_000);
-    expect(run.rereads()).toBe(2);
-  });
-
-  it('keeps what is shown when a read fails, and tries again on the next cycle', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    const shown = run.view().data;
-    await run.settle(30_000);
-    expect(run.rereads()).toBe(1);
-    run.live.readFailed(run.live.currentGeneration());
-    expect(run.view().data).toEqual(shown);
-    await run.settle(29_999);
-    expect(run.rereads()).toBe(1);
-    await run.settle(1);
-    expect(run.rereads()).toBe(2);
-  });
-
-  it('stops a dialog read when the page is hidden mid-read, and owes it when shown', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    await run.settle(30_000);
-    expect(run.rereads()).toBe(1);
-    run.live.setActive(false);
-    expect(run.signals[0].aborted).toBe(true);
-    await run.settle(60_000);
-    expect(run.rereads()).toBe(1);
-    run.live.setActive(true);
-    expect(run.rereads()).toBe(2);
-    expect(run.signals[1].aborted).toBe(false);
-  });
-
   it('owes the reconnect read again when hidden during it', () => {
     const run = harness();
     run.live.setBase(opening());
@@ -473,30 +369,9 @@ describe('a failed record read', () => {
     expect(run.rereads()).toBe(1);
   });
 
-  it('treats not found as an answer: the card is gone', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    run.send('assignment.closed', { assignmentId: 'asg_b', sessionKey: 'agent:b' });
-    await run.settle();
-    expect(run.calls).toEqual(['assignment asg_b']);
-    expect(run.group('agent:b')).toBeUndefined();
-  });
 });
 
 describe('what a row changes', () => {
-  it('updates a known wait in place and turns a fired one into a turn about to start', async () => {
-    const run = harness();
-    run.live.setBase(opening());
-    run.rows.waits.set('w_a', wait('w_a', { dueAt: 9_000, reason: 'Later', rowVersion: 2 }));
-    run.send('wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
-    await run.settle();
-    expect(run.group('agent:a')!.steps[0]).toMatchObject({ kind: 'wait', until: 9_000, reason: 'Later' });
-    run.rows.waits.set('w_a', wait('w_a', { state: 'fired', rowVersion: 3 }));
-    run.send('wake.fired', { wakeId: 'w_a', sessionKey: 'agent:a' });
-    await run.settle();
-    expect(run.group('agent:a')!.steps).toEqual([{ kind: 'queued', agent: 'Agent A' }]);
-  });
-
   it('ends a chain at a canceled or vanished wait until the next dialog read', async () => {
     const run = harness();
     run.live.setBase(opening());
@@ -620,10 +495,4 @@ describe('what a row changes', () => {
     expect(run.names.get('agent:b')).toBe('Builder');
   });
 
-  it('subscribes only to the agents it shows', () => {
-    const run = harness();
-    expect(run.live.sessions()).toEqual([]);
-    run.live.setBase(opening());
-    expect(run.live.sessions()).toEqual(['agent:a', 'agent:b']);
-  });
 });

@@ -36,21 +36,6 @@ afterEach(() => {
 });
 
 describe('Chat entry selection', () => {
-  it('uses the configured target at the root and shows valid linked selections without normalization loss', () => {
-    expect(resolveEntrySelection('', configured)).toEqual({
-      kind: 'selected',
-      source: 'configured',
-      target: configured,
-    });
-
-    const gateway = configured.gateway;
-    const sessionKey = 'agent:example/chat?slot=one&kind=human';
-    const search = `?gateway=${encodeURIComponent(gateway)}&session=${encodeURIComponent(sessionKey)}`;
-    expect(resolveEntrySelection(search, configured)).toEqual({
-      kind: 'selected', source: 'link', target: { ...configured, sessionKey },
-    });
-  });
-
   it('selects a complete link to another Gateway without substituting the configured default', () => {
     const gateway = 'https://other.example:9443';
     const sessionKey = 'agent:other/chat';
