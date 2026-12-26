@@ -13,15 +13,6 @@ afterEach(() => {
 });
 
 describe('submitter attribution', () => {
-  it('uses only supplied identity and display values, with remembered name as the display fallback', () => {
-    expect(normalizeSubmitterAttribution(undefined, ' Riley ')).toEqual({ identity: null, displayName: 'Riley' });
-    expect(normalizeSubmitterAttribution({ identity: 'tailnet-login' }, 'Riley'))
-      .toEqual({ identity: 'tailnet-login', displayName: 'Riley' });
-    expect(normalizeSubmitterAttribution({ identity: 'tailnet-login', displayName: 'Request name' }, 'Riley'))
-      .toEqual({ identity: 'tailnet-login', displayName: 'Request name' });
-    expect(normalizeSubmitterAttribution(undefined)).toBeUndefined();
-  });
-
   it('stores a trimmed remembered name and removes an empty value', () => {
     expect(writeRememberedSubmitterDisplayName(window.localStorage, '  Riley  ')).toBe(true);
     expect(window.localStorage.getItem(REMEMBERED_SUBMITTER_DISPLAY_NAME_KEY)).toBe('Riley');

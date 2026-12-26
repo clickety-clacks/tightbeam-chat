@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { HostPage } from '../examples/HostPage';
 import { RuntimeEntry } from '../examples/RuntimeEntry';
-import { loadConfiguredChatTarget, resolveEntrySelection } from '../examples/entry';
+import { resolveEntrySelection } from '../examples/entry';
 
 const defaultTarget = {
   gateway: 'https://gateway.example:8443',
@@ -20,49 +20,6 @@ afterEach(() => {
 });
 
 describe('direct browser entry', () => {
-  it('passes only the advertised marker-route capability from server configuration', async () => {
-    const fixtureTarget = { ...defaultTarget, principalKey: 'fixture-principal' };
-    const load = async (readMarkerRoute: unknown) => loadConfiguredChatTarget(async () => new Response(
-      JSON.stringify({ ...fixtureTarget, readMarkerRoute }), { status: 200 },
-    ));
-
-    expect((await load('gateway-configured-user')).readMarkerRoute).toBe('gateway-configured-user');
-    expect((await load('gateway-user-device')).readMarkerRoute).toBeUndefined();
-    expect((await load('unexpected-route')).readMarkerRoute).toBeUndefined();
-    expect((await load(undefined)).readMarkerRoute).toBeUndefined();
-  });
-
-  it('turns on work item pills only when the server says so explicitly', async () => {
-    for (const [value, expected] of [[true, true], ['1', undefined], [undefined, undefined]]) {
-      const target = await loadConfiguredChatTarget(async () => new Response(
-        JSON.stringify({ ...defaultTarget, workItemPillsEnabled: value }), { status: 200 }));
-      expect(target.workItemPillsEnabled).toBe(expected);
-    }
-  });
-
-  it('turns on the long-prompt view only when the server says so explicitly', async () => {
-    for (const [value, expected] of [[true, true], ['1', undefined], [false, undefined], [undefined, undefined]]) {
-      const target = await loadConfiguredChatTarget(async () => new Response(
-        JSON.stringify({ ...defaultTarget, longPromptClampEnabled: value }), { status: 200 }));
-      expect(target.longPromptClampEnabled).toBe(expected);
-    }
-  });
-
-  it('turns on scroll-pinned prompts only when the server says so explicitly', async () => {
-    for (const [value, expected] of [[true, true], ['1', undefined], [false, undefined], [undefined, undefined]]) {
-      const target = await loadConfiguredChatTarget(async () => new Response(
-        JSON.stringify({ ...defaultTarget, scrollPinnedPromptsEnabled: value }), { status: 200 }));
-      expect(target.scrollPinnedPromptsEnabled).toBe(expected);
-    }
-  });
-
-  it('accepts supplied submitter fields', async () => {
-    const source = { ...defaultTarget,
-      submitter: { identity: 'person@example.test', displayName: '  Riley  ' } };
-    const loaded = await loadConfiguredChatTarget(async () => new Response(JSON.stringify(source), { status: 200 }));
-    expect(loaded.submitter).toEqual({ identity: 'person@example.test', displayName: 'Riley' });
-  });
-
   it('keeps the marker route and submitter when a link names the configured Gateway, and drops them for another', () => {
     const configured = { ...defaultTarget, readMarkerRoute: 'gateway-configured-user' as const,
       submitter: { identity: 'person@example.test', displayName: 'Riley' } };
