@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { gatewaySupportsUserModelSwitch } from '../src/gatewayFeatures';
 import { createSessionModelChoiceTransport } from '../src/public019';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
@@ -9,6 +10,14 @@ function transportWith(reply: Response) {
   return { fetcher, transport: createSessionModelChoiceTransport(fetcher, 'https://chat.example/__chat') };
 }
 
+describe('the Gateway user model switch', () => {
+  it('requires the negotiated feature array rather than an object or top-level flag', () => {
+    expect(gatewaySupportsUserModelSwitch({ features: ['userModelSwitch'] })).toBe(true);
+    expect(gatewaySupportsUserModelSwitch({ features: { userModelSwitch: true } })).toBe(false);
+    expect(gatewaySupportsUserModelSwitch({ userModelSwitch: true })).toBe(false);
+    expect(gatewaySupportsUserModelSwitch({ features: [], userModelSwitch: true })).toBe(false);
+  });
+});
 
 describe('the session model choice transport', () => {
   it('preserves a pending change instead of treating acceptance as application', async () => {

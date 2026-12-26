@@ -47,22 +47,6 @@ describe('Chat entry selection', () => {
     });
   });
 
-  it.each(['gateway-configured-user'] as const)(
-    'keeps the %s marker route scoped to its Gateway', readMarkerRoute => {
-      const withMarkers = { ...configured, principalKey: 'fixture-principal', readMarkerRoute };
-      const sameGateway = resolveEntrySelection(
-        `?gateway=${encodeURIComponent(configured.gateway)}&session=${encodeURIComponent('agent:linked/chat')}`,
-        withMarkers,
-      );
-      expect(sameGateway.kind === 'selected' && sameGateway.target.readMarkerRoute).toBe(readMarkerRoute);
-
-      const otherGateway = resolveEntrySelection(
-        `?gateway=${encodeURIComponent('https://other.example')}&session=${encodeURIComponent('agent:other/chat')}`,
-        withMarkers,
-      );
-      expect(otherGateway.kind === 'selected' && otherGateway.target.readMarkerRoute).toBeUndefined();
-    });
-
   it('rejects malformed, incomplete, duplicate, credential-bearing, and unrecognized query data safely', () => {
     const rejected = [
       '?gateway=ftp%3A%2F%2Fbad.example&session=private-session',

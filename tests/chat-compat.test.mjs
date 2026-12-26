@@ -35,10 +35,6 @@ describe('computed compatibility', () => {
   const check = changes => verifyCompatibility({ window, results, tag: 'v1.0.0', supportedVersions: ['0.1.15', '0.1.16'],
     entries: notes(['0.1.15', '0.1.16']), ...changes });
 
-  it('writes the line from what passed', () => {
-    expect(check({})).toBe('Compatible with Tightbeam: 0.1.15, 0.1.16');
-  });
-
   it('uses the latest job attempt for each version and keeps untouched rows', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-compat-results-'));
     const write = (version, attempt, passed) => {

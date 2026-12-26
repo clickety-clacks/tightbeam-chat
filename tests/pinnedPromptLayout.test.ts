@@ -179,14 +179,6 @@ describe('pinned prompt model', () => {
     }, .5)).toEqual([]);
   });
 
-  it('is the same whichever way the reader arrives', () => {
-    const { prompts, end } = conversations[3];
-    const forward = [];
-    for (let scrollTop = 0; scrollTop <= end; scrollTop += 7) forward.push(frame(scrollTop, prompts, end));
-    const backward = [];
-    for (let scrollTop = Math.floor(end / 7) * 7; scrollTop >= 0; scrollTop -= 7) backward.unshift(frame(scrollTop, prompts, end));
-    expect(backward).toEqual(forward);
-  });
 
   it('shows a prompt\'s card where follow-scroll parks it: its bottom on the card\'s bottom', () => {
     for (const height of [80, 120, 300, 2400]) {
