@@ -23,7 +23,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm run check
-      - run: npm test
+      - run: npm test -- --maxWorkers=1
       - run: npm run test:release-watch
       - run: npm run build
       - run: npm run build:chat-server

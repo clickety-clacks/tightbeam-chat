@@ -1,0 +1,25 @@
+name: Compare affected suites on the base revision
+
+on:
+  push:
+    branches: [verify/chat-production-macos-intel-c59a3d6]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 50ab45dd8cd5608a19eb4d7938808d2bf4933596
+          persist-credentials: false
+      - name: Confirm candidate revision
+        run: test "$(git rev-parse HEAD)" = 50ab45dd8cd5608a19eb4d7938808d2bf4933596
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test -- tests/component.test.tsx tests/readingPosition.test.tsx tests/hostComposer.test.tsx tests/workItemStrip.test.tsx
