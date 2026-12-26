@@ -1,6 +1,6 @@
 // Isolated rendered-Chat replay. Serve an existing build; all HTTP/WS data is synthetic.
 // npm install --prefix <tools> playwright ws
-// CHAT_REPLAY_TOOLS=<tools> node scripts/compat/live-pills.mjs <public-dir> <evidence-dir> [--baseline]
+// CHAT_REPLAY_TOOLS=<tools> node scripts/compat/live-pills.mjs <public-dir> <evidence-dir> [--baseline] [--chromium-only|--webkit-only]
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -18,8 +18,10 @@ const id = 'wi_00000000-0000-4000-8000-000000000001';
 const holder = 'fixture-worker', assignment = 'asg_fixture';
 const page = { hasMoreBefore: false, hasMoreAfter: false, oldestCursor: null, newestCursor: null };
 const json = (res, body) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); };
+let failed = false;
 for (const [engine, browserType] of [['chromium', chromium], ['webkit', webkit]]) {
   if (process.argv.includes('--webkit-only') && engine !== 'webkit') continue;
+  if (process.argv.includes('--chromium-only') && engine !== 'chromium') continue;
   const requests = [], sockets = new Set(); let active = windowCase === '--opening-end' ? [41] : [], turn = 41;
   let filed = windowCase !== '--filed';
   const frames = [];
@@ -203,9 +205,11 @@ for (const [engine, browserType] of [['chromium', chromium], ['webkit', webkit]]
     fs.writeFileSync(path.join(out, `${engine}-failure.json`), JSON.stringify({ error: String(error), results, requests, frames, errors,
       view: await tab?.evaluate(() => { const p = document.querySelector('[data-work-item]'); const r = p?.getBoundingClientRect();
         return { visibility: document.visibilityState, width: innerWidth, height: innerHeight, rect: r?.toJSON() }; }),
-      body: await tab?.locator('body').innerText() }, null, 2)); await tab?.screenshot({ path: path.join(out, `${engine}-failure.png`) }); throw error;
+      body: await tab?.locator('body').innerText() }, null, 2)); await tab?.screenshot({ path: path.join(out, `${engine}-failure.png`) });
+    console.error(error); failed = true;
   } finally {
     clearInterval(beat); await browser?.close(); for (const row of sockets) row.socket.terminate();
     await new Promise(resolve => wss.close(resolve)); await new Promise(resolve => server.close(resolve));
   }
 }
+if (failed) process.exitCode = 1;
