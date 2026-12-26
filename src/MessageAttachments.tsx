@@ -88,13 +88,13 @@ function imageAttachment(value: unknown): ImageAttachment | undefined {
 function deliveryPresentation(value: unknown): { readonly outcome: 'pending' | 'delivered' | 'not-delivered' | 'unknown';
   readonly label: string; readonly reason?: string } | undefined {
   const item = objectRecord(value);
-  if (!item?.delivery || typeof item.delivery !== 'object' || Array.isArray(item.delivery)) return undefined;
   const delivery = objectRecord(item?.delivery);
-  const rawOutcome = delivery?.outcome;
+  if (!delivery) return undefined;
+  const rawOutcome = delivery.outcome;
   const outcome = rawOutcome === 'pending' || rawOutcome === 'delivered' ||
       rawOutcome === 'not-delivered' || rawOutcome === 'unknown'
     ? rawOutcome : 'unknown';
-  const reason = objectRecord(delivery?.reason);
+  const reason = objectRecord(delivery.reason);
   const reasonText = outcome !== 'delivered' && typeof reason?.message === 'string' && reason.message.trim()
     ? formatVisibleIds(reason.message) : undefined;
   const label = outcome === 'pending' ? 'Delivery pending'

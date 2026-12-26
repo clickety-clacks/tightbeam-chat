@@ -128,6 +128,10 @@ const FULL_ITEM = /^(?:wi:)?(wi_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 const UNKNOWN_AGENT = 'An agent';
 const IDLE_REASONS = new Set(['no_current_path', 'latest_terminal_failed', 'latest_terminal_canceled', 'all_open_assignments_not_lively']);
 
+export function waitTargetItem(scope: string | null): string | undefined {
+  return FULL_ITEM.exec(scope ?? '')?.[1];
+}
+
 export function isIdleBreathing(state: WorkItemBreathing): boolean {
   return IDLE_REASONS.has(state.reason);
 }
@@ -213,7 +217,7 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
       return shown;
     };
     if (!wait.conditionKind) return [step({ kind: 'time' }), { kind: 'unreadable', what: 'time' }];
-    const target = FULL_ITEM.exec(wait.conditionScope ?? '')?.[1];
+    const target = waitTargetItem(wait.conditionScope);
     if (!target) return [step({ kind: 'notice', name: wait.conditionKind, scope: wait.conditionScope }),
       { kind: 'unreadable', what: 'notice' }];
     if (visited.has(target)) {
@@ -358,7 +362,7 @@ export function onePerChain(followed: readonly ChainGroup[]): ChainGroup[] {
   ));
 }
 
-function raiserSession(raiserId: string | null): string | null {
+export function raiserSession(raiserId: string | null): string | null {
   return raiserId?.startsWith('agent:agent:') ? raiserId.slice('agent:'.length)
     : raiserId?.startsWith('session:') ? raiserId.slice('session:'.length) : null;
 }

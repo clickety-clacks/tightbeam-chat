@@ -46,21 +46,14 @@ export async function advanceReadMarkerForwardOnly(port: ReadMarkerPort,
   candidate: ReadMarkerCandidate, signal: AbortSignal): Promise<void> {
   if (!candidate.userId || !candidate.scopeKey || !isReadMarkerSequence(candidate.sequence)) return;
 
-  let current = await port.readReadMarker(candidate.scopeKey, signal);
-  if (!current.supported || (current.marker !== null && !isReadMarkerSequence(current.marker))) return;
-  let conflicts = 0;
+  for (let conflicts = 0; ; conflicts++) {
+    const current = await port.readReadMarker(candidate.scopeKey, signal);
+    if (!current.supported || (current.marker !== null && !isReadMarkerSequence(current.marker))) return;
+    if (conflicts >= 3) return;
 
-  while (true) {
     const request = prepareReadMarkerWrite(candidate, current.marker);
     if (!request) return;
-
     const result = await port.writeReadMarker(request, signal);
     if (result !== 'conflict') return;
-
-    const reread = await port.readReadMarker(candidate.scopeKey, signal);
-    if (!reread.supported || (reread.marker !== null && !isReadMarkerSequence(reread.marker))) return;
-    current = reread;
-    conflicts++;
-    if (conflicts >= 3) return;
   }
 }
