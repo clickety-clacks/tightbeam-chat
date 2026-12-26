@@ -1017,7 +1017,7 @@ async function serveDecisionRequests(request, response, gateway, target, princip
     const raiser = row?.currentRaiserSessionKey ?? row?.raiserSessionKey ??
       (typeof row?.raiserId === 'string' && row.raiserId.startsWith('session:') ? row.raiserId.slice('session:'.length) : undefined);
     return raiser === target.sessionKey && (row.kind === 'operator' || row.kind === 'statute' ||
-      (row.kind === 'agent' && !row.expecterSessionKey && (!row.expecterUserId || row.expecterUserId === principalKey)));
+      (row.kind === 'agent' && row.expecterUserId === principalKey));
   };
   if (!target.decisionId) {
     const reply = await dispatch('decision-requests', { status: 'open' });
