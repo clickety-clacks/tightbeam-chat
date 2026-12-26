@@ -226,11 +226,11 @@ test('answers inline decision requests and follows Firehose updates in the open 
       });
       publish('filed', pending);
       const external = card(pending.conciseAsk);
-      await external.getByRole('button', { name: /Send (answer|ruling)/ }).waitFor();
+      await external.getByRole('button', { name: 'Send answer', exact: true }).waitFor();
       publish('changed', { ...pending, status, rowVersion: 2 });
       await external.getByRole('status').getByText(label, { exact: true }).waitFor();
       assert.equal(await external.getByRole('radio').count(), 0);
-      assert.equal(await external.getByRole('button', { name: /Send (answer|ruling)/ }).count(), 0);
+      assert.equal(await external.getByRole('button', { name: 'Send answer', exact: true }).count(), 0);
     }
     assert.equal(submissions.length, 2);
     assert.deepEqual(pageErrors, []);
