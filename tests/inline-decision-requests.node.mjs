@@ -48,8 +48,8 @@ function json(response, payload, status = 200) {
 
 test('answers inline decision requests and follows Firehose updates in the open conversation', { timeout: 60_000 }, async () => {
   const hydrated = request('dr_hydrated', {
-    conciseAsk: 'Choose a route', deadlineAt, assignmentId: 'asg_route',
-    context: { project: 'Route planning', workItemId: 'wi_route', note: 'Bring the **printed schedule**.',
+    conciseAsk: 'Choose a route', deadlineAt, assignmentId: 'asg_route', workItemId: 'wi_route',
+    context: { project: 'Route planning', note: 'Bring the **printed schedule**.',
       artifacts: [{ title: 'Route map', url: evidenceLink }] },
   });
   const rows = new Map([[hydrated.id, hydrated]]);
@@ -101,6 +101,7 @@ test('answers inline decision requests and follows Firehose updates in the open 
   const firehose = new WebSocketServer({ server: gateway, path: '/ws/changes' });
   const subscriptionId = 'chat-decision-requests';
   let decisionSocket;
+  let decisionClasses;
   let sequence = 0;
   firehose.on('connection', socket => {
     socket.on('message', raw => {
@@ -115,17 +116,23 @@ test('answers inline decision requests and follows Firehose updates in the open 
             return;
           }
           decisionSocket = socket;
+          decisionClasses = frame.filters.classes;
           sequence = 0;
         }
         send({ type: 'subscription_ready', subscriptionId: frame.subscriptionId });
       }
     });
   });
-  function publish(event, row) {
+  function publish(event, row, { scoped = false } = {}) {
     assert.ok(decisionSocket, 'Chat subscribed to the decision request Firehose');
     rows.set(row.id, row);
+    const eventClass = `decision_request.${event}`;
+    // The Gateway requires exact class membership for scoped notices.
+    const matches = scoped ? decisionClasses.includes(eventClass)
+      : decisionClasses.some(filter => filter === eventClass || (filter.endsWith('.') && eventClass.startsWith(filter)));
+    if (!matches) return;
     decisionSocket.send(JSON.stringify({ type: 'change', seq: ++sequence, subscriptionId,
-      class: `decision_request.${event}`, refs: { decisionRequestId: row.id } }));
+      class: eventClass, refs: { decisionRequestId: row.id } }));
   }
 
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-decisions-'));
@@ -222,16 +229,28 @@ test('answers inline decision requests and follows Firehose updates in the open 
     for (const [status, label] of [['ruled', 'Ruled'], ['answered', 'Answered'],
       ['withdrawn', 'Withdrawn'], ['superseded', 'Superseded']]) {
       const pending = request(`dr_external_${status}`, {
-        conciseAsk: `External ${status} example`, kind: status === 'ruled' ? 'operator' : 'agent',
+        conciseAsk: `External ${status} example`, kind: ['ruled', 'superseded'].includes(status) ? 'operator' : 'agent',
       });
       publish('filed', pending);
       const external = card(pending.conciseAsk);
       await external.getByRole('button', { name: 'Send answer', exact: true }).waitFor();
-      publish('changed', { ...pending, status, rowVersion: 2 });
+      publish('changed', { ...pending, status, rowVersion: 2 }, { scoped: status === 'superseded' });
       await external.getByRole('status').getByText(label, { exact: true }).waitFor();
       assert.equal(await external.getByRole('radio').count(), 0);
       assert.equal(await external.getByRole('button', { name: 'Send answer', exact: true }).count(), 0);
     }
+    const transferred = request('dr_transferred', { conciseAsk: 'Confirm pickup' });
+    publish('filed', transferred);
+    const previousCard = card(transferred.conciseAsk);
+    await previousCard.getByRole('button', { name: 'Send answer', exact: true }).waitFor();
+    const transferRead = tab.waitForResponse(response =>
+      new URL(response.url()).pathname === decisionRoute + '/' + transferred.id);
+    publish('changed', { ...transferred, currentRaiserSessionKey: foreign.raiserSessionKey, rowVersion: 2 },
+      { scoped: true });
+    assert.equal((await transferRead).status(), 404);
+    await previousCard.waitFor({ state: 'detached' });
+    await initial.getByRole('status').waitFor();
+
     assert.equal(submissions.length, 2);
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(fixtureErrors, []);
