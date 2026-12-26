@@ -52,7 +52,7 @@ function decodeRequest(value: unknown): DecisionRequest | undefined {
     conciseAsk: text(row.conciseAsk) ?? text(context.conciseAsk),
     deadlineAt: timestamp(row.deadlineAt) ? row.deadlineAt : undefined,
     note: text(row.note) ?? text(context.note), project: text(context.project),
-    assignmentId: text(row.assignmentId), workItemId: text(context.workItemId),
+    assignmentId: text(row.assignmentId), workItemId: text(row.workItemId) ?? text(context.workItemId),
     answer: text(row.answer) ?? text(row.decision) ?? text(row.withdrawnReason) ?? text(row.returnReason),
     rowVersion: typeof row.rowVersion === 'number' ? row.rowVersion : 0 };
 }
@@ -85,7 +85,9 @@ export function createDecisionRequestTransport(
       const reply = await fetch(path(sessionKey, id), { signal, cache: 'no-store' });
       if (reply.status === 404) return undefined;
       if (!reply.ok) throw new Error('Could not load the decision request.');
-      return decodeRequest((await reply.json()).item);
+      const row = decodeRequest((await reply.json()).item);
+      if (!row || row.id !== id) throw new Error('Invalid decision request detail.');
+      return row;
     },
     async submit(sessionKey, id, mode, value, signal) {
       const reply = await fetch(path(sessionKey, id), { method: 'POST', signal,
@@ -155,8 +157,13 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
             if (lifetime.signal.aborted) break;
             pending.delete(id);
             try {
+              const before = rows.get(id);
               const row = await source.read(sessionKey, id, lifetime.signal);
               if (row) store(row);
+              else if (before && rows.get(id) === before && !lifetime.signal.aborted) {
+                rows.delete(id);
+                publish();
+              }
             } catch (error) {
               pending.add(id);
               throw error;
@@ -231,7 +238,8 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
           }
         }, close);
         channel.send({ type: 'subscribe', protocolVersion: 2, subscriptionId,
-          filters: { classes: ['decision_request.'] } });
+          // Scoped lifecycle notices require an exact class match at the Gateway.
+          filters: { classes: ['decision_request.', 'decision_request.changed'] } });
       } catch { close(); }
     }
 
