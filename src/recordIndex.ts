@@ -18,6 +18,11 @@ export function getIndex<T>(node: RecordIndex<T> | undefined, key: number): T | 
   return node?.value;
 }
 
+function branch<T>(zero: RecordIndex<T> | undefined, one: RecordIndex<T> | undefined): RecordIndex<T> {
+  return { zero, one, min: zero?.min ?? one!.min, max: one?.max ?? zero!.max,
+    maxTime: Math.max(zero?.maxTime ?? -Infinity, one?.maxTime ?? -Infinity) };
+}
+
 export function putIndex<T>(node: RecordIndex<T> | undefined, key: number, value: T,
   time = -Infinity, bit = 52): RecordIndex<T> {
   if (bit < 0) return node?.value === value ? node : { value, min: key, max: key, maxTime: time };
@@ -25,22 +30,19 @@ export function putIndex<T>(node: RecordIndex<T> | undefined, key: number, value
   const zero = right ? node?.zero : putIndex(node?.zero, key, value, time, bit - 1);
   const one = right ? putIndex(node?.one, key, value, time, bit - 1) : node?.one;
   if (node && zero === node.zero && one === node.one) return node;
-  return { zero, one, min: zero?.min ?? one!.min, max: one?.max ?? zero!.max,
-    maxTime: Math.max(zero?.maxTime ?? -Infinity, one?.maxTime ?? -Infinity) };
+  return branch(zero, one);
 }
 
 /** Remove one key while keeping the fixed-depth lookup metadata current. */
 export function removeIndex<T>(node: RecordIndex<T> | undefined, key: number,
   bit = 52): RecordIndex<T> | undefined {
-  if (!node) return undefined;
-  if (bit < 0) return undefined;
+  if (!node || bit < 0) return undefined;
   const right = Math.floor(key / 2 ** bit) % 2 !== 0;
   const zero = right ? node.zero : removeIndex(node.zero, key, bit - 1);
   const one = right ? removeIndex(node.one, key, bit - 1) : node.one;
   if (zero === node.zero && one === node.one) return node;
   if (!zero && !one) return undefined;
-  return { zero, one, min: zero?.min ?? one!.min, max: one?.max ?? zero!.max,
-    maxTime: Math.max(zero?.maxTime ?? -Infinity, one?.maxTime ?? -Infinity) };
+  return branch(zero, one);
 }
 
 export function trimIndexBelow<T>(node: RecordIndex<T> | undefined, floor: number): RecordIndex<T> | undefined {
@@ -48,8 +50,7 @@ export function trimIndexBelow<T>(node: RecordIndex<T> | undefined, floor: numbe
   if (node.min >= floor) return node;
   const zero = trimIndexBelow(node.zero, floor);
   const one = trimIndexBelow(node.one, floor);
-  return { zero, one, min: zero?.min ?? one!.min, max: one?.max ?? zero!.max,
-    maxTime: Math.max(zero?.maxTime ?? -Infinity, one?.maxTime ?? -Infinity) };
+  return branch(zero, one);
 }
 
 /** Find the first sequence whose timestamp is later, without scanning rows. */
