@@ -28,7 +28,6 @@ export function DecisionRequestCard({ request, agentName, submit, renderMarkdown
   const [error, setError] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
   const open = request.status === 'open';
-  const ruling = request.kind !== 'agent';
   const options = request.kind === 'statute' && !request.options.length ? ['allow', 'deny'] : request.options;
   const custom = choice === 'other' || options.length === 0;
   const value = custom ? answer.trim() : typeof choice === 'number' ? options[choice] : undefined;
@@ -70,7 +69,7 @@ export function DecisionRequestCard({ request, agentName, submit, renderMarkdown
           rows={2} onChange={event => setAnswer(event.target.value)} />
       </div>}
       <button type="submit" disabled={sending || !value}>
-        {sending ? 'Sending…' : ruling ? 'Send ruling' : 'Send answer'}
+        {sending ? 'Sending…' : 'Send answer'}
       </button>
       {error && <p role="alert">{error}</p>}
     </form>}
