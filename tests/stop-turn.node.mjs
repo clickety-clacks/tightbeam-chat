@@ -239,6 +239,10 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     assert.equal(cancellations.length, 1, 'Opening the menu must not stop work');
     assert.equal(await composer.inputValue(), 'Continue with a different plan.');
     await steer.focus();
+    await steer.press('ArrowDown');
+    assert.equal(await queue.evaluate(node => node === document.activeElement), true);
+    await queue.press('ArrowUp');
+    assert.equal(await steer.evaluate(node => node === document.activeElement), true);
     await steer.press('Escape');
     await sendMenu.waitFor({ state: 'hidden' });
     assert.equal(await send.evaluate(node => node === document.activeElement), true);
@@ -257,6 +261,8 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
       op: 'upsert', refs: { sessionKey, messageId: queuedMessage.id }, payload: queuedMessage });
     await tab.getByText('Queued', { exact: true }).waitFor();
+    publish({ type: 'change', schemaVersion: 2, class: 'turn.ended', resource: 'turns',
+      op: 'upsert', refs: { sessionKey, turnSeq: 41 }, payload: { ...turn, status: 'canceled', rowVersion: 3 } });
     publish({ type: 'change', schemaVersion: 2, class: 'turn.started', resource: 'turns',
       op: 'upsert', refs: { sessionKey, turnSeq: 42 },
       payload: { ...turn, seq: 42, messageId: queuedMessage.id, status: 'running',
@@ -303,11 +309,19 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await composer.fill('A replacement plan.');
     await send.click();
     const fallback = sendMenu.getByRole('menuitem', { name: 'Steer Current Turn Stop then send', exact: true });
+    const refusedCancel = new Promise(resolve => { receivedCancel = resolve; });
+    await fallback.click();
+    await refusedCancel;
+    json(heldCancel, { error: { code: 'cancel_refused', message: 'The turn could not be stopped.' } }, 409);
+    await tab.getByText("Couldn't stop and send. Your draft is still here.", { exact: true }).waitFor();
+    assert.equal(await composer.inputValue(), 'A replacement plan.');
+    assert.equal(posts.length, 2, 'A definite stop refusal preserves the draft without posting');
+    await send.click();
     const fallbackCancel = new Promise(resolve => { receivedCancel = resolve; });
     await fallback.click();
     await fallbackCancel;
     assert.equal(posts.length, 2, 'Fallback must wait for stop confirmation before posting');
-    assert.equal(cancellations.length, 3);
+    assert.equal(cancellations.length, 4);
     json(heldCancel, { result: { ok: true } });
     await tab.getByText('A replacement plan.', { exact: true }).waitFor();
     await tab.waitForFunction(() => document.querySelector('textarea').value === '');
