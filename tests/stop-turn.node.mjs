@@ -45,10 +45,10 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
   const messages = [
     ...Array.from({ length: 24 }, (_, index) => ({ id: `filler-${index}`, seq: index + 10, role: 'user',
       sender: 'user:' + principalKey, content: `Planning background ${index}. More background for the conversation page.` })),
-    { id: 'previous', seq: 100, role: 'assistant', sender: sessionKey, content: 'An earlier canceled plan.', turnSeq: 10 },
+    { id: 'previous', seq: 100, role: 'assistant', content: 'An earlier canceled plan.', turnSeq: 10 },
     { id: 'prompt', seq: 101, role: 'user', sender: 'user:' + principalKey, content: 'Start planning.', turnSeq: 41 },
-    { id: 'reply', seq: 102, role: 'assistant', sender: sessionKey, content: 'An interrupted plan.', turnSeq: 41 },
-    { id: 'later', seq: 103, role: 'assistant', sender: sessionKey, content: 'A different reply.', turnSeq: 43 },
+    { id: 'reply', seq: 102, role: 'assistant', content: 'An interrupted plan.', turnSeq: 41 },
+    { id: 'later', seq: 103, role: 'assistant', content: 'A different reply.', turnSeq: 43 },
   ].map(row => ({ ...row, sessionKey, rowVersion: 1, at: raisedAt + row.seq }));
   const gateway = http.createServer(async (incoming, response) => {
     try {
@@ -65,7 +65,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
       if (p.endsWith('/messages')) {
         const older = url.searchParams.has('before');
         return json(response, { schemaVersion: 1, resource: 'transcript messages', items: older ? [{
-          id: 'old-page', seq: 1, rowVersion: 1, sessionKey, role: 'assistant', sender: sessionKey,
+          id: 'old-page', seq: 1, rowVersion: 1, sessionKey, role: 'assistant',
           content: 'An older interrupted reply.', at: raisedAt, turnSeq: 9,
         }] : messages, page: older ? page : { ...page, hasMoreBefore: true, oldestCursor: 'message-10', newestCursor: 'message-103' } });
       }
