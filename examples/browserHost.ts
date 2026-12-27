@@ -2,6 +2,7 @@ import { AuthorizationError, type HostIdentity } from '../src/types';
 import type { Public019Channel, Public019Host } from '../src/public019';
 import { normalizeSubmitterAttribution, readBrowserRememberedSubmitterDisplayName } from '../src/submitterAttribution';
 import { personSubmitter, readBrowserChatPerson } from '../src/personLink';
+import { createDecisionRequestTransport } from '../src/decisionRequests';
 import type { ChatTarget } from './entry';
 
 function isAuthorizationFailureCode(value: unknown): boolean {
@@ -10,7 +11,7 @@ function isAuthorizationFailureCode(value: unknown): boolean {
     'authentication_failed', 'auth_failed'].includes(value.toLowerCase());
 }
 
-type SocketPath = '/ws/changes' | '/ws/work-changes';
+type SocketPath = '/ws/changes' | '/ws/work-changes' | '/ws/decision-changes';
 
 /** Header and WebSocket parameter naming the Tightbeam user this browser acts as (see the Chat server). */
 export const CHAT_USER_HEADER = 'x-tightbeam-chat-user';
@@ -26,7 +27,7 @@ function chatSocketUrl(path: SocketPath, target: ChatTarget, user?: string): URL
   if (user) url.searchParams.set(CHAT_USER_PARAMETER, user);
   url.searchParams.set('protocolVersion', '2');
   url.searchParams.set('gateway', target.gateway);
-  if (path !== '/ws/work-changes') url.searchParams.set('sessionKey', target.sessionKey);
+  if (path === '/ws/changes') url.searchParams.set('sessionKey', target.sessionKey);
   url.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return url;
 }
@@ -107,7 +108,7 @@ export function browserHost(target: ChatTarget): Public019Host {
   }
 
   // A person acting as their own user keeps their own read marker.
-  return {
+  const host: Public019Host = {
     currentIdentity,
     ...(target.readMarkerRoute ? {
       readMarkerRoute: target.readMarkerRoute,
@@ -146,6 +147,7 @@ export function browserHost(target: ChatTarget): Public019Host {
     ...(target.workItemPillsEnabled === true
       ? { openAuthenticatedWorkChanges: (signal: AbortSignal) => open('/ws/work-changes', signal) } : {}),
   };
+  return { ...host, decisionRequests: createDecisionRequestTransport(host.fetch, signal => open('/ws/decision-changes', signal)) };
 }
 
 /** The existing Tightbeam users, as the Gateway lists them. Chat never makes users. */

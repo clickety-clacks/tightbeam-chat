@@ -1,3 +1,5 @@
+import { DecisionRequestCard } from './DecisionRequestCard';
+import { useDecisionRequests, type DecisionRequest, type DecisionRequestTransport } from './decisionRequests';
 import { newUuid } from './uuid';
 import { composerModelText } from './runningModel';
 import { uncoveredRecordEvents, recordEventPresentation, titledRecordEvents } from './sessionRecordEvents';
@@ -127,6 +129,7 @@ const toolHistoryErrorGraceMs = 1000;
 const pendingSendTimeoutMs = 2 * 60 * 1000;
 
 type TimelineItem =
+  | { readonly kind: 'decision-request'; readonly request: DecisionRequest }
   | { readonly kind: 'record-event'; readonly event: SessionRecordEvent }
   | { readonly kind: 'tool'; readonly call: ToolCallRecord }
   | { readonly kind: 'turn-tool'; readonly entry: ActivityLine }
@@ -342,6 +345,7 @@ function messageSourceLabel(record: CanonicalMessage, defaultLabel: string): str
 
 function itemTime(item: TimelineItem): number | undefined {
   if (item.kind === 'tool') return item.call.startedAt;
+  if (item.kind === 'decision-request') return item.request.raisedAt;
   if (item.kind === 'record-event') return item.event.at;
   if (item.kind === 'activity' || item.kind === 'activity-fold' || item.kind === 'overflow' || item.kind === 'turn-tool') return undefined;
   const value = item.kind === 'transition' ? item.record.createdAt
@@ -599,7 +603,7 @@ function transcriptIndex(timeline: readonly TimelineItem[]) {
   const placements: PendingPlacement[] = [];
   let pending: TimelineItem[] = [];
   for (const item of timeline) {
-    if (item.kind === 'record-event' || (item.kind === 'local' && !item.canonical)) { pending.push(item); continue; }
+    if (item.kind === 'record-event' || item.kind === 'decision-request' || (item.kind === 'local' && !item.canonical)) { pending.push(item); continue; }
     const anchor = item.kind === 'bubble' ? item.anchorSeq ?? item.bubble.record.seq : item.kind === 'transition'
       ? item.record.seq : item.kind === 'activity' || item.kind === 'overflow' ? item.entry.anchorSeq
         : item.kind === 'activity-fold' ? item.entry.anchorSeq
@@ -615,21 +619,24 @@ function transcriptIndex(timeline: readonly TimelineItem[]) {
 
 // Record events have their own timestamp/id domain, never a transcript sequence.
 // Position them before the next later message and then among the anchored tools.
-function eventPlacements(events: readonly SessionRecordEvent[], records: readonly ConversationRecord[]): PendingPlacement[] {
+function eventPlacements(events: readonly SessionRecordEvent[], requests: readonly DecisionRequest[], records: readonly ConversationRecord[]): PendingPlacement[] {
   const times = records.flatMap(row => {
     const at = row.createdAt ? Date.parse(row.createdAt) : NaN;
     return Number.isFinite(at) ? [{ at, seq: row.seq }] : [];
   }).sort((a, b) => a.at - b.at || a.seq - b.seq);
   const suffix: number[] = [];
   for (let i = times.length - 1; i >= 0; i--) suffix[i] = Math.min(times[i].seq, suffix[i + 1] ?? Infinity);
-  return events.map(event => {
+  const items: TimelineItem[] = [...events.map(event => ({ kind: 'record-event' as const, event })),
+    ...requests.map(request => ({ kind: 'decision-request' as const, request }))];
+  return items.map(item => {
+    const at = itemTime(item)!;
     let low = 0, high = times.length;
     while (low < high) {
       const mid = (low + high) >>> 1;
-      if (times[mid].at <= event.at) low = mid + 1;
+      if (times[mid].at <= at) low = mid + 1;
       else high = mid;
     }
-    return { item: { kind: 'record-event', event }, beforeAnchor: suffix[low] };
+    return { item, beforeAnchor: suffix[low] };
   });
 }
 
@@ -2768,11 +2775,12 @@ const KEYBOARD_SETTLE_MS = 1000;
 
 function ChatBody({ runtime, renderMessage, className, hostBridge, configuredConversationHref, activitySummaries,
   submitterAttributionEnabled, personLinkTarget, sessionNotFoundText = SESSION_NOT_FOUND_TEXT, scrollPinnedPrompts, longPromptClamp,
-  recoverySnapshot, sessionModelChoice, connectionDetails, releaseNotesPlatform = 'chat' }: {
+  recoverySnapshot, sessionModelChoice, decisionRequests, connectionDetails, releaseNotesPlatform = 'chat' }: {
   releaseNotesPlatform?: ReleaseNotesPlatform;
   connectionDetails?: readonly ConnectionDetailRow[];
   activitySummaries?: ActivitySummaryTransport;
   sessionModelChoice?: SessionModelChoiceTransport;
+  decisionRequests?: DecisionRequestTransport;
   runtime: ChatRuntime;
   renderMessage?: TightbeamChatProps['renderMessage'];
   className?: string;
@@ -2786,6 +2794,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   recoverySnapshot: ChatRecoverySnapshot;
 }) {
   const state = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot);
+  const decisions = useDecisionRequests(decisionRequests, state.sessionKey);
   const [pendingSendClock, setPendingSendClock] = useState(() => Date.now());
   const nextPendingSendDeadline = useMemo(() => {
     const deadlines = state.sends.flatMap(send => {
@@ -3394,7 +3403,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   }, [state.sends, state.sessionKey]);
   const transcript = useMemo(() => transcriptIndex(timeline), [timeline]);
   const eventPositions = useMemo(() => eventPlacements(
-    uncoveredRecordEvents(state.recordEvents ?? [], state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges), state.records), [state.recordEvents, state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges]);
+    uncoveredRecordEvents(state.recordEvents ?? [], state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges), decisions?.rows ?? [], state.records), [decisions, state.recordEvents, state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges]);
   const pending = useMemo(() => placePending([...transcript.placements, ...eventPositions].sort((a, b) =>
     (itemTime(a.item) ?? Infinity) - (itemTime(b.item) ?? Infinity) ||
     (a.item.kind === 'record-event' && b.item.kind === 'record-event' ? a.item.event.eventId.localeCompare(b.item.event.eventId) : 0)), tools),
@@ -4055,6 +4064,11 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     }) ? previousList : nextScrollPinnedPromptList;
   stableScrollPinnedPromptList.current = scrollPinnedPromptList;
   const renderItem = useCallback((item: TimelineItem) => {
+        if (item.kind === 'decision-request' && decisions) {
+          return <DecisionRequestCard key={item.request.id} request={item.request} agentName={agentName}
+            submit={decisions.submit} renderMarkdown={content => <MarkdownBody content={content} />} />;
+        }
+        if (item.kind === 'decision-request') return null;
         if (item.kind === 'record-event') {
           const key = 'record-event:' + item.event.eventId;
           const presentation = recordEventPresentation(item.event, state.workItems);
@@ -4221,7 +4235,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
           </div>
         </article>;
-  }, [state.workItems, activityPlan.toolItems, expandedActivityRuns, expandedToolCalls, toggleActivityRun, setToolCallExpanded,
+  }, [decisions, state.workItems, activityPlan.toolItems, expandedActivityRuns, expandedToolCalls, toggleActivityRun, setToolCallExpanded,
     revealingActivityItems, finishActivityReveal, reading.registerRow, reading.preserveVisiblePosition,
     reading.reconcileViewportLayout, preserveReadingPosition, expandRun,
     renderMessage, agentName, state.status, runtime, retryTranscript, restoreFailedMessage,
@@ -4281,7 +4295,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         {pending.tail.map(renderItem)}
         {caption && state.activeTurn && <WorkingStateCaption caption={caption} turnSeq={state.activeTurn.turn.seq} />}
         {state.status === 'ready' && !state.conversationError && !state.sessionNotFound &&
-          bubbles.length === 0 && localSends.length === 0 &&
+          bubbles.length === 0 && localSends.length === 0 && !decisions?.rows.length &&
           <p className="tb-chat-empty">No messages yet.</p>}
       </TranscriptRenderBoundary>
       {/* Renders each card into its prompt's own row. Inside the transcript, after its rows, so
@@ -4408,7 +4422,7 @@ export function TightbeamChat({ sessionKey, adapter, identityKey, renderMessage,
       scrollPinnedPrompts={scrollPinnedPrompts === true}
       longPromptClamp={longPromptClamp === true}
       activitySummaries={adapter.activitySummaries} recoverySnapshot={recoverySnapshot.current}
-      sessionModelChoice={adapter.sessionModelChoice} connectionDetails={connectionDetails}
+      sessionModelChoice={adapter.sessionModelChoice} decisionRequests={adapter.decisionRequests} connectionDetails={connectionDetails}
       releaseNotesPlatform={releaseNotesPlatform} />
   </WebLinkClickContext.Provider></TranscriptRenderBoundary>;
 }

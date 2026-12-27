@@ -71,6 +71,7 @@ export interface Public019Channel {
 }
 
 export interface Public019Host {
+  readonly decisionRequests?: import('./decisionRequests').DecisionRequestTransport;
   /** A host-authorized fetch, including the appropriate bearer header for REST. */
   fetch(input: string, init: RequestInit): Promise<Response>;
   currentIdentity(): HostIdentity;
@@ -1128,6 +1129,7 @@ export function createPublic019Transport(config: Public019Config): { transport: 
 
   const openWorkChanges = config.host.openAuthenticatedWorkChanges;
   const transport: ChatTransport = {
+    decisionRequests: config.host.decisionRequests,
     ...(openWorkChanges ? { workItemPills: createWorkItemPillsTransport({ baseUrl, heartbeatTimeoutMs, responseTimeoutMs: timeoutMs,
       fetch: (input, init) => config.host.fetch(input, init),
       openAuthenticatedWorkChanges: (signal) => openWorkChanges.call(config.host, signal) }) } : {}),

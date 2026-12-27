@@ -21,6 +21,7 @@ function tunerAdapter(target: ChatTarget, observer: { current: ChatObserver }): 
   });
   const base = createTightbeamAdapter(transport, profile);
   return {
+    decisionRequests: base.decisionRequests,
     activitySummaries: createActivitySummaryTransport(host.fetch, `${origin}/__chat`),
     sessionModelChoice: createSessionModelChoiceTransport(host.fetch, `${origin}/__chat`),
     open(sessionKey: string): ChatRuntime {
