@@ -38,7 +38,7 @@ function json(response, payload, status = 200) {
 
 test('stops a running turn and keeps its trace under the interrupted reply', { timeout: 60_000 }, async () => {
   const errors = [], cancellations = [], requests = [], frames = [], posts = [], steers = [];
-  let steeringEnabled = false, steerOutcome = 'accepted';
+  let steeringEnabled = false, attachmentSteeringEnabled = true, steerOutcome = 'accepted';
   let restored = false, olderTurnReads = 0, refusedEventFeeds = 0, heldHistory, initialTurnReads = 0;
   let heldCancel, receivedCancel, eventRefused;
   const eventRefusal = new Promise(resolve => { eventRefused = resolve; });
@@ -81,8 +81,12 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
         }] : messages, page: older ? page : { ...page, hasMoreBefore: true, oldestCursor: 'message-10', newestCursor: 'message-103' } });
       }
       if (restored && p.endsWith('/turn-events')) return json(response, {}, 404);
+      if (p === '/upload') {
+        for await (const chunk of incoming) { /* consume fixture multipart body */ }
+        return json(response, { assetId: 'asset-plan', mimeType: 'text/plain', size: 4 });
+      }
       if (p === '/api/session-status') return json(response, { run: { turnSeq: steeringEnabled ? 45 : null },
-        capabilities: { steerCurrentRun: { supported: steeringEnabled, attachmentsSupported: steeringEnabled } } });
+        capabilities: { steerCurrentRun: { supported: steeringEnabled, attachmentsSupported: attachmentSteeringEnabled } } });
       if (p === '/api/session-control') {
         const chunks = [];
         for await (const chunk of incoming) chunks.push(chunk);
@@ -103,6 +107,9 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
         for await (const chunk of incoming) chunks.push(chunk);
         const command = JSON.parse(Buffer.concat(chunks));
         if (command.verb === 'decision-requests') return json(response, { result: { decisionRequests: [] } });
+        if (command.verb === 'assess_attachments') return json(response, { result: {
+          sessionKey, clientMessageId: command.params.clientMessageId,
+          attachments: command.params.assetIds.map(assetId => ({ assetId, assessment: 'will-deliver', reason: null })) } });
         if (command.verb === 'read-marker-set') return json(response, { result: { ok: true } });
         if (command.verb === 'post') {
           posts.push(command);
@@ -405,6 +412,25 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
       op: 'upsert', refs: { sessionKey, messageId: recovered.id }, payload: recovered });
     await uncertain.waitFor({ state: 'hidden' });
     await tab.getByText('An uncertain steer.', { exact: true }).waitFor();
+    // Text steering alone must not silently drop an attachment: use the labeled full-message fallback.
+    attachmentSteeringEnabled = false;
+    await tab.getByLabel('Choose files', { exact: true }).setInputFiles({
+      name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('plan') });
+    await composer.fill('Keep the attached plan.');
+    await tab.getByRole('list', { name: 'Attachments in this draft', exact: true }).waitFor();
+    await send.click();
+    await fallback.waitFor();
+    const attachmentCancel = new Promise(resolve => { receivedCancel = resolve; });
+    await fallback.click();
+    await attachmentCancel;
+    json(heldCancel, { result: { ok: true } });
+    await tab.getByText('Keep the attached plan.', { exact: true }).waitFor();
+    await tab.waitForFunction(() => document.querySelector('textarea').value === '');
+    assert.equal(steers.length, 3, 'Unsupported attachment steering never sends a partial steer');
+    assert.equal(cancellations.length, 5);
+    assert.equal(posts.length, 5);
+    assert.equal(posts[4].params.content, 'Keep the attached plan.');
+    assert.deepEqual(posts[4].params.attachments, [{ assetId: 'asset-plan', filename: 'plan.txt', mimeType: 'text/plain', size: 4 }]);
     // Reopen with canceled turn 41 behind a full latest page, and no optional event feed.
     restored = true;
     await tab.reload();
