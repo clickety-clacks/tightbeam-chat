@@ -216,6 +216,26 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     const composer = tab.locator('textarea');
     await composer.fill('Continue with a different plan.');
     assert.equal(await composer.inputValue(), 'Continue with a different plan.');
+    // Sending during work exposes choices without interrupting the running turn.
+    const send = tab.getByRole('button', { name: 'Send message', exact: true });
+    await send.click();
+    const sendMenu = tab.getByRole('menu', { name: 'The agent is working', exact: true });
+    await sendMenu.waitFor();
+    const steer = sendMenu.getByRole('menuitem', { name: /Steer Current Turn/ });
+    const queue = sendMenu.getByRole('menuitem', { name: 'Queue', exact: true });
+    await steer.waitFor();
+    await queue.waitFor();
+    for (const item of [steer, queue]) {
+      assert.equal(await item.locator('svg[aria-hidden="true"] path').count(), 1,
+        'Each send choice uses a native decorative icon');
+    }
+    assert.equal(cancellations.length, 1, 'Opening the menu must not stop work');
+    assert.equal(await composer.inputValue(), 'Continue with a different plan.');
+    await steer.focus();
+    await steer.press('Escape');
+    await sendMenu.waitFor({ state: 'hidden' });
+    assert.equal(await send.evaluate(node => node === document.activeElement), true);
+
     assert.equal(await trace.count(), 1);
     // Stop B has a known turn; warning A was unassociated because its metadata was held.
     publish({
