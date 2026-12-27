@@ -176,7 +176,7 @@ test('answers inline decision requests and follows Firehose updates in the open 
     assert.match(await initial.innerText(), /Sample planner · Decision request/);
     const details = initial.locator('details');
     assert.equal(await details.getAttribute('open'), null);
-    assert.ok(await details.evaluate(element => parseFloat(getComputedStyle(element).paddingTop) > 0));
+    assert.equal(await details.evaluate(element => getComputedStyle(element).paddingTop), '22px');
     const label = initial.getByText('Take the northern route', { exact: false });
     assert.ok(await label.evaluate(element => {
       const range = document.createRange();
@@ -186,7 +186,7 @@ test('answers inline decision requests and follows Firehose updates in the open 
     }));
     assert.equal(await initial.getByRole('textbox').count(), 0);
     assert.ok(await initial.getByRole('button', { name: 'Send answer' }).isDisabled());
-    const summary = initial.getByText('Request details', { exact: true });
+    const summary = initial.getByRole('button', { name: 'Details', exact: true });
     await summary.click();
     await details.getByText(question, { exact: true }).waitFor();
     await details.getByText('printed schedule', { exact: true }).waitFor();
