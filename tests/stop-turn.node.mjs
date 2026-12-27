@@ -326,7 +326,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
       payload: { ...turn, seq: 42, messageId: 'batch-carrier', status: 'running', startedAt: raisedAt + 106,
         triggerSource: 'batch', batchMemberCount: 2 } });
     await tab.getByRole('status', { name: 'Active turn: Processing message batch', exact: true }).waitFor();
-    await tab.getByText('Queued', { exact: true }).waitFor({ state: 'hidden' });
+    await tab.getByText('Queued', { exact: true }).first().waitFor({ state: 'hidden' });
     for (const id of ['posted-1', 'posted-2']) assert.ok(requests.slice(readsBeforeClaim).some(request =>
       new URL(request.path, 'http://fixture.invalid').pathname.endsWith('/messages/' + id)),
       'Claim refreshes each queued message linkage through detail readback');
@@ -482,7 +482,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
       op: 'upsert', refs: { sessionKey, turnSeq: 47 }, payload: { ...turn, seq: 47,
         status: 'running', messageId: 'another-carrier', rowVersion: 2, startedAt: raisedAt + 109,
         triggerSource: 'batch', batchMemberCount: 1 } });
-    await tab.getByText('Queued', { exact: true }).waitFor({ state: 'hidden' });
+    await tab.getByText('Queued', { exact: true }).first().waitFor({ state: 'hidden' });
     // Reopen with canceled turn 41 behind a full latest page, and no optional event feed.
     restored = true;
     await tab.reload();
