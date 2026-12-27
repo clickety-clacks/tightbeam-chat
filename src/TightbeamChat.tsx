@@ -1779,7 +1779,7 @@ const Composer = forwardRef<ComposerHandle, {
     setSteeringSupport(null);
     if (running) void runtime.readSteeringSupport?.().then(value => { if (current) setSteeringSupport(value); }).catch(() => {});
     return () => { current = false; };
-  }, [runtime, running, state.activeTurn?.turn.seq, sendOptionsOpen]);
+  }, [runtime, running, state.activeTurn?.turn.seq]);
   useEffect(() => {
     if (!sendOptionsOpen) return;
     const dismiss = (event: PointerEvent) => {
