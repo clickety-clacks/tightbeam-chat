@@ -96,6 +96,10 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
           content: 'The route plan is ready.', at: raisedAt - 1000,
         }, { id: 'message-2', seq: 2, rowVersion: 1, sessionKey, role: 'assistant',
           content: 'Later route update. ' + 'The station remains open. '.repeat(60), at: raisedAt + 500,
+        }] : pillsEnabled && resource === 'record events' ? [{
+          eventId: `work_item.filed:${workId}`, sessionKey, kind: 'work_item.filed', at: raisedAt,
+          record: { type: 'work-item', id: workId, workItemId: workId, detail: work.title },
+          actorSessionKey: sessionKey, tiedAs: ['creator'], cause: null, noticeMessageIds: [],
         }] : [];
         return json(response, { schemaVersion: 1, resource: resource === 'messages' ? 'transcript messages' : resource, items,
           page: initialHistory ? { ...page, oldestCursor: 'message-1', newestCursor: 'message-1' } : page });
