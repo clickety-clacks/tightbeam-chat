@@ -987,8 +987,8 @@ async function serveDecisionRequests(request, response, gateway, target, princip
     const reply = await dispatch('decision-requests', { status: 'open' });
     if (reply.status !== 200) return writeGatewayReply(response, reply);
     const rows = JSON.parse(reply.body.toString('utf8')).result?.decisionRequests;
-    if (!Array.isArray(rows)) return jsonResponse(response, 502, { error: { code: 'gateway_unusable' } });
-    return jsonResponse(response, 200, { items: rows.filter(inConversation).map(({ id }) => ({ id })) });
+    if (!Array.isArray(rows)) return writeJson(response, 502, { error: { code: 'gateway_unusable' } });
+    return writeJson(response, 200, { items: rows.filter(inConversation).map(({ id }) => ({ id })) });
   }
 
   const requestId = target.decisionId;
@@ -996,10 +996,10 @@ async function serveDecisionRequests(request, response, gateway, target, princip
   if (detail.status !== 200) return writeGatewayReply(response, detail);
   const row = JSON.parse(detail.body.toString('utf8')).result?.decisionRequest;
   if (row?.id !== requestId || !inConversation(row)) {
-    return jsonResponse(response, 404, { error: { code: 'not_found' } });
+    return writeJson(response, 404, { error: { code: 'not_found' } });
   }
-  if (request.method === 'GET') return jsonResponse(response, 200, { item: row });
-  if (row.status !== 'open') return jsonResponse(response, 409, { error: { code: 'not_open' } });
+  if (request.method === 'GET') return writeJson(response, 200, { item: row });
+  if (row.status !== 'open') return writeJson(response, 409, { error: { code: 'not_open' } });
 
   let input;
   try {
@@ -1007,10 +1007,10 @@ async function serveDecisionRequests(request, response, gateway, target, princip
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
-    return jsonResponse(response, 400, { error: { code: 'invalid_request' } });
+    return writeJson(response, 400, { error: { code: 'invalid_request' } });
   }
   if (!nonEmptyText(input?.value) || !['choice', 'text'].includes(input?.mode)) {
-    return jsonResponse(response, 400, { error: { code: 'invalid_request' } });
+    return writeJson(response, 400, { error: { code: 'invalid_request' } });
   }
 
   const value = input.value;
