@@ -290,7 +290,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     const queuedMessage = { id: 'posted-1', seq: 104, sessionKey, rowVersion: 1,
       role: 'user', sender: 'user:' + principalKey, content: posts[0].params.content,
       clientMessageId: posts[0].params.clientMessageId, deviceId: posts[0].params.deviceId,
-      at: raisedAt + 104 };
+      at: raisedAt + 104, turnSeq: null };
     messages.push(queuedMessage);
     publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
       op: 'upsert', refs: { sessionKey, messageId: queuedMessage.id }, payload: queuedMessage });
@@ -304,23 +304,28 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     assert.equal(posts.length, 2);
     const secondQueued = { ...queuedMessage, id: 'posted-2', seq: 105,
       content: posts[1].params.content, clientMessageId: posts[1].params.clientMessageId,
-      deviceId: posts[1].params.deviceId, turnSeq: 42 };
+      deviceId: posts[1].params.deviceId, turnSeq: null };
     messages.push(secondQueued);
     publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
       op: 'upsert', refs: { sessionKey, messageId: secondQueued.id }, payload: secondQueued });
     await tab.getByText('Queued', { exact: true }).nth(1).waitFor();
     publish({ type: 'change', schemaVersion: 2, class: 'turn.ended', resource: 'turns',
       op: 'upsert', refs: { sessionKey, turnSeq: 41 }, payload: { ...turn, status: 'canceled', rowVersion: 3 } });
+    const readsBeforeClaim = requests.length;
     queuedMessage.turnSeq = 42;
     queuedMessage.rowVersion = 2;
-    publish({ type: 'change', schemaVersion: 2, class: 'message.updated', resource: 'messages',
-      op: 'upsert', refs: { sessionKey, messageId: queuedMessage.id }, payload: queuedMessage });
+    secondQueued.turnSeq = 42;
+    secondQueued.rowVersion = 2;
+    // Claim publishes only the turn event; linkage changes are visible through exact detail reads.
     publish({ type: 'change', schemaVersion: 2, class: 'turn.started', resource: 'turns',
       op: 'upsert', refs: { sessionKey, turnSeq: 42 },
       payload: { ...turn, seq: 42, messageId: queuedMessage.id, status: 'running',
-        triggerSource: 'batch', batchMemberCount: 1 } });
-    await tab.getByRole('status', { name: 'Active turn: Replying to you', exact: true }).waitFor();
+        triggerSource: 'batch', batchMemberCount: 2 } });
+    await tab.getByRole('status', { name: 'Active turn: Processing message batch', exact: true }).waitFor();
     await tab.getByText('Queued', { exact: true }).waitFor({ state: 'hidden' });
+    for (const id of ['posted-1', 'posted-2']) assert.ok(requests.slice(readsBeforeClaim).some(request =>
+      new URL(request.path, 'http://fixture.invalid').pathname.endsWith('/messages/' + id)),
+      'Claim refreshes each queued message linkage through detail readback');
     assert.equal(await trace.count(), 1);
     // Stop B has a known turn; warning A was unassociated because its metadata was held.
     publish({
