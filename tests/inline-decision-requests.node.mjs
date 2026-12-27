@@ -186,7 +186,7 @@ test('answers inline decision requests and follows Firehose updates in the open 
     }));
     assert.equal(await initial.getByRole('textbox').count(), 0);
     assert.ok(await initial.getByRole('button', { name: 'Send answer' }).isDisabled());
-    const summary = initial.getByRole('button', { name: 'Details', exact: true });
+    const summary = initial.getByText('Details', { exact: true });
     await summary.click();
     await details.getByText(question, { exact: true }).waitFor();
     await details.getByText('printed schedule', { exact: true }).waitFor();
