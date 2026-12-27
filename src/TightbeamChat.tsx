@@ -4354,7 +4354,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
           </div>
         </article>;
-  }, [stoppedAfter, state.canceledTurnWarnings, decisions, state.workItems, activityPlan.toolItems, expandedActivityRuns, expandedToolCalls, toggleActivityRun, setToolCallExpanded,
+  }, [stoppedAfter, state.provenance, state.canceledTurnWarnings, decisions, state.workItems, activityPlan.toolItems, expandedActivityRuns, expandedToolCalls, toggleActivityRun, setToolCallExpanded,
     revealingActivityItems, finishActivityReveal, reading.registerRow, reading.preserveVisiblePosition,
     reading.reconcileViewportLayout, preserveReadingPosition, expandRun,
     renderMessage, agentName, state.status, runtime, retryTranscript, restoreFailedMessage,
