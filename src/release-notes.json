@@ -1,5 +1,19 @@
 [
   {
+    "version": "v0.1.166",
+    "items": [
+      {
+        "title": "Typing an Other answer stays in view on a phone",
+        "description": "When you answer a question card in the conversation with Other, the answer box now stays visible when the on-screen keyboard opens and while you type, and scrolling by hand still works."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.165",
     "items": [
       {
