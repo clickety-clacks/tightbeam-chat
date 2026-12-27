@@ -38,7 +38,7 @@ function json(response, payload, status = 200) {
 
 test('stops a running turn and keeps its trace under the interrupted reply', { timeout: 60_000 }, async () => {
   const errors = [], cancellations = [], requests = [], frames = [], posts = [], steers = [];
-  let steeringEnabled = false;
+  let steeringEnabled = false, steerOutcome = 'accepted';
   let restored = false, olderTurnReads = 0, refusedEventFeeds = 0, heldHistory, initialTurnReads = 0;
   let heldCancel, receivedCancel, eventRefused;
   const eventRefusal = new Promise(resolve => { eventRefused = resolve; });
@@ -90,6 +90,9 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
         steers.push(command);
         assert.equal(command.action, 'steer_current_run');
         assert.equal(command.turnSeq, 45);
+        if (steerOutcome !== 'accepted') return json(response, { ok: false, sessionKey,
+          action: command.action, status: 'running', code: steerOutcome,
+          message: steerOutcome === 'steer_rejected' ? 'The harness declined this input.' : 'Delivery is uncertain.' });
         assert.equal(command.content, 'Narrow the current plan.');
         return json(response, { ok: true, sessionKey, action: command.action, turnSeq: 45,
           messageId: 'steered-1', deviceId: command.deviceId, clientMessageId: command.clientMessageId });
@@ -377,6 +380,31 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await tab.getByText('Narrow the current plan.', { exact: true }).waitFor();
     assert.equal(await tab.getByText('Queued', { exact: true }).count(), 0);
     await tab.getByRole('button', { name: 'Stop turn', exact: true }).waitFor();
+    steerOutcome = 'steer_rejected';
+    await composer.fill('A refused steer.');
+    await send.click();
+    await liveSteer.click();
+    await tab.locator('[data-send-state="refused"]').filter({ hasText: 'A refused steer.' }).waitFor();
+    assert.equal(steers.length, 2);
+    assert.equal(cancellations.length, 4);
+    assert.equal(posts.length, 4);
+    steerOutcome = 'steer_delivery_uncertain';
+    await composer.fill('An uncertain steer.');
+    await send.click();
+    await liveSteer.click();
+    const uncertain = tab.locator('[data-send-state="uncertain"]').filter({ hasText: 'An uncertain steer.' });
+    await uncertain.waitFor();
+    await uncertain.getByRole('button', { name: 'Retry', exact: true }).click();
+    assert.equal(steers.length, 3, 'Uncertain retry refreshes history without retransmitting input');
+    assert.equal(cancellations.length, 4, 'Uncertain delivery never falls back to cancellation');
+    assert.equal(posts.length, 4, 'Uncertain delivery never queues a duplicate');
+    const recovered = { ...steeredMessage, id: 'steered-uncertain', seq: 107,
+      content: steers[2].content, deviceId: steers[2].deviceId, clientMessageId: steers[2].clientMessageId };
+    messages.push(recovered);
+    publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
+      op: 'upsert', refs: { sessionKey, messageId: recovered.id }, payload: recovered });
+    await uncertain.waitFor({ state: 'hidden' });
+    await tab.getByText('An uncertain steer.', { exact: true }).waitFor();
     // Reopen with canceled turn 41 behind a full latest page, and no optional event feed.
     restored = true;
     await tab.reload();
