@@ -1844,3 +1844,5 @@ body {
 .tb-chat-send-options button {display:flex;align-items:center;gap:.7rem}
 .tb-chat-send-options button svg {flex:none;width:1.25rem;height:1.25rem;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .tb-chat-send-options small {display:block;font-size:.75em;opacity:.75}
+
+.tb-chat-waiting {font-size:.75rem;color:var(--tb-chat-muted);}

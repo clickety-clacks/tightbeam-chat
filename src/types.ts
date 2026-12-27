@@ -497,6 +497,8 @@ export type LiveConnectionState = 'connecting' | 'connected' | 'reconnecting' | 
 export type SendStatus = 'pending' | 'accepted' | 'failed' | 'uncertain';
 
 export interface LocalSend extends HumanSubmission {
+  /** Submitted through the normal send path while another turn was running. */
+  readonly queued?: boolean;
   /** Ordered recovery inputs, retained separately from the frozen posted references. */
   readonly attachmentItems?: readonly AttachmentItem[];
   /** Every item has completed image preparation before the first upload. */

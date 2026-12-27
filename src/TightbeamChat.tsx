@@ -1246,8 +1246,9 @@ function StatusIcon({ state }: { state: RuntimeState }) {
 
 const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, registerRow, readAttachment, preservePosition,
   reconcileLayout, onRetryRender, onRestoreFailedMessage, canEditResend, scrollKey: scrollKeyOverride, promptTargetPrefix,
-  longPromptClamp, thumb, onThumb, thumbsDisabled, modelChoice }: {
+  longPromptClamp, thumb, onThumb, thumbsDisabled, modelChoice, queued }: {
   bubble: Bubble;
+  queued?: boolean;
   renderMessage?: TightbeamChatProps['renderMessage'];
   agentName: string;
   registerRow: (key: string, element: HTMLElement | null) => void;
@@ -1331,6 +1332,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     {/* A person's message carries its sender on the same line as the time, sender first. */}
     {bubble.side === 'human' ? <div className="tb-chat-bubble-meta">
       <span className="tb-chat-bubble-sender" aria-hidden="true">{formatVisibleIds(bubble.sender)}</span>
+      {queued && <span className="tb-chat-waiting" role="status">Queued</span>}
       <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
     </div> : !bubble.writing ? <div className="tb-chat-thumbs-line">
       <MessageThumbs thumb={thumb} disabled={thumbsDisabled} onThumb={answer => onThumb(bubble, answer)} />
@@ -1356,7 +1358,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     previous.onThumb === next.onThumb && previous.thumbsDisabled === next.thumbsDisabled &&
     previous.agentName === next.agentName && previous.registerRow === next.registerRow &&
     previous.preservePosition === next.preservePosition && previous.reconcileLayout === next.reconcileLayout &&
-    previous.scrollKey === next.scrollKey && previous.modelChoice === next.modelChoice;
+    previous.scrollKey === next.scrollKey && previous.modelChoice === next.modelChoice && previous.queued === next.queued;
 });
 
 /** The chooser's progress, kept per failed prompt so a remounted row cannot offer a sent choice again. */
@@ -2410,7 +2412,7 @@ const Composer = forwardRef<ComposerHandle, {
       className="tb-chat-attachment-send-retry" aria-label="Retry attachment preparation"
       onClick={() => prepareDraftAttachments(attachmentsRef.current)}>Retry preparation</button>}
     <div className={`tb-chat-input-shell${suppressStatus ? ' tb-chat-input-shell-no-status' : ''}${draft.length === 0 ? ' tb-chat-input-shell-empty' : ''}`}>
-      <textarea ref={input} id={`${titleId}-input`} value={draft}
+      <textarea ref={input} id={`${titleId}-input`} value={draft} readOnly={redirecting}
         onChange={(event) => {
           recoverySnapshot.editRevision++;
           setSendOptionsOpen(false);
@@ -4241,6 +4243,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             ? host.restoreRequested && host.ready && bubble.record.sessionKey === state.sessionKey
             : Boolean(!bubble.record.attachments?.length || send?.attachmentItems?.length));
           return <Fragment key={bubble.key}><RecordRow bubble={withOmittedAttachments(bubble, send)} scrollKey={item.scrollKey}
+            queued={Boolean(send?.queued && !bubble.failureReason && !state.provenance?.some(item =>
+              item.turn.messageId === bubble.record.id || (bubble.record.turnSeq !== undefined && item.turn.seq === bubble.record.turnSeq)))}
             renderMessage={renderMessage} agentName={agentName} registerRow={reading.registerRow}
             readAttachment={runtime.readAttachment}
             preservePosition={preserveReadingPosition} reconcileLayout={reading.reconcileViewportLayout}
@@ -4340,6 +4344,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           {/* The same sender-and-time line as a delivered message, under any status or actions. */}
           <div className="tb-chat-bubble-meta">
             <span className="tb-chat-bubble-sender" aria-hidden="true">You</span>
+            {send.queued && !refused && !uncertain && <span className="tb-chat-waiting" role="status">Queued</span>}
             <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
           </div>
         </article>;

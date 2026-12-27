@@ -2294,7 +2294,7 @@ class SessionRuntime implements ChatRuntime {
       ...(submitter ? { submitter } : {}),
     });
     const send: LocalSend = Object.freeze({ ...submission, submittedAt: new Date().toISOString(),
-      status: 'pending', reconciled: false, ...(hostSend ? { hostSend: Object.freeze({ ...hostSend }) } : {}) });
+      status: 'pending', reconciled: false, queued: Boolean(this.state.activeTurn || this.state.session?.activity === 'running') && this.state.stopTurnState !== 'stopped', ...(hostSend ? { hostSend: Object.freeze({ ...hostSend }) } : {}) });
     this.publish({ sends: Object.freeze([...this.state.sends, send]) });
     void this.markReadPosition();
     void this.post(submission);
@@ -2323,6 +2323,7 @@ class SessionRuntime implements ChatRuntime {
     const submitter = this.currentSubmitter();
     const send: LocalSend = Object.freeze({ sessionKey: this.sessionKey, deviceId: this.identity.deviceId,
       clientMessageId, content, submittedAt: new Date().toISOString(), status: 'pending', reconciled: false,
+      queued: Boolean(this.state.activeTurn || this.state.session?.activity === 'running') && this.state.stopTurnState !== 'stopped',
       ...(submitter ? { submitter } : {}),
       attachmentItems, attachmentPhase: 'preparing', postSubmitted: false,
       // A previewed selection is already a frozen submission snapshot. Later
