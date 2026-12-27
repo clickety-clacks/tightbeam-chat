@@ -54,6 +54,8 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
   });
   const rows = new Map([[hydrated.id, hydrated]]);
   const submissions = [];
+  const detailReads = [];
+  let decisionReadiness = 0;
   const fixtureErrors = [];
   const workId = 'wi_00000000-0000-4000-8000-000000000001';
   const work = { id: workId, title: 'Route: Prepare itinerary', state: 'open', started: true, holders: [sessionKey], waiting: { agent: false, event: false, time: false, userIds: [principalKey] }, createdAt: raisedAt, rowVersion: 1 };
@@ -73,7 +75,10 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
         }
         const row = rows.get(params.requestId);
         assert.ok(row, `Unknown request ${params.requestId}`);
-        if (verb === 'decision-request') return json(response, { result: { decisionRequest: row } });
+        if (verb === 'decision-request') {
+          detailReads.push(row.id);
+          return json(response, { result: { decisionRequest: row } });
+        }
         assert.equal(verb, 'answer');
         assert.equal(row.status, 'open');
         submissions.push(command);
@@ -122,6 +127,7 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
             fixtureErrors.push(new Error('Incorrect decision request subscription'));
             return;
           }
+          decisionReadiness++;
           decisionSocket = socket;
           decisionClasses = frame.filters.classes;
           sequence = 0;
@@ -230,9 +236,13 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
       publish('filed', missed);
       await pill(missed.id).waitFor();
       rows.set(missed.id, { ...missed, status: 'answered', answer: 'Use the direct train', rowVersion: 2 });
+      const readinessBeforeLoss = decisionReadiness;
+      const readsBeforeLoss = detailReads.filter(id => id === missed.id).length;
       decisionSocket.send(JSON.stringify({ type: 'reload_required', reason: 'backlog_overflow' }));
       await pill(missed.id).waitFor({ state: 'detached' });
       await transcript(missed.id).waitFor({ state: 'attached' });
+      assert.ok(decisionReadiness > readinessBeforeLoss, 'fresh subscription readiness after backlog loss');
+      assert.ok(detailReads.filter(id => id === missed.id).length > readsBeforeLoss, 'missed decision reread after readiness');
       assert.equal(await transcript(missed.id).count(), 1);
       assert.match(await transcript(missed.id).innerText(), /Use the direct train/);
       const written = request('dr_written', { conciseAsk: 'Any travel notes?', options: [] });
@@ -402,7 +412,9 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
     publish('changed', { ...transferred, currentRaiserSessionKey: foreign.raiserSessionKey, rowVersion: 2 },
       { scoped: true });
     assert.equal((await transferRead).status(), 200);
-    await previousCard.waitFor({ state: 'detached' });
+    // Responsibility transfers retain the original asking conversation.
+    await previousCard.getByRole('button', { name: 'Send answer', exact: true }).waitFor();
+    assert.equal(await previousCard.count(), 1);
     await conversation.locator('[data-decision-request-id=dr_hydrated].tb-chat-bubble-human').waitFor({ state: 'attached' });
 
     assert.equal(submissions.length, 2);
