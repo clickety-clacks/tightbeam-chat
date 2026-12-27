@@ -572,6 +572,12 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
       ? parseWorkItemPillsTarget(request.pathname, routeParams, runtime.principalKey) : undefined;
     if (pills) return { kind: 'work-item-pills', gatewayOrigin, ...pills };
 
+    const directDecision = /^\/__chat\/api\/decision-requests(?:\/([^/]+))?$/.exec(request.pathname);
+    if (runtime.principalKey && directDecision && routeParams.length === 0) {
+      const decisionId = directDecision[1] && decodeSessionPath(directDecision[1]);
+      if (!directDecision[1] || decisionId) return { kind: 'decision-requests', gatewayOrigin, decisionId };
+    }
+
     const decision = /^\/__chat\/api\/sessions\/([^/]+)\/decision-requests(?:\/([^/]+))?$/.exec(request.pathname);
     const decisionSession = decision && decodeSessionPath(decision[1]);
     const decisionId = decision?.[2] && decodeSessionPath(decision[2]);
@@ -980,13 +986,14 @@ async function serveDecisionRequests(request, response, gateway, target, princip
     body: Buffer.from(JSON.stringify({ verb, asUser: principalKey, params })),
   });
   const inConversation = row => {
-    const raiser = row?.currentRaiserSessionKey ?? row?.raiserSessionKey ??
+    const raiser = row?.raiserSessionKey ??
       (typeof row?.raiserId === 'string' && row.raiserId.startsWith('session:') ? row.raiserId.slice('session:'.length) : undefined);
-    return raiser === target.sessionKey && (row.kind === 'operator' || row.kind === 'statute' ||
-      (row.kind === 'agent' && row.expecterUserId === principalKey));
+    const mine = row && (row.kind === 'operator' || row.kind === 'statute' ||
+      (row.kind === 'agent' && !textOrNull(row.expecterSessionKey) && row.expecterUserId === principalKey));
+    return mine && (!target.sessionKey || raiser === target.sessionKey);
   };
   if (!target.decisionId) {
-    const reply = await dispatch('decision-requests', { status: 'open' });
+    const reply = await dispatch('decision-requests', { status: target.sessionKey ? 'open' : 'all' });
     if (reply.status !== 200) return writeGatewayReply(response, reply);
     const rows = JSON.parse(reply.body.toString('utf8')).result?.decisionRequests;
     if (!Array.isArray(rows)) return writeJson(response, 502, { error: { code: 'gateway_unusable' } });

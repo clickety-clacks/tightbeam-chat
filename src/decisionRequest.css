@@ -94,3 +94,33 @@
 .tb-chat-decision details a { color: var(--tb-chat-teak); }
 .tb-chat-decision-question { white-space: pre-wrap; }
 .tb-chat-decision-meta { color: var(--tb-chat-muted); }
+
+.tb-chat .tb-chat-decision-pill {
+  background: var(--tb-chat-accent);
+  color: var(--tb-chat-on-accent);
+  border-color: color-mix(in srgb, var(--tb-chat-text) 15%, var(--tb-chat-accent));
+  box-shadow: inset 0 1px 1px color-mix(in srgb, var(--tb-chat-on-accent) 25%, transparent), 0 3px 8px color-mix(in srgb, var(--tb-chat-shadow) 16%, transparent);
+  gap: 8px;
+}
+.tb-chat-decision-disc {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 1.68rem;
+  height: 1.68rem;
+  border-radius: 50%;
+  background: var(--tb-chat-on-accent);
+  color: var(--tb-chat-accent);
+  font-size: 1.25rem;
+  font-weight: 650;
+}
+.tb-chat-decision-pill .tb-chat-work-pill-title { max-width: 12rem; font-weight: 650; }
+.tb-chat-decision-pill .tb-chat-work-pill-state { color: inherit; }
+.tb-chat-decision-sheet header { color: var(--tb-chat-muted); padding-right: 44px; }
+.tb-chat .tb-chat-decision-sheet .tb-chat-decision { width: auto; max-width: none; }
+.tb-chat-decision-sheet .tb-chat-decision form { max-width: none; }
+.tb-chat-decision-sheet .tb-chat-decision h2 { padding-right: 44px; text-wrap: balance; }
+.tb-chat-decision-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.tb-chat-decision-due { color: var(--tb-chat-caution); font-size: .85rem; }
+.tb-chat-decision-sheet textarea { font-size: 1rem; min-height: 78px; }
+.tb-chat-decision-asked { color: var(--tb-chat-muted); font-size: .9em; line-height: 1.4; }

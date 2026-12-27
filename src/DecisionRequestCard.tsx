@@ -8,14 +8,15 @@ const statusLabels = {
   superseded: 'Superseded', returned: 'Returned',
 };
 
-function shortQuestion(question: string) {
+export function shortQuestion(question: string) {
   const line = question.replace(/\s+/g, ' ').trim();
   const sentence = line.match(/^.{1,179}?[?](?=\s|$)/u)?.[0];
   const short = sentence ?? (line.length <= 180 ? line : line.slice(0, 177).replace(/\s+\S*$/, ''));
   return short === line ? line : short + ' …';
 }
 
-export function DecisionRequestCard({ request, agentName, submit, renderMarkdown }: {
+export function DecisionRequestCard({ request, agentName, submit, renderMarkdown, sheet = false }: {
+  sheet?: boolean;
   request: DecisionRequest;
   agentName: string;
   submit: (id: string, mode: 'choice' | 'text', value: string) => Promise<void>;
@@ -46,9 +47,9 @@ export function DecisionRequestCard({ request, agentName, submit, renderMarkdown
     finally { setSending(false); }
   }
 
-  return <article className="tb-chat-bubble tb-chat-bubble-agent tb-chat-decision"
+  return <article className={sheet ? "tb-chat-decision" : "tb-chat-bubble tb-chat-bubble-agent tb-chat-decision"}
     aria-labelledby={id} data-decision-request-id={request.id}>
-    <span className="tb-chat-bubble-sender">{agentName ? `${agentName} · ` : ''}Decision request</span>
+    {!sheet && <span className="tb-chat-bubble-sender">{agentName ? `${agentName} · ` : ''}Decision request</span>}
     <h2 id={id}>{formatVisibleIds(request.conciseAsk ?? shortQuestion(request.question))}</h2>
     {!open && <div role="status">{statusLabels[request.status as keyof typeof statusLabels]}
       {request.answer && <> · {formatVisibleIds(request.answer)}</>}</div>}
@@ -64,29 +65,30 @@ export function DecisionRequestCard({ request, agentName, submit, renderMarkdown
         </label>}
       </fieldset>}
       {custom && <div className="tb-chat-decision-custom">
-        <label htmlFor={id + '-answer'}>Your answer</label>
         <textarea ref={input} id={id + '-answer'} value={answer} disabled={sending} required
-          rows={2} onChange={event => setAnswer(event.target.value)} />
+          aria-label="Your answer" placeholder="Write your answer…" rows={2} onChange={event => setAnswer(event.target.value)} />
       </div>}
-      <button type="submit" disabled={sending || !value}>
+      <div className="tb-chat-decision-actions"><button type="submit" disabled={sending || !value}>
         {sending ? 'Sending…' : 'Send answer'}
       </button>
+      {sheet && request.deadlineAt !== undefined && <span className="tb-chat-decision-due">Due {new Date(request.deadlineAt).toLocaleString()}</span>}
+      </div>
       {error && <p role="alert">{error}</p>}
     </form>}
     <details>
-      <summary>Details</summary>
-      <p className="tb-chat-decision-question">{formatVisibleIds(request.question)}</p>
+      <summary>{sheet ? 'Request details' : 'Details'}</summary>
+      {(!sheet || request.question !== (request.conciseAsk ?? shortQuestion(request.question))) && <p className="tb-chat-decision-question">{formatVisibleIds(request.question)}</p>}
       {request.note && renderMarkdown(request.note)}
       {request.artifacts.map((artifact, index) => <div key={index}>
         <a href={artifact.href} target="_blank" rel="noreferrer">{artifact.label}</a>
       </div>)}
-      <p className="tb-chat-decision-meta">
+      {!sheet && <p className="tb-chat-decision-meta">
         {[request.project, agentName, formatVisibleIds(request.id), request.workItemId && formatVisibleIds(request.workItemId),
           request.assignmentId && formatVisibleIds(request.assignmentId)].filter(Boolean).join(' · ')}
         {' · '}<time dateTime={new Date(request.raisedAt).toISOString()}>{new Date(request.raisedAt).toLocaleString()}</time>
         {request.deadlineAt !== undefined && <> · Due <time dateTime={new Date(request.deadlineAt).toISOString()}>
           {new Date(request.deadlineAt).toLocaleString()}</time></>}
-      </p>
+      </p>}
     </details>
   </article>;
 }
