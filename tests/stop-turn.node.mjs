@@ -37,7 +37,7 @@ function json(response, payload, status = 200) {
 }
 
 test('stops a running turn and keeps its trace under the interrupted reply', { timeout: 60_000 }, async () => {
-  const errors = [], cancellations = [], requests = [], frames = [];
+  const errors = [], cancellations = [], requests = [], frames = [], posts = [];
   let restored = false, olderTurnReads = 0, refusedEventFeeds = 0, heldHistory, initialTurnReads = 0;
   let heldCancel, receivedCancel, eventRefused;
   const eventRefusal = new Promise(resolve => { eventRefused = resolve; });
@@ -86,6 +86,13 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
         for await (const chunk of incoming) chunks.push(chunk);
         const command = JSON.parse(Buffer.concat(chunks));
         if (command.verb === 'decision-requests') return json(response, { result: { decisionRequests: [] } });
+        if (command.verb === 'read-marker-set') return json(response, { result: { ok: true } });
+        if (command.verb === 'post') {
+          posts.push(command);
+          return json(response, { result: { outcome: 'recorded', sessionKey,
+            deviceId: command.params.deviceId, clientMessageId: command.params.clientMessageId,
+            messageId: `posted-${posts.length}`, turnSeq: null } });
+        }
         assert.equal(command.verb, 'cancel');
         assert.equal(command.sessionKey, sessionKey);
         assert.equal(command.asUser, principalKey);
@@ -236,6 +243,26 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await sendMenu.waitFor({ state: 'hidden' });
     assert.equal(await send.evaluate(node => node === document.activeElement), true);
 
+    await send.click();
+    await queue.click();
+    await tab.getByText('Queued', { exact: true }).waitFor();
+    assert.equal(cancellations.length, 1, 'Queue leaves the running turn alone');
+    await tab.waitForFunction(() => document.querySelector('textarea').value === '');
+    assert.equal(posts.length, 1);
+    const queuedMessage = { id: 'posted-1', seq: 104, sessionKey, rowVersion: 1,
+      role: 'user', sender: 'user:' + principalKey, content: posts[0].params.content,
+      clientMessageId: posts[0].params.clientMessageId, deviceId: posts[0].params.deviceId,
+      at: raisedAt + 104 };
+    messages.push(queuedMessage);
+    publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
+      op: 'upsert', refs: { sessionKey, messageId: queuedMessage.id }, payload: queuedMessage });
+    await tab.getByText('Queued', { exact: true }).waitFor();
+    publish({ type: 'change', schemaVersion: 2, class: 'turn.started', resource: 'turns',
+      op: 'upsert', refs: { sessionKey, turnSeq: 42 },
+      payload: { ...turn, seq: 42, messageId: queuedMessage.id, status: 'running',
+        triggerSource: 'batch', batchMemberCount: 1 } });
+    await tab.getByRole('status', { name: 'Active turn: Replying to you', exact: true }).waitFor();
+    await tab.getByText('Queued', { exact: true }).waitFor({ state: 'hidden' });
     assert.equal(await trace.count(), 1);
     // Stop B has a known turn; warning A was unassociated because its metadata was held.
     publish({
