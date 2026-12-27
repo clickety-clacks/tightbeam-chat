@@ -276,9 +276,9 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
       op: 'upsert', refs: { sessionKey, messageId: queuedMessage.id }, payload: queuedMessage });
     await tab.getByText('Queued', { exact: true }).waitFor();
     await composer.fill('Also include the budget.');
-    await send.press('Enter');
+    await composer.press('Enter');
     await sendMenu.waitFor();
-    await send.press('Enter');
+    await composer.press('Enter');
     await tab.getByText('Queued', { exact: true }).nth(1).waitFor();
     await tab.waitForFunction(() => document.querySelector('textarea').value === '');
     assert.equal(posts.length, 2);
@@ -362,7 +362,8 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await send.click();
     const liveSteer = sendMenu.getByRole('menuitem', { name: 'Steer Current Turn', exact: true });
     await liveSteer.waitFor();
-    await liveSteer.click();
+    await composer.press('ArrowUp');
+    await composer.press('Enter');
     await tab.getByText('Narrow the current plan.', { exact: true }).waitFor();
     await tab.waitForFunction(() => document.querySelector('textarea').value === '');
     assert.equal(steers.length, 1);
