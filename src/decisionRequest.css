@@ -83,7 +83,7 @@
   opacity: .6;
 }
 
-.tb-chat-decision details { padding-top: 14px; }
+.tb-chat-decision details { padding-top: 22px; }
 
 .tb-chat-decision summary {
   color: var(--tb-chat-muted);

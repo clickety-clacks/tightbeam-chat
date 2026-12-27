@@ -194,7 +194,7 @@ The server also serves Tuner, a web page at `/tuner` that lists the configured C
 
 ### Inline decision requests
 
-Chat and the conversation pane in Tuner show open decision requests from the selected session. A card stays at its original timestamp when an answer, ruling, withdrawal, or replacement arrives. Open **Request details** to see the full question, supporting note and links, and request metadata. Choose a listed option or **Other** to enter your own answer where the request supports free text.
+Chat and the conversation pane in Tuner show open decision requests from the selected session. A card stays at its original timestamp when an answer, ruling, withdrawal, or replacement arrives. Open **Details** to see the full question, supporting note and links, and request metadata. Choose a listed option or **Other** to enter your own answer where the request supports free text.
 
 The browser uses the selected Gateway and acting Chat user for these same-origin routes:
 
