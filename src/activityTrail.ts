@@ -215,7 +215,7 @@ function messageCandidate(message: CanonicalMessage, senderDisplayName?: string,
 }
 
 function memberCandidate(carrier: CanonicalMessage, member: ParsedBatchMember,
-  senderDisplayName?: string, separatePill = false, nonAgentAsNotice = false): Candidate | undefined {
+  senderDisplayName: string | undefined, mixedBatch: boolean, nonAgentAsNotice: boolean): Candidate | undefined {
   // The carrier's turnSeq belongs to the batching turn, not this notice member.
   const id = `member:${member.sourceId}`;
   const position = { sequence: carrier.seq, phase: 1, order: member.index };
@@ -224,13 +224,14 @@ function memberCandidate(carrier: CanonicalMessage, member: ParsedBatchMember,
   const content = stripDeliveryScaffolding(member.content);
   const detail = bodyGist(stripProvenanceMarkup(content));
   const isAgentMember = /^(?:agent|session):/.test(member.sender);
-  if (nonAgentAsNotice && !isAgentMember) {
+  const showAsNotice = nonAgentAsNotice && !isAgentMember;
+  if (showAsNotice || member.sender.startsWith('process:')) {
     const gist = detail || 'Substrate activity';
     const semanticPresentation = activityPillPresentation({ kind: 'substrate', gist, content,
       sender: member.sender, source: member.source, messageType: carrier.messageType });
-    const presentation: ActivityPillPresentation = semanticPresentation?.label === 'Notice'
-      ? semanticPresentation
-      : { label: 'Notice', tone: 'blue', icon: 'notice', text: detail || 'Notice received' };
+    const presentation: ActivityPillPresentation | undefined = showAsNotice && semanticPresentation?.label !== 'Notice'
+      ? { label: 'Notice', tone: 'blue', icon: 'notice', text: detail || 'Notice received' }
+      : semanticPresentation;
     return { id, kind: 'substrate', runKey: '', anchorSeq: carrier.seq, position, gist,
       accessibleText: `Substrate: ${gist}`,
       originalContent: content,
@@ -249,18 +250,7 @@ function memberCandidate(carrier: CanonicalMessage, member: ParsedBatchMember,
         source: member.source }),
       sortTime, historyBacked: true };
   }
-  if (member.sender.startsWith('process:')) {
-    const gist = detail || 'Substrate activity';
-    const presentation = activityPillPresentation({ kind: 'substrate', gist, content,
-      sender: member.sender, source: member.source, messageType: carrier.messageType });
-    return { id, kind: 'substrate', runKey: '', anchorSeq: carrier.seq, position, gist,
-      accessibleText: `Substrate: ${gist}`,
-      originalContent: content,
-      presentation,
-      sortTime, historyBacked: true,
-      semanticFoldKind: gatewayNoticeFoldKind(content) };
-  }
-  if (member.sender.startsWith('agent:') || member.sender.startsWith('session:')) {
+  if (isAgentMember) {
     const displayName = activitySenderLabel(member.sender, senderDisplayName);
     const label = displayName || 'Another agent';
     const gist = detail ? `${label} — ${detail}` : label;
@@ -269,7 +259,7 @@ function memberCandidate(carrier: CanonicalMessage, member: ParsedBatchMember,
       originalContent: content,
       presentation: activityPillPresentation({ kind: 'agent', gist, content, sender: member.sender,
         senderDisplayName: displayName }),
-      ...(separatePill ? { separatePill: true } : {}),
+      ...(mixedBatch ? { separatePill: true } : {}),
       sortTime, historyBacked: true };
   }
   return undefined;
@@ -442,10 +432,8 @@ export function buildActivityTrail(input: {
       const isMixedBatch = hasAgentMember && batchMembers.some(member => !/^(?:agent|session):/.test(member.sender));
       const nonAgentMembersAreNotices = hasAgentMember && isUnmarkedCanonicalProcessBatch(message as CanonicalMessage);
       for (const member of batchMembers) {
-        const isAgentMember = /^(?:agent|session):/.test(member.sender);
         const candidate = memberCandidate(message as CanonicalMessage, member,
-          senderDisplayNames.get(member.sender), isMixedBatch && isAgentMember,
-          nonAgentMembersAreNotices && !isAgentMember);
+          senderDisplayNames.get(member.sender), isMixedBatch, nonAgentMembersAreNotices);
         if (candidate) candidates.push(candidate);
       }
       continue;
@@ -453,7 +441,6 @@ export function buildActivityTrail(input: {
     const candidate = messageCandidate(message as CanonicalMessage,
       senderDisplayNames.get(message.sender ?? ''), input.clearedThroughSeq);
     if (candidate) candidates.push(candidate);
-    else if (message.role === 'assistant') continue;
   }
   const historyDenials: HistoryRailDenial[] = [];
   const historyIds = new Set<string>();

@@ -758,6 +758,15 @@ class SessionRuntime implements ChatRuntime {
     return false;
   }
 
+  private stopConversationFeed(): void {
+    this.connectionController?.abort();
+    this.connectionController = undefined;
+    this.connection?.close();
+    this.connection = undefined;
+    this.connectionBinding = undefined;
+    this.connectionForRebuild = undefined;
+  }
+
   private stopTools(): void {
     this.toolEpoch++;
     this.toolController?.abort();
@@ -840,7 +849,7 @@ class SessionRuntime implements ChatRuntime {
     this.stopTurnEvents();
     this.publish({ turnEventsEnabled: false, turnEvents: this.orderedTurnEvents(),
       turnEventsLoading: false, turnEventsError: undefined,
-      toolCallIndex: trimIndexBelow(this.toolIndex, this.state.hasOlder ? this.state.records[0]?.seq ?? 0 : 0) });
+      toolCallIndex: this.visibleToolCallIndex() });
   }
 
   private failTurnEvents(error: unknown, pending: Iterable<TurnEventRecord> = [], retry = true): void {
@@ -850,7 +859,7 @@ class SessionRuntime implements ChatRuntime {
     this.stopTurnEvents();
     this.publish({ turnEvents: this.orderedTurnEvents(), turnEventsLoading: false,
       turnEventsError: errorText(error),
-      toolCallIndex: trimIndexBelow(this.toolIndex, this.state.hasOlder ? this.state.records[0]?.seq ?? 0 : 0) });
+      toolCallIndex: this.visibleToolCallIndex() });
     if (retry) this.scheduleRebuild();
   }
 
@@ -893,7 +902,7 @@ class SessionRuntime implements ChatRuntime {
           try {
             if (this.putTurnEvent(event)) {
               this.publish({ turnEvents: this.orderedTurnEvents(),
-                toolCallIndex: trimIndexBelow(this.toolIndex, this.state.hasOlder ? this.state.records[0]?.seq ?? 0 : 0) });
+                toolCallIndex: this.visibleToolCallIndex() });
             }
           } catch (error) { this.failTurnEvents(error, [], !(error instanceof UnsupportedTargetError)); }
         },
@@ -922,7 +931,7 @@ class SessionRuntime implements ChatRuntime {
       this.turnEventHistoryUnavailable = false;
       this.publish({ turnEvents: this.orderedTurnEvents(), turnEventsLoading: false, turnEventsError: undefined,
         toolCalls: Object.freeze([...this.tools.values()]),
-        toolCallIndex: trimIndexBelow(this.toolIndex, this.state.hasOlder ? this.state.records[0]?.seq ?? 0 : 0) });
+        toolCallIndex: this.visibleToolCallIndex() });
     } catch (error) {
       if (!current()) return;
       readingSnapshot = false;
@@ -948,7 +957,7 @@ class SessionRuntime implements ChatRuntime {
       for (const event of events) this.putTurnEvent(this.withSegmentReceipt(event));
       for (const turnSeq of turnSeqs) this.turnEventLoadedTurns.add(turnSeq);
       this.publish({ turnEvents: this.orderedTurnEvents(), toolCalls: Object.freeze([...this.tools.values()]),
-        toolCallIndex: trimIndexBelow(this.toolIndex, this.state.hasOlder ? this.state.records[0]?.seq ?? 0 : 0) });
+        toolCallIndex: this.visibleToolCallIndex() });
     } catch (error) {
       if (epoch !== this.turnEventEpoch || this.disposed || controller.signal.aborted) return;
       if (error instanceof TurnEventHistoryUnavailableError) this.markTurnEventsUnavailable();
@@ -974,17 +983,20 @@ class SessionRuntime implements ChatRuntime {
     return true;
   }
 
-  private publishTools(): void {
+  private visibleToolCallIndex(): ToolCallIndex | undefined {
     const floor = this.state.hasOlder ? this.state.records[0]?.seq ?? 0 : 0;
-    const toolCallIndex = trimIndexBelow(this.toolIndex, floor);
+    return trimIndexBelow(this.toolIndex, floor);
+  }
+
+  private publishTools(): void {
+    const toolCallIndex = this.visibleToolCallIndex();
     if (toolCallIndex !== this.state.toolCallIndex) this.publish({ toolCallIndex });
   }
 
   private toolFailure(error: unknown, pendingTools: Iterable<ToolCallRecord> = []): void {
     this.stopTools();
     for (const call of pendingTools) this.putTool(call);
-    const floor = this.state.hasOlder ? this.state.records[0]?.seq ?? 0 : 0;
-    this.publish({ toolCallIndex: trimIndexBelow(this.toolIndex, floor), toolCallsLoading: false,
+    this.publish({ toolCallIndex: this.visibleToolCallIndex(), toolCallsLoading: false,
       toolCallsError: errorText(error) });
   }
 
@@ -992,8 +1004,7 @@ class SessionRuntime implements ChatRuntime {
     this.toolHistoryUnavailable = true;
     this.toolHistoryLoaded = true;
     for (const call of pendingTools) this.putTool(call);
-    const floor = this.state.hasOlder ? this.state.records[0]?.seq ?? 0 : 0;
-    this.publish({ toolCallIndex: trimIndexBelow(this.toolIndex, floor), toolCallsLoading: false,
+    this.publish({ toolCallIndex: this.visibleToolCallIndex(), toolCallsLoading: false,
       toolCallsError: undefined });
   }
 
@@ -1149,12 +1160,7 @@ class SessionRuntime implements ChatRuntime {
     this.filedWorkItems?.stop();
     this.workItemPills?.pills.dispose();
     this.controller?.abort();
-    this.connectionController?.abort();
-    this.connectionController = undefined;
-    this.connection?.close();
-    this.connection = undefined;
-    this.connectionBinding = undefined;
-    this.connectionForRebuild = undefined;
+    this.stopConversationFeed();
     this.initializing = false;
     this.buffered = [];
     this.bufferedSession = undefined;
@@ -1636,12 +1642,7 @@ class SessionRuntime implements ChatRuntime {
     this.filedWorkItems?.stop();
     this.workItemPills?.pills.dispose();
     this.controller?.abort();
-    this.connectionController?.abort();
-    this.connectionController = undefined;
-    this.connection?.close();
-    this.connection = undefined;
-    this.connectionBinding = undefined;
-    this.connectionForRebuild = undefined;
+    this.stopConversationFeed();
     for (const controller of this.sendControllers.values()) controller.abort();
     this.sendControllers.clear();
     this.rows.clear();
@@ -2117,12 +2118,7 @@ class SessionRuntime implements ChatRuntime {
     } catch (error) {
       if (!this.isCurrent(generation) || controller.signal.aborted) return;
       this.initializing = false;
-      this.connectionController?.abort();
-      this.connectionController = undefined;
-      this.connection?.close();
-      this.connection = undefined;
-      this.connectionBinding = undefined;
-      this.connectionForRebuild = undefined;
+      this.stopConversationFeed();
       if (error instanceof AuthorizationError) {
         this.failClosed(errorText(error));
         return;
@@ -2951,8 +2947,7 @@ class SessionRuntime implements ChatRuntime {
         record.kind === 'message' && record.sessionKey === this.sessionKey &&
         record.deviceId === this.identity.deviceId && record.clientMessageId === clientMessageId);
       return found ? 'found' : 'absent';
-    } catch (error) {
-      if (!this.isCurrent(generation) || signal.aborted) return 'unavailable';
+    } catch {
       return 'unavailable';
     } finally {
       this.coverageReaders.delete(captured);
@@ -3042,12 +3037,7 @@ class SessionRuntime implements ChatRuntime {
     this.filedWorkItems?.stop();
     this.workItemPills?.pills.dispose();
     this.controller?.abort();
-    this.connectionController?.abort();
-    this.connectionController = undefined;
-    this.connection?.close();
-    this.connection = undefined;
-    this.connectionBinding = undefined;
-    this.connectionForRebuild = undefined;
+    this.stopConversationFeed();
     for (const controller of this.sendControllers.values()) controller.abort();
     this.sendControllers.clear();
     for (const entry of this.assessmentControllers.values()) entry.controller.abort();

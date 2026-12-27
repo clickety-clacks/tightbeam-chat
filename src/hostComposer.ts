@@ -660,8 +660,9 @@ export class HostComposerBridge {
     const lifetime = this.current;
     if (!lifetime?.ready) return reject('not-ready');
     const state = lifetime.runtime.getSnapshot();
-    if (state.sessionNotFound || state.status === 'unauthorized') {
-      this.markUnavailable(lifetime, state.sessionNotFound ? 'session-not-found' : 'unauthorized');
+    const unavailableReason = runtimeUnavailableReason(state);
+    if (unavailableReason) {
+      this.markUnavailable(lifetime, unavailableReason);
       return reject('not-ready');
     }
     if (command.lifetimeId !== lifetime.lifetimeId || command.sessionKey !== lifetime.sessionKey) return reject('target-mismatch');
@@ -775,15 +776,14 @@ export class HostComposerBridge {
     // omit the row, so keep the accepted attempt open until a canonical row arrives.
   }
 
-  private settle(lifetime: Lifetime, attempt: Attempt, event: HostComposerEvent): void {
+  private settle(lifetime: Lifetime, attempt: Attempt,
+    event: Extract<HostComposerEvent, { event: 'delivered' | 'failed' | 'uncertain' }>): void {
     if (attempt.settled) return;
     attempt.settled = true;
     attempt.stopObserving?.();
     attempt.stopObserving = undefined;
-    if (event.event === 'delivered' || event.event === 'failed' || event.event === 'uncertain') {
-      lifetime.runtime.recordHostSendOutcome(attempt.correlationId,
-        { lifetimeId: lifetime.lifetimeId, attempt: attempt.number }, event.event);
-    }
+    lifetime.runtime.recordHostSendOutcome(attempt.correlationId,
+      { lifetimeId: lifetime.lifetimeId, attempt: attempt.number }, event.event);
     if (lifetime.attempts.get(attempt.correlationId) === attempt) lifetime.attempts.delete(attempt.correlationId);
     this.emit(event);
     this.publish();

@@ -14,9 +14,7 @@ import { agoText, clockText, untilText } from './workItemTime';
 import { WorkItemSheetLive, type WorkItemSheetLiveReads, type WorkItemSheetLiveView } from './workItemSheetLive';
 import './workItemPills.css';
 
-type ShownState = WorkItemPillState;
-
-const words: Readonly<Record<ShownState, string>> = {
+const words: Readonly<Record<WorkItemPillState, string>> = {
   'not-started': 'No direct assignment', held: 'Assigned', working: 'Working now', 'between-hands': 'Between hands', done: 'Closed',
   failed: 'Failed', shelved: 'Shelved', waiting: 'Waiting', you: 'Waiting on you',
 };
@@ -52,7 +50,7 @@ const closeWords: Readonly<Record<WorkItemCloseReason, string>> = {
   completed: 'Completed', canceled: 'Canceled', superseded: 'Superseded',
 };
 
-function stateText(state: ShownState, stale: boolean, item?: WorkItemSummary): string {
+function stateText(state: WorkItemPillState, stale: boolean, item?: WorkItemSummary): string {
   if (stale && state === 'not-started') return 'Had no direct assignment';
   const reason = state === 'done' && item?.state === 'closed' ? item.closeReason : undefined;
   const word = (reason && closeWords[reason]) || words[state];
@@ -125,7 +123,7 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, men
   const shown = snapshot.length > 0;
 
   const report = useCallback(() => {
-    pills.setVisible(new Set(inView.current), typeof document === 'undefined' || document.visibilityState === 'visible');
+    pills.setVisible(new Set(inView.current), pageShown());
   }, [pills]);
   const register = useCallback((id: string, element: HTMLElement | null) => {
     const previous = elements.current.get(id);
@@ -530,7 +528,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   const base = item && item !== summary ? workItemBaseState(item, pill?.endedTurns) : pill?.state ?? 'held';
   const found = data && foundState({ ...data, groups: currentGroups });
   // A turn the strip confirmed running outranks a wait the dialog read earlier.
-  const shown: ShownState = (live && found !== 'you' && item?.state === 'open' && pill?.state === 'working' ? 'working' : found) ??
+  const shown: WorkItemPillState = (live && found !== 'you' && item?.state === 'open' && pill?.state === 'working' ? 'working' : found) ??
     (item?.state === 'open' && pill?.batchActive ? 'working' : base);
   const ended = base === 'done' ? `${stateText(base, false, item)}.` : item && endings[base];
   const canUseId = state.status !== 'gone' && item && isWorkItemId(id);

@@ -1,5 +1,5 @@
-import { isIdleBreathing, onePerChain, type AgentNames, type ChainGroup, type ChainStep, type WorkItemBreathing, type WorkItemCards,
-  type WorkItemQuestion, type WorkItemSheetData, type WorkItemSheetTransport, type WorkItemWait } from './workItemChain';
+import { isIdleBreathing, onePerChain, raiserSession, waitTargetItem, type AgentNames, type ChainGroup, type ChainStep,
+  type WorkItemBreathing, type WorkItemCards, type WorkItemQuestion, type WorkItemSheetData, type WorkItemSheetTransport, type WorkItemWait } from './workItemChain';
 import type { WorkItemNoticeRefs, WorkItemTurn } from './workItemPills';
 import type { WorkItemSummary } from './types';
 
@@ -81,7 +81,6 @@ const MAX_EARLY_NOTICES = 50;
 /** Ended turns remembered for turn reads still pending; far more than one dialog can show. */
 const MAX_ENDED_TURNS = 256;
 const UNKNOWN_AGENT = 'An agent';
-const FULL_ITEM = /^(?:wi:)?(wi_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const SCOPED_MEMBERSHIP = new Set(['assignment.closed', 'assignment.reopened', 'assignment.changed']);
 
 export interface WorkItemSheetLiveView {
@@ -715,7 +714,7 @@ export class WorkItemSheetLive {
       reason: wait.reason, tied: true, setByOther: Boolean(wait.creatorSessionKey && wait.creatorSessionKey !== wait.sessionKey) };
     const tag = (step: ChainStep) => { this.headWakes.set(step, wakeId); return step; };
     if (!wait.conditionKind) return [tag({ ...base, target: { kind: 'time' } }), { kind: 'unreadable', what: 'time' }];
-    const item = FULL_ITEM.exec(wait.conditionScope ?? '')?.[1];
+    const item = waitTargetItem(wait.conditionScope);
     const title = item && (item === this.options.id ? this.base?.item.title : this.options.itemTitle?.(item));
     // A wait on another item names it when it is already loaded; following it would be another read.
     if (title) return [tag({ ...base, target: { kind: 'item', title } })];
@@ -813,9 +812,4 @@ export class WorkItemSheetLive {
     this.snapshot = { data };
     for (const listener of this.listeners) listener();
   }
-}
-
-function raiserSession(raiserId: string | null): string | null {
-  return raiserId?.startsWith('agent:agent:') ? raiserId.slice('agent:'.length)
-    : raiserId?.startsWith('session:') ? raiserId.slice('session:'.length) : null;
 }

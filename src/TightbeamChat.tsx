@@ -10,7 +10,7 @@ import remarkGfm from 'remark-gfm';
 import { AttachmentPreparationError } from './types';
 import { highlightRecognizedCode } from './markdownHighlight';
 import { foldedText, linkBareTunerUrls, tunerUrl } from './hostLinks';
-import type { AttachmentInput, AttachmentReference, ChatRuntime, CanonicalMessage, CanonicalTransition, ToolCallRecord, ToolCallIndex, ConversationRecord, LocalSend, RuntimeState, TightbeamAdapter, TurnProvenance } from './types';
+import type { AttachmentInput, AttachmentItem, AttachmentReference, ChatRuntime, CanonicalMessage, CanonicalTransition, ToolCallRecord, ToolCallIndex, ConversationRecord, LocalSend, RuntimeState, TightbeamAdapter, TurnProvenance } from './types';
 import type { RoleModelChoice, SessionControlRequest, SessionControlResult, SessionModelChoiceStatus,
   SessionModelChoiceTransport } from './types';
 import { projectMessages, type HumanMember } from './messageVisibility';
@@ -998,10 +998,9 @@ function attachmentDisclosureStatuses(attachments: readonly unknown[]): readonly
   return attachments.flatMap((attachment, index) => {
     const item = attachment && typeof attachment === 'object' && !Array.isArray(attachment)
       ? attachment as Record<string, unknown> : {};
-    if (!item.delivery || typeof item.delivery !== 'object' || Array.isArray(item.delivery)) return [];
-    const delivery = item.delivery && typeof item.delivery === 'object' && !Array.isArray(item.delivery)
-      ? item.delivery as Record<string, unknown> : {};
-    const rawOutcome = delivery.outcome;
+    const delivery = item.delivery;
+    if (!delivery || typeof delivery !== 'object' || Array.isArray(delivery)) return [];
+    const rawOutcome = (delivery as Record<string, unknown>).outcome;
     const outcome = rawOutcome === 'pending' || rawOutcome === 'not-delivered' || rawOutcome === 'delivered'
       ? rawOutcome : 'unknown';
     if (outcome === 'delivered') return [];
@@ -1073,7 +1072,7 @@ function AttachmentDisclosure({ attachments, preservePosition, reconcileLayout }
 function defaultBody(record: CanonicalMessage, readAttachment: ChatRuntime['readAttachment'],
   preservePosition: () => void, reconcileLayout: () => void,
   content = record.content, clampAs?: string): ReactNode {
-  const text = <MarkdownBody content={content || '(No text content)'} />;
+  const text = <MarkdownBody content={content || NO_TEXT} />;
   return <>
     {clampAs ? <PromptClamp conversation={record.sessionKey} identity={clampAs} beforeExpand={preservePosition}>
       {text}</PromptClamp> : text}
@@ -1546,30 +1545,15 @@ function FirstModelRefusalChoice({ choice, recordKey, sessionKey, refusal, promp
   </div>;
 }
 
-type ComposerAttachmentInput = AttachmentInput;
-
 type AttachmentPreparationState = 'preparing' | 'ready' | 'failed' | 'blocked';
 
 interface DraftAttachment {
-  readonly input: ComposerAttachmentInput;
+  readonly input: AttachmentInput;
   readonly preparationState: AttachmentPreparationState;
   readonly preparationError?: ComposerIssue;
   readonly previewUrl?: string;
   readonly previewError?: ComposerIssue;
 }
-
-type PendingSendAttachmentStatus = 'pending' | 'uploading' | 'ready' | 'failed';
-
-interface PendingSendAttachment extends ComposerAttachmentInput {
-  readonly status: PendingSendAttachmentStatus;
-  readonly reference?: AttachmentReference;
-  readonly error?: string;
-}
-
-type AttachmentSendView = LocalSend & {
-  readonly attachmentItems?: readonly PendingSendAttachment[];
-  readonly attachmentPhase?: 'preparing' | 'assessing' | 'confirmation' | 'failed' | 'posted';
-};
 
 /** Files a native send left out because the Gateway would refuse them; known only to this page. */
 function omittedAttachmentEntries(send: LocalSend | undefined): readonly Record<string, unknown>[] {
@@ -1589,7 +1573,7 @@ function withOmittedAttachments<T extends { readonly record: CanonicalMessage }>
 }
 
 function PendingSendImages({ items }: {
-  readonly items: readonly PendingSendAttachment[];
+  readonly items: readonly AttachmentItem[];
 }) {
   const read = useCallback(async (reference: AttachmentReference) => {
     const item = items.find(item => item.id === reference.assetId);
@@ -1601,11 +1585,7 @@ function PendingSendImages({ items }: {
   }))} readAttachment={read} />;
 }
 
-function newAttachmentId(): string {
-  return newUuid();
-}
-
-function isImageAttachment(input: ComposerAttachmentInput): boolean {
+function isImageAttachment(input: AttachmentInput): boolean {
   const mime = input.bytes.type.toLowerCase().split(';')[0];
   const extension = input.filename.split('.').pop()?.toLowerCase();
   if (mime === 'image/svg+xml' || extension === 'svg') return false;
@@ -1613,7 +1593,7 @@ function isImageAttachment(input: ComposerAttachmentInput): boolean {
     /\.(?:avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)$/i.test(input.filename);
 }
 
-function attachmentTypeLabel(input: ComposerAttachmentInput): string {
+function attachmentTypeLabel(input: AttachmentInput): string {
   const mime = input.bytes.type.toLowerCase();
   const extension = input.filename.includes('.') ? input.filename.split('.').pop()?.toLowerCase() : undefined;
   if (mime.split(';')[0] === 'image/svg+xml' || extension === 'svg') return 'SVG file';
@@ -1685,7 +1665,7 @@ function attachmentLimitRefusalText(send: LocalSend): string {
   return refusal?.message ?? 'Gateway refused this send because an attachment exceeds the delivery limit.';
 }
 
-function attachmentSendHeading(send: AttachmentSendView): string {
+function attachmentSendHeading(send: LocalSend): string {
   if (isKnownAttachmentOverLimit(send)) {
     return 'Attachment exceeds the Gateway delivery limit';
   }
@@ -1696,7 +1676,7 @@ function attachmentSendHeading(send: AttachmentSendView): string {
   return 'Preparing attachments…';
 }
 
-function pendingAttachmentStatusText(item: PendingSendAttachment, send: AttachmentSendView): string {
+function pendingAttachmentStatusText(item: AttachmentItem, send: LocalSend): string {
   if (item.status === 'pending') return 'Waiting to upload';
   if (item.status === 'uploading') return 'Uploading';
   if (item.status === 'failed') return 'Upload failed';
@@ -1728,7 +1708,7 @@ function cameraFailureMessage(error: unknown): ComposerIssue {
 }
 
 interface ComposerHandle {
-  restore(content: string, items?: readonly ComposerAttachmentInput[]): void;
+  restore(content: string, items?: readonly AttachmentInput[]): void;
   contains(target: EventTarget | null): boolean;
   focusAtEnd(): boolean;
   insertWorkItemId(id: string): boolean;
@@ -1798,7 +1778,7 @@ const Composer = forwardRef<ComposerHandle, {
   const cameraRequest = useRef(0);
   const previewUrls = useRef(new Map<string, string>());
   const attachmentsRef = useRef<readonly DraftAttachment[]>([]);
-  const preparedInputs = useRef<readonly ComposerAttachmentInput[] | null>(null);
+  const preparedInputs = useRef<readonly AttachmentInput[] | null>(null);
   const preparationController = useRef<AbortController | null>(null);
   const preparationRevision = useRef(0);
   const titleId = useId();
@@ -1813,12 +1793,10 @@ const Composer = forwardRef<ComposerHandle, {
   }, [recoverySnapshot]);
   const attachmentOptionsId = `${titleId}-attachment-options`;
   const cameraTitleId = `${titleId}-camera-title`;
-  const attachmentSendStates = useMemo(() => state.sends
-    .map(send => send as AttachmentSendView)
-    .filter(send => !send.hostSend && !send.reconciled && send.status !== 'accepted' &&
-      Boolean(send.attachmentItems?.length) &&
-      (send.status === 'pending' || send.status === 'failed' || send.status === 'uncertain')),
-  [state.sends]);
+  const attachmentSendStates = useMemo(() => state.sends.filter(send =>
+    !send.hostSend && !send.reconciled &&
+    (send.status === 'pending' || send.status === 'failed' || send.status === 'uncertain') &&
+    Boolean(send.attachmentItems?.length)), [state.sends]);
 
   const stopCameraStream = () => {
     const stream = cameraStream.current;
@@ -1838,7 +1816,7 @@ const Composer = forwardRef<ComposerHandle, {
     setAttachments(next);
   };
 
-  const createDraftAttachment = (input: ComposerAttachmentInput): DraftAttachment => {
+  const createDraftAttachment = (input: AttachmentInput): DraftAttachment => {
     let previewUrl: string | undefined;
     let previewError: ComposerIssue | undefined;
     if (isImageAttachment(input)) {
@@ -1901,11 +1879,13 @@ const Composer = forwardRef<ComposerHandle, {
       const failedIndex = Number.isInteger(errorIndex) && errorIndex >= 0 && errorIndex < pending.length ? errorIndex : -1;
       const reason = error instanceof AttachmentPreparationError
         ? error.message : { message: "Couldn't prepare the attachment. Try again or choose another file.", detail: errorReason(error) };
-      publishAttachments(Object.freeze(pending.map((item, index) => Object.freeze({ ...item,
-        preparationState: failedIndex === index ? 'failed' as const : failedIndex >= 0 ? 'blocked' as const : 'failed' as const,
-        preparationError: failedIndex === index ? reason : failedIndex >= 0
-          ? 'Remove the unreadable attachment to prepare the remaining items.' : reason,
-      }))));
+      publishAttachments(Object.freeze(pending.map((item, index) => {
+        const blocked = failedIndex >= 0 && failedIndex !== index;
+        return Object.freeze({ ...item,
+          preparationState: blocked ? 'blocked' as const : 'failed' as const,
+          preparationError: blocked ? 'Remove the unreadable attachment to prepare the remaining items.' : reason,
+        });
+      })));
     }).finally(() => {
       if (preparationController.current === controller) preparationController.current = null;
     });
@@ -1924,17 +1904,13 @@ const Composer = forwardRef<ComposerHandle, {
     if (!items.length) return;
     recoverySnapshot.editRevision++;
     const additions = items.map(item => Object.freeze({
-      input: Object.freeze({ id: newAttachmentId(), filename: item.filename || 'Unnamed file', bytes: item.bytes }),
+      input: Object.freeze({ id: newUuid(), filename: item.filename || 'Unnamed file', bytes: item.bytes }),
       preparationState: 'preparing' as const,
     }));
     prepareDraftAttachments([...attachmentsRef.current, ...additions]);
   };
 
-  const addAttachment = (bytes: Blob, filename: string) => {
-    addAttachments([{ bytes, filename }]);
-  };
-
-  const restoreDraft = (content: string, items: readonly ComposerAttachmentInput[] = []) => {
+  const restoreDraft = (content: string, items: readonly AttachmentInput[] = []) => {
     if (attachmentsRef.current.length > 0 || (items.length > 0 && draft.length > 0)) {
       setAcquisitionError('Clear the current draft before restoring this send. Both drafts are still preserved.');
       return;
@@ -1942,7 +1918,7 @@ const Composer = forwardRef<ComposerHandle, {
     const restoredAttachments = items.map(item => {
       // Restored items belong to a new editable draft, so give them fresh UI IDs
       // while retaining the exact prepared Blob and filename from the failed send.
-      const input = Object.freeze({ id: newAttachmentId(), filename: item.filename, bytes: item.bytes });
+      const input = Object.freeze({ id: newUuid(), filename: item.filename, bytes: item.bytes });
       return Object.freeze({ input, preparationState: 'preparing' as const });
     });
     recoverySnapshot.editRevision++;
@@ -2036,7 +2012,7 @@ const Composer = forwardRef<ComposerHandle, {
           setCameraError('The camera did not produce an image. Try again or choose a photo.');
           return;
         }
-        addAttachment(blob, `camera-${Date.now()}.jpg`);
+        addAttachments([{ bytes: blob, filename: `camera-${Date.now()}.jpg` }]);
         closeCamera();
       }, 'image/jpeg');
     } catch (error) {
@@ -3131,7 +3107,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   })), [bubbles]);
   const restoreFailedMessage = useCallback((bubble: Bubble) => {
     const identity = canonicalSendIdentity(bubble.record);
-    const send = identity ? sendsByIdentityRef.current.get(identity) as AttachmentSendView | undefined : undefined;
+    const send = identity ? sendsByIdentityRef.current.get(identity) : undefined;
     if (getHostComposerSnapshot(hostBridge).composerHidden) {
       // Host mode never restores into Chat's hidden composer; the host owns the draft.
       hostBridge?.requestRestore({
@@ -3524,9 +3500,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         suppressSticky = promptBounds.bottom > otherTopOverlayBottom && promptBounds.top < viewportBounds.bottom;
       }
     }
-    setSuppressOlderStickyPrompt(current => current === suppressSticky ? current : suppressSticky);
-    setOverlappingPromptIdentity(current => current === overlappingPrompt?.identity
-      ? current : overlappingPrompt?.identity);
+    setSuppressOlderStickyPrompt(suppressSticky);
+    setOverlappingPromptIdentity(overlappingPrompt?.identity);
     if (stickyPromptIdentity === identity) reading.reconcileReducedMotionTopAnchor();
     else setStickyPromptIdentity(identity);
   }, [promptCandidates, promptsByIdentity, reading.getRow, reading.getTopAnchoredPromptScrollKey,
@@ -4139,7 +4114,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         if (item.kind === 'bubble') {
           const { bubble } = item;
           const identity = canonicalSendIdentity(bubble.record);
-          const send = identity ? sendsByIdentity.get(identity) as AttachmentSendView | undefined : undefined;
+          const send = identity ? sendsByIdentity.get(identity) : undefined;
           const failedOwnPrompt = Boolean(bubble.failureReason && bubble.side === 'human' && bubble.ownerScoped);
           // Host mode offers the action only to a host that declared restore-requested; the host
           // receives a cannot-restore flag for photos Chat does not hold, so they don't hide it.
@@ -4159,7 +4134,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         const { send } = item;
         const time = localTimestamp(send.submittedAt);
         const hostManaged = send.hostSend !== undefined;
-        const attachmentItems = (send as AttachmentSendView).attachmentItems ?? [];
+        const attachmentItems = send.attachmentItems ?? [];
         const retryUnavailable = send.reason === 'retry-unavailable';
         const blockedOverLimit = isKnownAttachmentOverLimit(send);
         const awaitingAttachmentDecision = send.attachmentPhase === 'assessing' || send.attachmentPhase === 'confirmation';

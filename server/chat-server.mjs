@@ -82,11 +82,6 @@ function tailnetSubmitter(headers) {
   return { identity: identity ?? null, displayName: displayName ?? null };
 }
 
-function isLoopback(hostname) {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  return host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host);
-}
-
 function gatewayBaseDirectory(environment) {
   if (environment.TIGHTBEAM_BASE_DIR !== undefined) return environment.TIGHTBEAM_BASE_DIR;
   if (environment.TIGHTBEAM_HOME !== undefined) return environment.TIGHTBEAM_HOME;
@@ -128,14 +123,13 @@ function loadGatewayMap(environment, configuredGateway) {
     value = JSON.parse(fs.readFileSync(environment.CHAT_GATEWAY_MAP_FILE, 'utf8'));
   } catch {
     console.warn('CHAT_GATEWAY_MAP_FILE could not be read; mapped Gateway routing is unavailable.');
-    return { valid: false, gateways: new Map() };
+    return { valid: false, gateways };
   }
   if (!value || value.version !== 1 || !Array.isArray(value.gateways)) {
     console.warn('CHAT_GATEWAY_MAP_FILE has an invalid root structure; mapped Gateway routing is unavailable.');
-    return { valid: false, gateways: new Map() };
+    return { valid: false, gateways };
   }
 
-  const configuredKeys = new Set();
   for (const [index, item] of value.gateways.entries()) {
     let keys;
     let reason;
@@ -158,7 +152,7 @@ function loadGatewayMap(environment, configuredGateway) {
           keys.push(canonicalAlias);
         }
         if (!reason && new Set(keys).size !== keys.length) reason = 'duplicate origin or alias';
-        if (!reason && keys.some((key) => configuredKeys.has(key))) reason = 'origin or alias is already mapped';
+        if (!reason && keys.some((key) => gateways.has(key))) reason = 'origin or alias is already mapped';
       }
     }
     if (reason || !keys) {
@@ -166,13 +160,12 @@ function loadGatewayMap(environment, configuredGateway) {
       continue;
     }
 
-    for (const key of keys) configuredKeys.add(key);
     const descriptor = readGatewayDescriptor(item.baseDir);
-    const descriptorMatches = descriptor && keys.includes(descriptor.base);
+    const available = Boolean(descriptor?.token && keys.includes(descriptor.base));
     const entry = {
-      base: descriptorMatches && descriptor.token ? descriptor.base : undefined,
-      token: descriptorMatches && descriptor.token ? descriptor.token : '',
-      available: Boolean(descriptorMatches && descriptor.token),
+      base: available ? descriptor.base : undefined,
+      token: available ? descriptor.token : '',
+      available,
     };
     for (const key of keys) gateways.set(key, entry);
   }
@@ -195,17 +188,14 @@ function loadRuntimeConfig(environment) {
   const principalKey = typeof environment.CHAT_DEFAULT_PRINCIPAL_KEY === 'string'
     ? environment.CHAT_DEFAULT_PRINCIPAL_KEY.trim()
     : '';
-  const operatorPrincipalKey = principalKey;
   const deviceId = gatewayOrigin && principalKey && sessionKey.trim()
     ? `chat_${crypto.createHash('sha256').update(`${gatewayOrigin}\0${principalKey}\0${sessionKey}`).digest('hex').slice(0, 24)}`
     : '';
-  const readMarkerRoute = operatorPrincipalKey ? 'gateway-configured-user' : undefined;
   const configuredTarget = gatewayOrigin && sessionKey.trim()
     ? {
       gateway: gatewayOrigin,
       sessionKey,
-      ...(principalKey ? { principalKey, deviceId } : {}),
-      ...(readMarkerRoute ? { readMarkerRoute } : {}),
+      ...(principalKey ? { principalKey, deviceId, readMarkerRoute: 'gateway-configured-user' } : {}),
       ...(workItemPillsEnabled && principalKey ? { workItemPillsEnabled: true } : {}),
       ...(scrollPinnedPromptsEnabled ? { scrollPinnedPromptsEnabled: true } : {}),
       ...(longPromptClampEnabled ? { longPromptClampEnabled: true } : {}),
@@ -215,7 +205,7 @@ function loadRuntimeConfig(environment) {
   return {
     publicOrigin,
     configuredTarget,
-    operatorPrincipalKey,
+    operatorPrincipalKey: principalKey,
     gatewayOrigin,
     gatewayMapValid: gatewayMap.valid,
     gateways: gatewayMap.gateways,
@@ -289,6 +279,7 @@ function pillWaiting(value, principalKey) {
 
 function pillWorkItem(value, principalKey) {
   if (!value || typeof value !== 'object' || typeof value.id !== 'string' || typeof value.title !== 'string') return undefined;
+  const waiting = pillWaiting(value.waiting, principalKey);
   return {
     id: value.id, title: value.title, state: textOrNull(value.state), started: value.started === true,
     holders: textList(value.holders), failReason: textOrNull(value.failReason),
@@ -296,7 +287,7 @@ function pillWorkItem(value, principalKey) {
       value.activeTurnSeqs.every((seq, index, all) => Number.isSafeInteger(seq) && seq > 0 && (index === 0 || all[index - 1] < seq))
       ? { activeTurnSeqs: value.activeTurnSeqs } : {}),
     ...(typeof value.running === 'boolean' ? { running: value.running } : {}),
-    ...(pillWaiting(value.waiting, principalKey) ? { waiting: pillWaiting(value.waiting, principalKey) } : {}),
+    ...(waiting ? { waiting } : {}),
     ...('closeReason' in value ? { closeReason: textOrNull(value.closeReason) } : {}),
     createdAt: numberOrNull(value.createdAt), rowVersion: numberOrNull(value.rowVersion),
   };
@@ -439,20 +430,20 @@ async function serveWorkItemPills(response, gateway, target, principalKey) {
   if (target.includeActivity && reply.status === 400) {
     try {
       if (JSON.parse(reply.body.toString('utf8'))?.error?.code === 'invalid_filter') {
-        jsonResponse(response, 400, { error: { code: 'invalid_filter' } });
+        writeJson(response, 400, { error: { code: 'invalid_filter' } });
         return;
       }
     } catch { /* Use the normal refusal projection for an unusable body. */ }
   }
   if (reply.status !== 200) {
-    jsonResponse(response, reply.status === 404 ? 404 : 502, { error: { code: reply.status === 404 ? 'not_found' : 'gateway_refused' } });
+    writeJson(response, reply.status === 404 ? 404 : 502, { error: { code: reply.status === 404 ? 'not_found' : 'gateway_refused' } });
     return;
   }
   let projected;
   try { projected = WORK_ITEM_PILL_PROJECTIONS[target.projection](JSON.parse(reply.body.toString('utf8')), principalKey); }
   catch { /* Answered below as unusable Gateway data. */ }
-  if (projected) jsonResponse(response, 200, projected);
-  else jsonResponse(response, 502, { error: { code: 'gateway_unusable' } });
+  if (projected) writeJson(response, 200, projected);
+  else writeJson(response, 502, { error: { code: 'gateway_unusable' } });
 }
 
 // Tuner reads the agent list, the reader's read markers and each conversation's newest
@@ -514,8 +505,8 @@ async function serveTunerRoster(response, gateway, target) {
   let projected;
   try { projected = projectTunerRoster(JSON.parse(reply.body.toString('utf8'))); }
   catch { /* Answered below as unusable Gateway data. */ }
-  if (projected) jsonResponse(response, 200, projected);
-  else jsonResponse(response, 502, { error: { code: 'gateway_unusable', message: 'The Gateway did not return an agent list.' } });
+  if (projected) writeJson(response, 200, projected);
+  else writeJson(response, 502, { error: { code: 'gateway_unusable', message: 'The Gateway did not return an agent list.' } });
 }
 
 // What Tuner's plan-usage view reads. Labels, which are often email addresses, and everything else the
@@ -548,18 +539,18 @@ async function servePlanUsage(response, gateway, target) {
   // A Gateway without these reads, or with provider accounts turned off, or that keeps them from this user.
   if (replies.some((reply, index) => reply.status === 404 ||
       ['PROVIDER_ACCOUNTS_DISABLED', 'CAPACITY_DISABLED'].includes([accounts, capacity][index]?.error?.code))) {
-    jsonResponse(response, 404, { error: { code: 'plan_usage_unavailable' } });
+    writeJson(response, 404, { error: { code: 'plan_usage_unavailable' } });
     return;
   }
   // The Gateway refuses the capacity read when no account has a plan to report on.
   const noPlans = replies[1].status === 409 && capacity?.error?.code === 'NO_ACCOUNTS_ONBOARDED';
   if (replies[0].status !== 200 || (replies[1].status !== 200 && !noPlans)) {
-    jsonResponse(response, 502, { error: { code: 'gateway_refused' } });
+    writeJson(response, 502, { error: { code: 'gateway_refused' } });
     return;
   }
   const projected = projectPlanUsage(accounts, noPlans ? { results: [] } : capacity);
-  if (projected) jsonResponse(response, 200, projected);
-  else jsonResponse(response, 502, { error: { code: 'gateway_unusable' } });
+  if (projected) writeJson(response, 200, projected);
+  else writeJson(response, 502, { error: { code: 'gateway_unusable' } });
 }
 
 export function parseServiceHttpTarget(rawUrl, runtime) {
@@ -680,8 +671,7 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
     const sessionTurns = /^\/__chat\/api\/sessions\/([^/]+)\/turns$/.exec(request.pathname);
     const turnsSession = sessionTurns && decodeSessionPath(sessionTurns[1]);
     if (turnsSession && routeParams.length === 2 &&
-        request.searchParams.get('limit') === '50' && request.searchParams.get('tail') === 'true' &&
-        routeParams.some(([name]) => name === 'limit') && routeParams.some(([name]) => name === 'tail')) {
+        request.searchParams.get('limit') === '50' && request.searchParams.get('tail') === 'true') {
       return {
         kind: 'transcript', gatewayOrigin, sessionKey: turnsSession,
         path: `/api/sessions/${encodeURIComponent(turnsSession)}/turns?asUser=${encodeURIComponent(runtime.principalKey)}&limit=50&tail=true`,
@@ -762,39 +752,18 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
     const messageSession = messages && decodeSessionPath(messages[1]);
     if (!messageSession) return undefined;
 
-    const params = routeParams;
-    const names = params.map(([name]) => name);
-    if (params.length !== 2 || new Set(names).size !== names.length || request.searchParams.get('limit') !== '50') {
-      return undefined;
-    }
-    const upstreamQuery = new URLSearchParams([
-      ['asUser', runtime.principalKey],
-      ['limit', '50'],
-    ]);
-    if (request.searchParams.get('tail') === 'true' && !names.includes('before')) {
-      upstreamQuery.set('tail', 'true');
-      return {
-        kind: 'transcript', gatewayOrigin,
-        path: `/api/sessions/${encodeURIComponent(messageSession)}/messages?${upstreamQuery}`,
-      };
-    }
+    if (routeParams.length !== 2 || request.searchParams.get('limit') !== '50') return undefined;
     const before = request.searchParams.get('before');
-    if (before && names.includes('before') && !names.includes('tail')) {
-      upstreamQuery.set('before', before);
-      return {
-        kind: 'transcript', gatewayOrigin,
-        path: `/api/sessions/${encodeURIComponent(messageSession)}/messages?${upstreamQuery}`,
-      };
-    }
     const after = request.searchParams.get('after');
-    if (after && names.includes('after') && !names.includes('tail') && !names.includes('before')) {
-      upstreamQuery.set('after', after);
-      return {
-        kind: 'transcript', gatewayOrigin,
-        path: `/api/sessions/${encodeURIComponent(messageSession)}/messages?${upstreamQuery}`,
-      };
-    }
-    return undefined;
+    const upstreamQuery = new URLSearchParams([['asUser', runtime.principalKey], ['limit', '50']]);
+    if (request.searchParams.get('tail') === 'true') upstreamQuery.set('tail', 'true');
+    else if (before) upstreamQuery.set('before', before);
+    else if (after) upstreamQuery.set('after', after);
+    else return undefined;
+    return {
+      kind: 'transcript', gatewayOrigin,
+      path: `/api/sessions/${encodeURIComponent(messageSession)}/messages?${upstreamQuery}`,
+    };
   } catch {
     return undefined;
   }
@@ -841,10 +810,6 @@ export function parseServiceWebSocketTarget(rawUrl, runtime) {
   }
 }
 
-function jsonResponse(response, status, value) {
-  writeJson(response, status, value);
-}
-
 // A Gateway that refuses a large body and resets the connection while it is still being written makes the socket emit
 // an error after its request has finished; with no listener that is an unhandled 'error' event and ends the whole process.
 // Keep-alive reuses sockets, so each socket gets exactly one listener, however many requests it carries.
@@ -854,8 +819,9 @@ function guardSocketErrors(socket) {
   guardedSockets.add(socket);
   socket.on('error', () => {});
 }
-function gatewayHttpRequest(protocol, ...args) {
-  const request = protocol.request(...args);
+function gatewayHttpRequest(base, ...args) {
+  const protocol = base.startsWith('https:') ? https : http;
+  const request = protocol.request(base, ...args);
   request.on('socket', guardSocketErrors);
   return request;
 }
@@ -906,8 +872,7 @@ async function gatewayRequest(
   const reply = await new Promise((resolve, reject) => {
     // Set once the Gateway's reply head is in; returns true when it settled the request with the 413 refusal.
     let settleEarlyRefusal = () => false;
-    const protocol = gateway.base.startsWith('https:') ? https : http;
-    const request = gatewayHttpRequest(protocol, gateway.base, {
+    const request = gatewayHttpRequest(gateway.base, {
       method,
       path,
       headers: {
@@ -921,9 +886,8 @@ async function gatewayRequest(
       // A gateway may refuse a large body early (HTTP 413) and then close or reset the connection before the
       // body is fully written. When that 413 head has arrived it is the answer, whatever happens to the socket after.
       let settled = false;
-      const refusedTooLarge = () => reply.statusCode === 413;
       const settleRefusal = () => {
-        if (settled || !refusedTooLarge()) return false;
+        if (settled || reply.statusCode !== 413) return false;
         settled = true;
         let partial = Buffer.concat(chunks);
         try { JSON.parse(partial.toString('utf8')); }
@@ -999,12 +963,12 @@ async function serviceHttp(request, response, runtime) {
     return;
   }
   if (!serviceReady(runtime)) {
-    jsonResponse(response, 503, { error: { code: 'chat_service_unconfigured' } });
+    writeJson(response, 503, { error: { code: 'chat_service_unconfigured' } });
     return;
   }
   const target = parseServiceHttpTarget(request.url ?? '', runtime);
   if (!target) {
-    jsonResponse(response, 404, { error: { code: 'not_found' } });
+    writeJson(response, 404, { error: { code: 'not_found' } });
     return;
   }
   const method = target.kind === 'upload' ? 'POST' : 'GET';
@@ -1014,15 +978,14 @@ async function serviceHttp(request, response, runtime) {
   }
   const gateway = runtime.gateways.get(target.gatewayOrigin);
   if (!gateway?.available) {
-    jsonResponse(response, 503, { error: { code: 'chat_gateway_unavailable' } });
+    writeJson(response, 503, { error: { code: 'chat_gateway_unavailable' } });
     return;
   }
 
   if (target.kind === 'upload' || target.kind === 'download') {
     // Forward original multipart bytes and streamed downloads under the existing
     // service identity. The Gateway owns file/type/body limits and their errors.
-    const protocol = gateway.base.startsWith('https:') ? https : http;
-    const remote = gatewayHttpRequest(protocol, gateway.base, { method, path: target.path,
+    const remote = gatewayHttpRequest(gateway.base, { method, path: target.path,
       headers: { authorization: `Bearer ${gateway.token}`,
         ...(request.headers['content-type'] ? { 'content-type': request.headers['content-type'] } : {}),
         ...(request.headers['content-length'] ? { 'content-length': request.headers['content-length'] } : {}) },
@@ -1036,7 +999,7 @@ async function serviceHttp(request, response, runtime) {
       reply.pipe(response);
     });
     remote.on('error', () => {
-      if (!response.headersSent) jsonResponse(response, 502, { error: { code: 'gateway_unavailable' } });
+      if (!response.headersSent) writeJson(response, 502, { error: { code: 'gateway_unavailable' } });
       else response.destroy();
     });
     request.on('aborted', () => remote.destroy());
@@ -1070,8 +1033,8 @@ async function serviceHttp(request, response, runtime) {
       let projected;
       try { projected = projectSessionStatus(JSON.parse(reply.body.toString('utf8'))); }
       catch { /* Answered below as unusable Gateway data. */ }
-      if (projected) jsonResponse(response, 200, projected);
-      else jsonResponse(response, 502, { error: { code: 'gateway_unusable' } });
+      if (projected) writeJson(response, 200, projected);
+      else writeJson(response, 502, { error: { code: 'gateway_unusable' } });
       return;
     }
     if (target.kind === 'version' || target.kind === 'detail' || target.kind === 'transcript' || target.kind === 'read-marker') {
@@ -1081,7 +1044,7 @@ async function serviceHttp(request, response, runtime) {
       return;
     }
   } catch {
-    jsonResponse(response, 502, { error: { code: 'gateway_unavailable' } });
+    writeJson(response, 502, { error: { code: 'gateway_unavailable' } });
   }
 }
 
@@ -1196,37 +1159,36 @@ export function modelChoiceReply(status, bodyText) {
 async function serviceModelChoice(response, gateway, path, value, runtime) {
   const choice = modelChoiceDispatch(value, runtime.principalKey);
   if (choice.error) {
-    jsonResponse(response, 400, { error: { code: choice.error } });
+    writeJson(response, 400, { error: { code: choice.error } });
     return;
   }
   const body = Buffer.from(JSON.stringify(choice.dispatch));
   let reply;
   try {
-    // Sent once: no retry, not even after a CLI version refresh.
     reply = await gatewayRequest(gateway, path, { method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': String(body.length) }, body });
   } catch {
-    jsonResponse(response, 502, { ok: false, unconfirmed: true, code: 'gateway_unavailable',
+    writeJson(response, 502, { ok: false, unconfirmed: true, code: 'gateway_unavailable',
       message: 'Model change could not be confirmed. Your message has not been sent.' });
     return;
   }
   const result = modelChoiceReply(reply.status, reply.body.toString('utf8'));
-  jsonResponse(response, result.pending ? 202 : result.ok ? 200 : reply.status >= 400 ? reply.status : 502, result);
+  writeJson(response, result.pending ? 202 : result.ok ? 200 : reply.status >= 400 ? reply.status : 502, result);
 }
 
 async function serviceAgentDispatch(request, response, runtime) {
   if (!serviceReady(runtime)) {
-    jsonResponse(response, 503, { error: { code: 'chat_service_unconfigured' } });
+    writeJson(response, 503, { error: { code: 'chat_service_unconfigured' } });
     return;
   }
   const target = parseServiceAgentDispatchTarget(request.url ?? '', runtime);
   if (!target) {
-    jsonResponse(response, 404, { error: { code: 'not_found' } });
+    writeJson(response, 404, { error: { code: 'not_found' } });
     return;
   }
   const gateway = runtime.gateways.get(target.gatewayOrigin);
   if (!gateway?.available) {
-    jsonResponse(response, 503, { error: { code: 'chat_gateway_unavailable' } });
+    writeJson(response, 503, { error: { code: 'chat_gateway_unavailable' } });
     return;
   }
 
@@ -1234,19 +1196,18 @@ async function serviceAgentDispatch(request, response, runtime) {
   try {
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
   } catch {
-    jsonResponse(response, 400, { error: { code: 'invalid_request' } });
+    writeJson(response, 400, { error: { code: 'invalid_request' } });
     return;
   }
   const body = Buffer.concat(chunks);
   let value;
   try { value = JSON.parse(body.toString('utf8')); }
   catch {
-    jsonResponse(response, 400, { error: { code: 'invalid_request' } });
+    writeJson(response, 400, { error: { code: 'invalid_request' } });
     return;
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      !['post', 'read-marker-set', 'assess_attachments', 'set_model_choice'].includes(value.verb)) {
-    jsonResponse(response, 404, { error: { code: 'not_found' } });
+  if (!plainObject(value) || !['post', 'read-marker-set', 'assess_attachments', 'set_model_choice'].includes(value.verb)) {
+    writeJson(response, 404, { error: { code: 'not_found' } });
     return;
   }
   if (value.verb === 'set_model_choice') {
@@ -1265,7 +1226,7 @@ async function serviceAgentDispatch(request, response, runtime) {
       body: forwardedBody,
     }));
   } catch {
-    jsonResponse(response, 502, { error: { code: 'gateway_unavailable' } });
+    writeJson(response, 502, { error: { code: 'gateway_unavailable' } });
   }
 }
 
@@ -1307,7 +1268,6 @@ export function startChangesFeedKeepalive(target, remote) {
 }
 
 function proxyServiceWebSocket(request, socket, head, target, runtime, gateway) {
-  const protocol = gateway.base.startsWith('https:') ? https : http;
   const headers = {
     host: new URL(gateway.base).host,
     connection: 'Upgrade',
@@ -1320,7 +1280,7 @@ function proxyServiceWebSocket(request, socket, head, target, runtime, gateway) 
     headers['sec-websocket-protocol'] = request.headers['sec-websocket-protocol'];
   }
 
-  const upstream = gatewayHttpRequest(protocol, gateway.base, { method: 'GET', path: target.path, headers });
+  const upstream = gatewayHttpRequest(gateway.base, { method: 'GET', path: target.path, headers });
   upstream.on('upgrade', (reply, remote, remoteHead) => {
     const stopKeepalive = startChangesFeedKeepalive(target, remote);
     const statusText = reply.statusMessage || 'Switching Protocols';
@@ -1469,8 +1429,7 @@ function serveAsset(request, response, publicDir, page) {
 }
 
 function proxyHttp(request, response, target) {
-  const protocol = target.gateway.startsWith('https:') ? https : http;
-  const upstream = gatewayHttpRequest(protocol, target.gateway, {
+  const upstream = gatewayHttpRequest(target.gateway, {
     method: 'GET',
     path: target.path,
     headers: request.headers.authorization
@@ -1496,7 +1455,6 @@ function proxyHttp(request, response, target) {
 }
 
 function proxyWebSocket(request, socket, head, target) {
-  const protocol = target.gateway.startsWith('https:') ? https : http;
   const headers = {
     host: new URL(target.gateway).host,
     connection: 'Upgrade',
@@ -1509,7 +1467,7 @@ function proxyWebSocket(request, socket, head, target) {
     headers['sec-websocket-protocol'] = request.headers['sec-websocket-protocol'];
   }
 
-  const upstream = gatewayHttpRequest(protocol, target.gateway, { method: 'GET', path: target.path, headers });
+  const upstream = gatewayHttpRequest(target.gateway, { method: 'GET', path: target.path, headers });
   upstream.on('upgrade', (reply, remote, remoteHead) => {
     const statusText = reply.statusMessage || 'Switching Protocols';
     const headerLines = [];
@@ -1582,7 +1540,7 @@ export function createChatServer({
       }
       const acting = actingRuntime(runtime, headerChatUser(request.headers[CHAT_USER_HEADER]));
       if (!acting) {
-        jsonResponse(response, 400, { error: { code: 'invalid_chat_user' } });
+        writeJson(response, 400, { error: { code: 'invalid_chat_user' } });
         return;
       }
       void serviceHttp(request, response, acting);

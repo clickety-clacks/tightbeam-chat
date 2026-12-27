@@ -593,7 +593,7 @@ export function decodePublic019Notice(value: unknown, sessionKey: string): Chang
         (frame.class === 'tool_call.event_recorded' && event.kind === 'assistant.segment')) {
       throw new UnsupportedTargetError('Turn-event notice class does not match its payload.');
     }
-    if (record(frame.refs).turnEventId !== event.id) {
+    if (refs.turnEventId !== event.id) {
       throw new UnsupportedTargetError('Turn-event notice reference does not match its payload.');
     }
     const liveCreatedAt = event.kind === 'assistant.segment'
@@ -673,19 +673,6 @@ function attachmentLimitRefusal(error: Awaited<ReturnType<typeof gatewayError>>,
   });
 }
 
-const unknownAssessmentMessage = 'Attachment delivery could not be confirmed.';
-
-function unknownAttachmentAssessment(sessionKey: string, clientMessageId: string,
-  assetIds: readonly string[], maxDeliverableAttachmentBytes?: number,
-  reason: AttachmentDeliveryReason = { code: 'assessment-unavailable', message: unknownAssessmentMessage }): AttachmentAssessmentResult {
-  return Object.freeze({ sessionKey, clientMessageId,
-    ...(maxDeliverableAttachmentBytes === undefined ? {} : { maxDeliverableAttachmentBytes }),
-    attachments: Object.freeze(assetIds.map(assetId => Object.freeze({
-      assetId, assessment: 'unknown' as const, reason: Object.freeze({ ...reason }),
-    }))),
-  });
-}
-
 function assessmentReason(value: unknown): AttachmentDeliveryReason | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const reason = value as Record<string, unknown>;
@@ -695,24 +682,18 @@ function assessmentReason(value: unknown): AttachmentDeliveryReason | undefined 
 }
 
 function decodeAssessmentRows(value: unknown, sessionKey: string, clientMessageId: string,
-  assetIds: readonly string[], requireLimit: boolean, forceUnknown: boolean): AttachmentAssessmentResult | undefined {
+  assetIds: readonly string[], source: 'result' | 'error'): AttachmentAssessmentResult | undefined {
   try {
     const envelope = record(value);
     if (envelope.sessionKey !== sessionKey || envelope.clientMessageId !== clientMessageId ||
         !Array.isArray(envelope.attachments) || envelope.attachments.length !== assetIds.length) return undefined;
     const limit = envelope.maxDeliverableAttachmentBytes;
-    if (requireLimit && (!Number.isSafeInteger(limit) || (limit as number) < 0)) return undefined;
+    if (source === 'result' && (!Number.isSafeInteger(limit) || (limit as number) < 0)) return undefined;
     const attachments: AttachmentAssessmentItem[] = [];
     for (const [index, value] of envelope.attachments.entries()) {
       const row = record(value);
       if (row.assetId !== assetIds[index]) return undefined;
-      if (forceUnknown) {
-        if (row.assessment !== 'unknown') return undefined;
-        const reason = assessmentReason(row.reason);
-        if (!reason) return undefined;
-        attachments.push(Object.freeze({ assetId: assetIds[index], assessment: 'unknown', reason }));
-        continue;
-      }
+      if (source === 'error' && row.assessment !== 'unknown') return undefined;
       if (row.assessment === 'will-deliver' && row.reason === null) {
         attachments.push(Object.freeze({ assetId: assetIds[index], assessment: 'will-deliver', reason: null }));
       } else if (row.assessment === 'will-not-deliver' || row.assessment === 'unknown') {
@@ -736,26 +717,6 @@ function readMarkerValue(value: unknown): string | number | null | undefined {
   if (typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value)) return value;
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
   return undefined;
-}
-
-function isSessionDetailPath(path: string): boolean {
-  try { return /^\/api\/sessions\/[^/]+$/.test(new URL(path, 'https://gateway.invalid').pathname); }
-  catch { return false; }
-}
-
-function isToolHistoryCollectionPath(path: string): boolean {
-  try { return /^\/api\/sessions\/[^/]+\/tool-calls$/.test(new URL(path, 'https://gateway.invalid').pathname); }
-  catch { return false; }
-}
-
-function isRecordEventsCollectionPath(path: string): boolean {
-  try { return /^\/api\/sessions\/[^/]+\/record-events$/.test(new URL(path, 'https://gateway.invalid').pathname); }
-  catch { return false; }
-}
-
-function isTurnEventsCollectionPath(path: string): boolean {
-  try { return /^\/api\/sessions\/[^/]+\/turn-events$/.test(new URL(path, 'https://gateway.invalid').pathname); }
-  catch { return false; }
 }
 
 function authorizationFailureCode(value: unknown): boolean {
@@ -782,7 +743,10 @@ export function createPublic019Transport(config: Public019Config): { transport: 
   async function get(path: string, signal: AbortSignal, allowLegacySubset = false): Promise<Record<string, unknown>> {
     const response = await config.host.fetch(`${baseUrl}${path}`, { method: 'GET', signal, cache: 'no-store' });
     if (response.status === 401 || response.status === 403) throw new AuthorizationError('Human REST principal is not authorized.');
-    if (response.status === 404 && isSessionDetailPath(path)) {
+    const missingSessionRoute = response.status === 404
+      ? /^\/api\/sessions\/[^/]+(?:\/([^/]+))?$/.exec(new URL(path, baseUrl).pathname)
+      : null;
+    if (missingSessionRoute && !missingSessionRoute[1]) {
       throw new SessionNotFoundError('This conversation no longer exists.');
     }
     if (response.status === 400 && path.includes('/messages?')) throw new InvalidCursorError('History cursor was rejected.');
@@ -801,16 +765,16 @@ export function createPublic019Transport(config: Public019Config): { transport: 
       if (code === 'chat_gateway_unavailable') {
         throw new Error('No Gateway access is provisioned for the selected conversation. The selected target was not changed.');
       }
-      if (response.status === 404 && isRecordEventsCollectionPath(path)) {
+      if (missingSessionRoute?.[1] === 'record-events') {
         // Older Gateways do not expose this optional collection. Keep transcript
         // history usable and report no record events until the route is present.
         return { schemaVersion: 1, resource: 'record events', items: [],
           page: { oldestCursor: null, hasMoreBefore: false } };
       }
-      if (response.status === 404 && isToolHistoryCollectionPath(path)) {
+      if (missingSessionRoute?.[1] === 'tool-calls') {
         throw new ToolHistoryUnavailableError('Tool history is unavailable.');
       }
-      if (response.status === 404 && isTurnEventsCollectionPath(path)) {
+      if (missingSessionRoute?.[1] === 'turn-events') {
         throw new TurnEventHistoryUnavailableError('Reply ordering history is unavailable.');
       }
       throw new Error(`Tightbeam REST request failed with HTTP ${response.status}${code ? ` (${code})` : ''}.`);
@@ -1439,7 +1403,13 @@ export function createPublic019Transport(config: Public019Config): { transport: 
     async assessAttachments(request, signal): Promise<AttachmentAssessmentResult | undefined> {
       const references = request.attachments ?? [];
       const assetIds = references.map(reference => reference.assetId);
-      const fallback = () => unknownAttachmentAssessment(request.sessionKey, request.clientMessageId, assetIds);
+      const fallback = (): AttachmentAssessmentResult => Object.freeze({
+        sessionKey: request.sessionKey, clientMessageId: request.clientMessageId,
+        attachments: Object.freeze(assetIds.map(assetId => Object.freeze({
+          assetId, assessment: 'unknown' as const,
+          reason: Object.freeze({ code: 'assessment-unavailable', message: 'Attachment delivery could not be confirmed.' }),
+        }))),
+      });
       if (!assetIds.length) return fallback();
       if (signal.aborted) throw signal.reason ?? new Error('Attachment assessment was interrupted.');
       const submittingIdentity = config.host.currentIdentity();
@@ -1469,7 +1439,7 @@ export function createPublic019Transport(config: Public019Config): { transport: 
         if (timedOut) return fallback();
         if (response.ok) {
           const decoded = decodeAssessmentRows(body.result, request.sessionKey, request.clientMessageId,
-            assetIds, true, false);
+            assetIds, 'result');
           if (decoded) return decoded;
           logGatewayIncompatibility('attachment assessment', 'Used unknown for a malformed or mismatched result.');
           return fallback();
@@ -1481,7 +1451,7 @@ export function createPublic019Transport(config: Public019Config): { transport: 
           return undefined;
         }
         const decoded = decodeAssessmentRows(body, request.sessionKey, request.clientMessageId,
-          assetIds, false, true);
+          assetIds, 'error');
         if (decoded) return decoded;
         logGatewayIncompatibility('attachment assessment', 'Used unknown for an uncorrelated request error.');
         return fallback();
@@ -1553,13 +1523,12 @@ export function createPublic019Transport(config: Public019Config): { transport: 
         // sent with it: the same prompt can be sent again, so it is retried and never shown as not sent.
         if (error.code && transientGatewayCodes.has(error.code)) return { outcome: 'retryable', reason: error.code };
         // A bare HTTP 413 (a proxy or the router rejecting the body) is the same refusal as payload_too_large.
-        if (response.status === 413 && !overLimit && error.code !== 'attachment_over_limit') {
+        if (response.status === 413 && error.code !== 'attachment_over_limit') {
           return { outcome: 'refused', reason: 'payload_too_large' };
         }
-        if (error.code && (response.status < 500 || definitiveRefusal.has(error.code))) {
-          return withOverLimit(error.code);
+        if (response.status >= 500 && !definitiveRefusal.has(error.code ?? '')) {
+          return { outcome: 'retryable', reason: error.code ?? `http-${response.status}` };
         }
-        if (response.status >= 500) return { outcome: 'retryable', reason: error.code ?? `http-${response.status}` };
         if (error.code) return withOverLimit(error.code);
         return withOverLimit(response.status === 401 ? 'auth_failed'
           : response.status === 403 ? 'principal_required' : `http-${response.status}`);

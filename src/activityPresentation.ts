@@ -114,10 +114,8 @@ function plainText(value: string): string {
     .map(line => line.replace(/\[([^\]]*)\]/g, '$1').replace(/[\[\]]/g, '')).join(' '));
 }
 
-const idPattern = (prefix: string) => new RegExp(`\\b${prefix}_([a-z0-9][a-z0-9-]*)\\b`, 'i');
-
 function shortId(prefix: string, source: string): string | undefined {
-  const match = idPattern(prefix).exec(source);
+  const match = new RegExp(`\\b${prefix}_([a-z0-9][a-z0-9-]*)\\b`, 'i').exec(source);
   return match ? `${prefix}_${match[1].slice(0, 4).toLowerCase()}` : undefined;
 }
 
@@ -136,8 +134,8 @@ function field(sourceLines: readonly string[], key: string): string | undefined 
 function childFinished(content: string): ActivityPillPresentation | undefined {
   const sourceLines = semanticLines(content);
   if (sourceLines[0] !== 'terminal-child-owner-notification') return undefined;
-  const outcome = field(sourceLines.slice(1), 'outcome');
-  const childSession = field(sourceLines.slice(1), 'child_session_key');
+  const outcome = field(sourceLines, 'outcome');
+  const childSession = field(sourceLines, 'child_session_key');
   const metadata = childSession ? shortId('s', childSession) : shortId('asg', content);
   if (outcome === 'completed') {
     return { label: 'Assignment', tone: 'green', icon: 'flag', text: 'Child finished', metadata };

@@ -440,8 +440,7 @@ export function useReadingPosition(
     const streaming = arrivalStreamingRef.current;
     const orderedMessages = [...messageRows.current.values()];
     const arrivalIndex = orderedMessages.findIndex(row => row.scrollKey === scrollKey);
-    const precedingMessages = arrivalIndex < 0 ? [] : orderedMessages.slice(0, arrivalIndex);
-    const anchor = precedingMessages.at(-1);
+    const anchor = arrivalIndex > 0 ? orderedMessages[arrivalIndex - 1] : undefined;
     const answeredPrompt = anchor?.prompt ? anchor : undefined;
     topAnchoredPrompt.current = undefined;
     incomingMessageArrival.current = { scrollKey, groupEndScrollKey, anchorScrollKey: anchor?.scrollKey,
