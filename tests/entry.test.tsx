@@ -75,7 +75,7 @@ describe('direct browser entry', () => {
     expect(request.searchParams.get('gateway')).toBe(defaultTarget.gateway);
     const paths = fetchSpy.mock.calls.map(([input]) => new URL(String(input)).pathname);
     expect(paths).toContain(`/__chat/api/sessions/${encodeURIComponent(defaultTarget.sessionKey)}/messages`);
-    expect(paths).not.toContain(`/__chat/api/sessions/${encodeURIComponent(defaultTarget.sessionKey)}/turns`);
+    expect(paths).toContain(`/__chat/api/sessions/${encodeURIComponent(defaultTarget.sessionKey)}/turns`);
     expect(new URL(socketSpy.mock.calls[0][0]).pathname).toBe('/__chat/ws/changes');
   });
 

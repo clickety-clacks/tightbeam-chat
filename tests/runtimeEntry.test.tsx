@@ -62,7 +62,7 @@ describe('runtime-configured browser entry', () => {
     expect(request.pathname).toBe(`/__chat/api/sessions/${encodeURIComponent(target.sessionKey)}`);
     expect(request.searchParams.get('gateway')).toBe(target.gateway);
     expect(fetchMock.mock.calls.some(([input]) =>
-      new URL(String(input), window.location.href).pathname.endsWith('/turns'))).toBe(false);
+      new URL(String(input), window.location.href).pathname.endsWith('/turns'))).toBe(true);
   });
 
   it('opens a link person as their own user', async () => {
@@ -225,7 +225,7 @@ describe('runtime-configured browser entry', () => {
     const request = new URL(String(fetchMock.mock.calls[1][0]), window.location.href);
     expect(request.searchParams.get('gateway')).toBe('https://other.example');
     expect(fetchMock.mock.calls.some(([input]) =>
-      new URL(String(input), window.location.href).pathname.endsWith('/turns'))).toBe(false);
+      new URL(String(input), window.location.href).pathname.endsWith('/turns'))).toBe(true);
   });
 
   it('keeps linked selection private while its session endpoint is unavailable', async () => {

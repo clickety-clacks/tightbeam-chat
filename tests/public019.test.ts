@@ -468,8 +468,8 @@ describe('Gateway wire mapping and behavior checks', () => {
       'https://host.example/api/sessions/s-public',
       'https://host.example/api/sessions/s-public/messages?limit=50&tail=true',
       'https://host.example/api/sessions/s-public/record-events?limit=50',
-      'https://host.example/api/sessions/s-public/tool-calls?limit=50&afterMessageSeqFromInclusive=8',
       'https://host.example/api/sessions/s-public/turns?limit=50&tail=true',
+      'https://host.example/api/sessions/s-public/tool-calls?limit=50&afterMessageSeqFromInclusive=8',
     ]);
     expect(runtime.getSnapshot().records.map((record) => record.id))
       .toEqual(['marker_before', 'm_1', 'marker_after']);
@@ -535,8 +535,8 @@ describe('Gateway wire mapping and behavior checks', () => {
       'https://host.example/api/sessions/s-public',
       'https://host.example/api/sessions/s-public/messages?limit=50&tail=true',
       'https://host.example/api/sessions/s-public/record-events?limit=50',
-      'https://host.example/api/sessions/s-public/tool-calls?limit=50&afterMessageSeqFromInclusive=9',
       'https://host.example/api/sessions/s-public/turns?limit=50&tail=true',
+      'https://host.example/api/sessions/s-public/tool-calls?limit=50&afterMessageSeqFromInclusive=9',
     ]);
     expect(runtime.getSnapshot().records.map((record) => record.id)).toEqual(['m_1']);
     expect(candidate.dispatches).toHaveLength(0);
@@ -703,8 +703,8 @@ describe('Gateway wire mapping and behavior checks', () => {
       'https://host.example/api/sessions/s-public',
       'https://host.example/api/sessions/s-public/messages?limit=50&tail=true',
       'https://host.example/api/sessions/s-public/record-events?limit=50',
-      'https://host.example/api/sessions/s-public/tool-calls?limit=50&afterMessageSeqFromInclusive=9',
       'https://host.example/api/sessions/s-public/turns?limit=50&tail=true',
+      'https://host.example/api/sessions/s-public/tool-calls?limit=50&afterMessageSeqFromInclusive=9',
       'https://host.example/api/sessions/s-public/turn-events?limit=500&turnSeq=12',
     ]);
     expect(candidate.paths.some((path) => /^https:\/\/host\.example\/api\/turns\//.test(path))).toBe(false);
