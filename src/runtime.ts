@@ -2825,7 +2825,8 @@ class SessionRuntime implements ChatRuntime {
           result = { outcome: 'uncertain', reason: unconfirmedReason };
         }
         if (current.steerTurnSeq !== undefined && result.outcome !== 'accepted' && result.outcome !== 'refused') {
-          this.updateSend(submission.clientMessageId, send => send.reconciled ? send : { ...send, status: 'uncertain', reason: result.reason });
+          const reason = result.reason;
+          this.updateSend(submission.clientMessageId, send => send.reconciled ? send : { ...send, status: 'uncertain', reason });
           await this.refreshHostSend(submission.clientMessageId);
           result = { outcome: 'uncertain', reason: result.reason };
           break;
