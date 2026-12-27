@@ -2421,6 +2421,11 @@ const Composer = forwardRef<ComposerHandle, {
         onPaste={pasteClipboard}
         onKeyDown={(event) => {
           if (event.key === 'Escape') { setSendOptionsOpen(false); return; }
+          if (sendOptionsOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+            event.preventDefault();
+            shell.current?.querySelectorAll<HTMLButtonElement>('.tb-chat-send-options button')[event.key === 'ArrowUp' ? 0 : 1]?.focus();
+            return;
+          }
           if (event.key !== 'Enter') return;
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
           if (event.shiftKey || event.ctrlKey) {
@@ -2438,7 +2443,8 @@ const Composer = forwardRef<ComposerHandle, {
           }
           if (event.altKey || event.metaKey) return;
           event.preventDefault();
-          sendControl.current?.click();
+          if (sendOptionsOpen) { setSendOptionsOpen(false); submitMessage(); }
+          else sendControl.current?.click();
         }}
         rows={1}
         aria-label={`Message to ${agentName || 'the selected agent'}`} placeholder={modelText ? `${agentName} • ${modelText}` : agentName}
