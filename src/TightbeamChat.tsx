@@ -3897,9 +3897,10 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => reading.revealFocusedDecisionAnswer());
     };
+    // Transcript scrolling belongs to the reader. Only editing and geometry
+    // changes reveal the answer; do not pull manual scrolling back to the card.
     element.addEventListener('focusin', reveal);
     element.addEventListener('input', reveal);
-    box.addEventListener('scroll', reveal);
     window.addEventListener('resize', reveal);
     window.visualViewport?.addEventListener('resize', reveal);
     window.visualViewport?.addEventListener('scroll', reveal);
@@ -3911,7 +3912,6 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       cancelAnimationFrame(frame);
       element.removeEventListener('focusin', reveal);
       element.removeEventListener('input', reveal);
-      box.removeEventListener('scroll', reveal);
       window.removeEventListener('resize', reveal);
       window.visualViewport?.removeEventListener('resize', reveal);
       window.visualViewport?.removeEventListener('scroll', reveal);
