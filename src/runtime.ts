@@ -669,6 +669,15 @@ class SessionRuntime implements ChatRuntime {
       next.stopTurnWarning = false;
       next.stopTurnTargetSeq = undefined;
     }
+    next.sends = Object.freeze(next.sends.map(send => {
+      if (!send.queued) return send;
+      const row = next.records.find(record => matchesSend(send, record));
+      if (!row || row.kind !== 'message') return send;
+      const turn = row.turnSeq !== undefined ? this.turns.get(row.turnSeq)
+        : [...this.turns.values()].find(turn => turn.messageId === row.id);
+      return turn && (turn.status !== 'queued' || turn.raw.startedAt != null)
+        ? Object.freeze({ ...send, queued: false }) : send;
+    }));
     next.canceledTurns = Object.freeze([...this.turns.values()].filter(turn => turn.status === 'canceled'));
     next.canceledTurnWarnings = Object.freeze([...this.canceledTurnWarnings]);
     next.unassociatedStopWarning = [...this.stopAttempts].some(attempt =>
@@ -955,6 +964,30 @@ class SessionRuntime implements ChatRuntime {
     }
   }
 
+  private readonly queuedLinkReads = new Set<string>();
+  private async refreshQueuedLinks(): Promise<void> {
+    if (!this.transport.readMessage || !this.controller) return;
+    const generation = this.generation;
+    const signal = this.controller.signal;
+    await Promise.all(this.state.sends.filter(send => send.queued && send.acceptedMessageId).map(async send => {
+      const id = send.acceptedMessageId!;
+      if (this.queuedLinkReads.has(id)) return;
+      this.queuedLinkReads.add(id);
+      try {
+        const row = await this.transport.readMessage!(this.sessionKey, id, signal);
+        if (!this.isCurrent(generation) || signal.aborted || row.kind !== 'message' || !matchesSend(send, row)) return;
+        this.put(row);
+        if (row.turnSeq !== undefined && !this.turns.has(row.turnSeq) && this.transport.readTurn) {
+          const turn = await this.transport.readTurn(this.sessionKey, row.turnSeq, signal);
+          if (!this.isCurrent(generation) || signal.aborted) return;
+          this.putTurn(turn);
+        }
+        this.publish({ records: recordsFrom(this.rows) });
+      } catch { /* Keep the locally known mark until authoritative linkage arrives. */ }
+      finally { this.queuedLinkReads.delete(id); }
+    }));
+  }
+
   private async restoreTurnHistory(): Promise<void> {
     if (!this.transport.readTurns || !this.controller || this.disposed) return;
     const generation = this.generation;
@@ -964,6 +997,7 @@ class SessionRuntime implements ChatRuntime {
       if (!this.isCurrent(generation) || signal.aborted) return;
       for (const turn of turns) this.putTurn(turn);
       this.publish({ activeTurn: undefined });
+      void this.refreshQueuedLinks();
     } catch { /* Turn history is optional; transcript and live lifecycle stay available. */ }
   }
 
@@ -1353,7 +1387,10 @@ class SessionRuntime implements ChatRuntime {
             if (attempt.externalUnconfirmed) this.canceledTurnWarnings.add(turn.seq);
           }
         }
-        if (!this.initializing) this.publish({ ...this.activityStatePatch(), activeTurn: undefined });
+        if (!this.initializing) {
+          this.publish({ ...this.activityStatePatch(), activeTurn: undefined });
+          void this.refreshQueuedLinks();
+        }
         return false;
       }
       case 'tool':
@@ -2585,7 +2622,12 @@ class SessionRuntime implements ChatRuntime {
     }
   };
 
-  stopTurn = async (): Promise<boolean> => {
+  private stoppingRequest?: Promise<boolean>;
+  stopTurn = (): Promise<boolean> => {
+    if (!this.stoppingRequest) this.stoppingRequest = this.stopCurrentTurn().finally(() => { this.stoppingRequest = undefined; });
+    return this.stoppingRequest;
+  };
+  private stopCurrentTurn = async (): Promise<boolean> => {
     if (this.state.stopTurnState === 'stopping' || this.disposed) return false;
     if (!this.transport.cancelTurn) {
       this.publish({ stopTurnError: 'Stopping turns is unavailable on this connection.' });
@@ -2908,7 +2950,10 @@ class SessionRuntime implements ChatRuntime {
               ...(result.attachmentLimitRefusal ? { attachmentLimitRefusal: result.attachmentLimitRefusal } : {}) }
             : { ...send, status: 'uncertain', reason: result.reason };
       });
-      if (result.outcome === 'accepted') this.notifyHostSend(submission.clientMessageId, { kind: 'accepted' });
+      if (result.outcome === 'accepted') {
+        this.notifyHostSend(submission.clientMessageId, { kind: 'accepted' });
+        void this.refreshQueuedLinks();
+      }
       else if (result.outcome === 'refused') this.notifyHostSend(submission.clientMessageId, {
         kind: 'failed', reason: 'refused', detail: result.reason,
       });

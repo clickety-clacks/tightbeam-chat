@@ -443,6 +443,7 @@ export interface StopTurnResult {
 }
 
 export interface ChatTransport {
+  readTurn?(sessionKey: string, turnSeq: number, signal: AbortSignal): Promise<CanonicalTurn>;
   readTurns?(sessionKey: string, signal: AbortSignal): Promise<readonly CanonicalTurn[]>;
   readSteeringSupport?(sessionKey: string, signal: AbortSignal): Promise<{ supported: boolean; attachmentsSupported: boolean; turnSeq: number | null }>;
   steerHuman?(submission: HumanSubmission, turnSeq: number, signal: AbortSignal, onSubmitted?: () => void): Promise<HumanSendResult>;

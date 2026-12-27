@@ -2274,7 +2274,8 @@ const Composer = forwardRef<ComposerHandle, {
       if (!runtime.stopTurn) throw new Error('Stopping turns is unavailable on this connection.');
       const stoppedSuccessfully = await runtime.stopTurn();
       const stopped = runtime.getSnapshot();
-      if (stoppedSuccessfully === false || stopped.stopTurnError) {
+      if (stoppedSuccessfully === false || stopped.stopTurnError ||
+          (stoppedSuccessfully === undefined && stopped.stopTurnState !== 'stopped')) {
         throw new Error(stopped.stopTurnError || 'The turn has not stopped. Try again.');
       }
       submitLatest.current();
@@ -2466,6 +2467,7 @@ const Composer = forwardRef<ComposerHandle, {
         }}
         rows={1}
         aria-label={`Message to ${agentName || 'the selected agent'}`} placeholder={modelText ? `${agentName} • ${modelText}` : agentName}
+        aria-activedescendant={sendOptionsOpen ? `${titleId}-send-${sendChoice}` : undefined}
         autoComplete="off" spellCheck />
       <span className="tb-chat-empty-title" aria-hidden="true">
         <span className="tb-chat-empty-name">{agentName}</span>
@@ -2516,11 +2518,11 @@ const Composer = forwardRef<ComposerHandle, {
             buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + 1) % buttons.length]?.focus();
           }
         }}>
-        <button type="button" role="menuitem" data-on={sendChoice === 'steer' ? '' : undefined} onPointerDown={keepComposerFocus} onClick={() => { setSendOptionsOpen(false); if (steering) submitMessage(steeringSupport!.turnSeq!); else void stopThenSend(); }}>
+        <button type="button" id={`${titleId}-send-steer`} role="menuitem" data-on={sendChoice === 'steer' ? '' : undefined} onPointerDown={keepComposerFocus} onClick={() => { setSendOptionsOpen(false); if (steering) submitMessage(steeringSupport!.turnSeq!); else void stopThenSend(); }}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-5a5 5 0 0 1 5-5h9m0 0-4.5-4.5M19 10l-4.5 4.5" /></svg>
           <span>Steer Current Turn {!steering && <small>Stop then send</small>}</span>
         </button>
-        <button type="button" role="menuitem" data-on={sendChoice === 'queue' ? '' : undefined} onPointerDown={keepComposerFocus} onClick={() => { setSendOptionsOpen(false); submitMessage(); }}>
+        <button type="button" id={`${titleId}-send-queue`} role="menuitem" data-on={sendChoice === 'queue' ? '' : undefined} onPointerDown={keepComposerFocus} onClick={() => { setSendOptionsOpen(false); submitMessage(); }}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h8" /></svg>Queue
         </button>
       </div>}
@@ -4267,8 +4269,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             ? host.restoreRequested && host.ready && bubble.record.sessionKey === state.sessionKey
             : Boolean(!bubble.record.attachments?.length || send?.attachmentItems?.length));
           return <Fragment key={bubble.key}><RecordRow bubble={withOmittedAttachments(bubble, send)} scrollKey={item.scrollKey}
-            queued={Boolean(send?.queued && !bubble.failureReason && !state.provenance?.some(item =>
-              item.turn.messageId === bubble.record.id || (bubble.record.turnSeq !== undefined && item.turn.seq === bubble.record.turnSeq)))}
+            queued={Boolean(send?.queued && !bubble.failureReason)}
             renderMessage={renderMessage} agentName={agentName} registerRow={reading.registerRow}
             readAttachment={runtime.readAttachment}
             preservePosition={preserveReadingPosition} reconcileLayout={reading.reconcileViewportLayout}
@@ -4360,7 +4361,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           {(retryAvailable || restoreAvailable) && <div className="tb-chat-send-actions">
             {retryAvailable && <button type="button" disabled={state.status === 'unauthorized'}
               onClick={() => void runtime.retrySend(send.clientMessageId)}>
-              {retryableUncertainty ? 'Retry' : 'Retry message'}
+              {send.steerTurnSeq !== undefined && retryableUncertainty ? 'Check delivery' : retryableUncertainty ? 'Retry' : 'Retry message'}
             </button>}
             {retryAvailable && state.status === 'unauthorized' && <span>Access to this conversation is unavailable.</span>}
             {restoreAvailable && <button type="button" onClick={() => composer.current?.restore(send.content, attachmentItems)}>{restoreLabel}</button>}

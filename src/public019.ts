@@ -1468,6 +1468,10 @@ export function createPublic019Transport(config: Public019Config): { transport: 
         signal.removeEventListener('abort', relayAbort);
       }
     },
+    async readTurn(sessionKey, turnSeq, signal) {
+      const body = await get(`/api/turns/${turnSeq}?sessionKey=${encodeURIComponent(sessionKey)}`, signal);
+      return decodePublic019Turn(body.item, sessionKey);
+    },
     async readTurns(sessionKey, signal) {
       const turns: CanonicalTurn[] = [];
       const seen = new Set<string>();
