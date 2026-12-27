@@ -38,18 +38,20 @@ function json(response, payload, status = 200) {
 
 test('stops a running turn and keeps its trace under the interrupted reply', { timeout: 60_000 }, async () => {
   const errors = [], cancellations = [];
-  let restored = false, olderTurnReads = 0, refusedEventFeeds = 0;
+  let restored = false, olderTurnReads = 0, refusedEventFeeds = 0, heldHistory;
   let heldCancel, receivedCancel;
   const cancelReceived = new Promise(resolve => { receivedCancel = resolve; });
   const turn = { seq: 41, sessionKey, origin: 'user:' + principalKey, status: 'running', rowVersion: 1 };
   const messages = [
-    { id: 'prompt', seq: 1, role: 'user', sender: 'user:' + principalKey, content: 'Start planning.', turnSeq: 41 },
-    { id: 'reply', seq: 2, role: 'assistant', sender: sessionKey, content: 'An interrupted plan.', turnSeq: 41 },
-    { id: 'later', seq: 3, role: 'assistant', sender: sessionKey, content: 'A different reply.', turnSeq: 42 },
+    { id: 'previous', seq: 1, role: 'assistant', sender: sessionKey, content: 'An earlier canceled plan.', turnSeq: 10 },
+    { id: 'prompt', seq: 2, role: 'user', sender: 'user:' + principalKey, content: 'Start planning.', turnSeq: 41 },
+    { id: 'reply', seq: 3, role: 'assistant', sender: sessionKey, content: 'An interrupted plan.', turnSeq: 41 },
+    { id: 'later', seq: 4, role: 'assistant', sender: sessionKey, content: 'A different reply.', turnSeq: 42 },
   ].map(row => ({ ...row, sessionKey, rowVersion: 1, at: raisedAt + row.seq }));
   const gateway = http.createServer(async (incoming, response) => {
     try {
       const url = new URL(incoming.url, 'http://fixture.invalid'), p = url.pathname;
+      if (!restored && p.endsWith('/turns')) { heldHistory = response; return; }
       if (restored && p.endsWith('/turns')) {
         const older = url.searchParams.get('before');
         if (older) { assert.equal(older, 'turn-100'); olderTurnReads++; }
@@ -135,6 +137,11 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     json(heldCancel, { result: { ok: true, diagnostic: 'External process termination is unconfirmed.' } });
     await tab.getByText('Stopped', { exact: true }).waitFor();
     await tab.getByText('Turn stopped. The external tool or process may still be running.', { exact: true }).waitFor();
+    assert.ok(heldHistory, 'Initial optional turn-history request remains held during cancellation');
+    json(heldHistory, { schemaVersion: 1, resource: 'turns',
+      items: [{ ...turn, seq: 10, status: 'canceled' }, turn], page });
+    await tab.locator('[data-stopped-turn="10"]').waitFor();
+    assert.doesNotMatch(await tab.locator('[data-stopped-turn="10"]').innerText(), /external tool|process/);
     for (const row of subscribers) if (row.id === `chat:${sessionKey}`) row.socket.send(JSON.stringify({
       type: 'change', schemaVersion: 2, seq: 1, subscriptionId: row.id, class: 'turn.ended',
       resource: 'turns', op: 'upsert', refs: { sessionKey, turnSeq: 41 },
