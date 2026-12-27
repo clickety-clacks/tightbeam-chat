@@ -37,7 +37,7 @@ function json(response, payload, status = 200) {
 }
 
 test('stops a running turn and keeps its trace under the interrupted reply', { timeout: 60_000 }, async () => {
-  const errors = [], cancellations = [];
+  const errors = [], cancellations = [], requests = [], frames = [];
   let restored = false, olderTurnReads = 0, refusedEventFeeds = 0, heldHistory, initialTurnReads = 0;
   let heldCancel, receivedCancel;
   const cancelReceived = new Promise(resolve => { receivedCancel = resolve; });
@@ -53,6 +53,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
   const gateway = http.createServer(async (incoming, response) => {
     try {
       const url = new URL(incoming.url, 'http://fixture.invalid'), p = url.pathname;
+      requests.push({ method: incoming.method, path: incoming.url });
       if (!restored && p.endsWith('/turns')) { initialTurnReads++; heldHistory = response; return; }
       if (restored && p.endsWith('/turns')) {
         const older = url.searchParams.get('before');
@@ -102,6 +103,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
   const subscribers = [];
   firehose.on('connection', socket => socket.on('message', raw => {
     const frame = JSON.parse(raw.toString());
+    frames.push(frame);
     if (frame.type === 'auth') socket.send(JSON.stringify({ type: 'auth_result', success: true,
       userId: principalKey, sessionKey }));
     if (frame.type === 'subscribe') {
@@ -206,6 +208,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
       payload: { ...turn, seq: 43, status: 'canceled', rowVersion: 2 },
     }));
     const secondTrace = tab.locator('[data-stopped-turn="43"]');
+    await secondTrace.waitFor({ state: 'attached' });
     await secondTrace.getByText(/The external tool or process may still be running/).waitFor();
     // B's marker warning must coexist with A's still-unassociated warning.
     await tab.getByText('Turn stopped. The external tool or process may still be running.', { exact: true }).waitFor();
@@ -221,6 +224,9 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
   } catch (error) {
     console.error('Rendered conversation:', await tab?.locator('body').innerText());
     console.error('Fixture errors:', errors);
+    console.error('Requests:', requests);
+    console.error('Frames:', frames);
+    console.error('Stopped markers:', await tab?.locator('[data-stopped-turn]').evaluateAll(nodes => nodes.map(node => ({ turn: node.dataset.stoppedTurn, text: node.textContent }))));
     throw error;
   } finally {
     await browser?.close();
