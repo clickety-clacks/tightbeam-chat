@@ -37,7 +37,8 @@ function json(response, payload, status = 200) {
 }
 
 test('stops a running turn and keeps its trace under the interrupted reply', { timeout: 60_000 }, async () => {
-  const errors = [], cancellations = [], requests = [], frames = [], posts = [];
+  const errors = [], cancellations = [], requests = [], frames = [], posts = [], steers = [];
+  let steeringEnabled = false;
   let restored = false, olderTurnReads = 0, refusedEventFeeds = 0, heldHistory, initialTurnReads = 0;
   let heldCancel, receivedCancel, eventRefused;
   const eventRefusal = new Promise(resolve => { eventRefused = resolve; });
@@ -80,6 +81,19 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
         }] : messages, page: older ? page : { ...page, hasMoreBefore: true, oldestCursor: 'message-10', newestCursor: 'message-103' } });
       }
       if (restored && p.endsWith('/turn-events')) return json(response, {}, 404);
+      if (p === '/api/session-status') return json(response, { run: { turnSeq: steeringEnabled ? 45 : null },
+        capabilities: { steerCurrentRun: { supported: steeringEnabled, attachmentsSupported: steeringEnabled } } });
+      if (p === '/api/session-control') {
+        const chunks = [];
+        for await (const chunk of incoming) chunks.push(chunk);
+        const command = JSON.parse(Buffer.concat(chunks));
+        steers.push(command);
+        assert.equal(command.action, 'steer_current_run');
+        assert.equal(command.turnSeq, 45);
+        assert.equal(command.content, 'Narrow the current plan.');
+        return json(response, { ok: true, sessionKey, action: command.action, turnSeq: 45,
+          messageId: 'steered-1', deviceId: command.deviceId, clientMessageId: command.clientMessageId });
+      }
       if (p === '/version') return json(response, { server: 'tightbeam', version: '0.1.19', protocolVersion: 1 });
       if (p === '/agent/dispatch') {
         const chunks = [];
@@ -261,6 +275,20 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
       op: 'upsert', refs: { sessionKey, messageId: queuedMessage.id }, payload: queuedMessage });
     await tab.getByText('Queued', { exact: true }).waitFor();
+    await composer.fill('Also include the budget.');
+    await send.press('Enter');
+    await sendMenu.waitFor();
+    await send.press('Enter');
+    await tab.getByText('Queued', { exact: true }).nth(1).waitFor();
+    await tab.waitForFunction(() => document.querySelector('textarea').value === '');
+    assert.equal(posts.length, 2);
+    const secondQueued = { ...queuedMessage, id: 'posted-2', seq: 105,
+      content: posts[1].params.content, clientMessageId: posts[1].params.clientMessageId,
+      deviceId: posts[1].params.deviceId, turnSeq: 42 };
+    messages.push(secondQueued);
+    publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
+      op: 'upsert', refs: { sessionKey, messageId: secondQueued.id }, payload: secondQueued });
+    await tab.getByText('Queued', { exact: true }).nth(1).waitFor();
     publish({ type: 'change', schemaVersion: 2, class: 'turn.ended', resource: 'turns',
       op: 'upsert', refs: { sessionKey, turnSeq: 41 }, payload: { ...turn, status: 'canceled', rowVersion: 3 } });
     publish({ type: 'change', schemaVersion: 2, class: 'turn.started', resource: 'turns',
@@ -301,7 +329,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await tab.getByText('An idle follow-up.', { exact: true }).waitFor();
     await tab.waitForFunction(() => document.querySelector('textarea').value === '');
     assert.equal(await sendMenu.count(), 0, 'Idle sends do not require a menu choice');
-    assert.equal(posts.length, 2);
+    assert.equal(posts.length, 3);
     publish({ type: 'change', schemaVersion: 2, class: 'turn.started', resource: 'turns',
       op: 'upsert', refs: { sessionKey, turnSeq: 44 },
       payload: { ...turn, seq: 44, status: 'running', triggerSource: 'batch', batchMemberCount: 1 } });
@@ -315,17 +343,39 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     json(heldCancel, { error: { code: 'cancel_refused', message: 'The turn could not be stopped.' } }, 409);
     await tab.getByText("Couldn't stop and send. Your draft is still here.", { exact: true }).waitFor();
     assert.equal(await composer.inputValue(), 'A replacement plan.');
-    assert.equal(posts.length, 2, 'A definite stop refusal preserves the draft without posting');
+    assert.equal(posts.length, 3, 'A definite stop refusal preserves the draft without posting');
     await send.click();
     const fallbackCancel = new Promise(resolve => { receivedCancel = resolve; });
     await fallback.click();
     await fallbackCancel;
-    assert.equal(posts.length, 2, 'Fallback must wait for stop confirmation before posting');
+    assert.equal(posts.length, 3, 'Fallback must wait for stop confirmation before posting');
     assert.equal(cancellations.length, 4);
     json(heldCancel, { result: { ok: true } });
     await tab.getByText('A replacement plan.', { exact: true }).waitFor();
     await tab.waitForFunction(() => document.querySelector('textarea').value === '');
-    assert.equal(posts.length, 3);
+    assert.equal(posts.length, 4);
+    steeringEnabled = true;
+    publish({ type: 'change', schemaVersion: 2, class: 'turn.started', resource: 'turns',
+      op: 'upsert', refs: { sessionKey, turnSeq: 45 }, payload: { ...turn, seq: 45,
+        status: 'running', triggerSource: 'batch', batchMemberCount: 1 } });
+    await composer.fill('Narrow the current plan.');
+    await send.click();
+    const liveSteer = sendMenu.getByRole('menuitem', { name: 'Steer Current Turn', exact: true });
+    await liveSteer.waitFor();
+    await liveSteer.click();
+    await tab.getByText('Narrow the current plan.', { exact: true }).waitFor();
+    await tab.waitForFunction(() => document.querySelector('textarea').value === '');
+    assert.equal(steers.length, 1);
+    assert.equal(cancellations.length, 4, 'Live steering does not cancel the current turn');
+    assert.equal(posts.length, 4, 'Live steering does not queue or start a replacement turn');
+    const steeredMessage = { ...queuedMessage, id: 'steered-1', seq: 106, turnSeq: 45,
+      content: steers[0].content, deviceId: steers[0].deviceId, clientMessageId: steers[0].clientMessageId };
+    messages.push(steeredMessage);
+    publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
+      op: 'upsert', refs: { sessionKey, messageId: steeredMessage.id }, payload: steeredMessage });
+    await tab.getByText('Narrow the current plan.', { exact: true }).waitFor();
+    assert.equal(await tab.getByText('Queued', { exact: true }).count(), 0);
+    await tab.getByRole('button', { name: 'Stop turn', exact: true }).waitFor();
     // Reopen with canceled turn 41 behind a full latest page, and no optional event feed.
     restored = true;
     await tab.reload();
