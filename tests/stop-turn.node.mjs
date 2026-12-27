@@ -58,6 +58,16 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     try {
       const url = new URL(incoming.url, 'http://fixture.invalid'), p = url.pathname;
       requests.push({ method: incoming.method, path: incoming.url });
+      const turnRead = /^\/api\/turns\/(\d+)$/.exec(p);
+      if (turnRead) {
+        const item = canonicalTurns.get(Number(turnRead[1]));
+        return json(response, item ? { schemaVersion: 1, resource: 'turns', item } : {}, item ? 200 : 404);
+      }
+      const messageRead = /^\/api\/sessions\/[^/]+\/messages\/([^/]+)$/.exec(p);
+      if (messageRead) {
+        const item = messages.find(row => row.id === decodeURIComponent(messageRead[1]));
+        return json(response, item ? { schemaVersion: 1, resource: 'transcript messages', item } : {}, item ? 200 : 404);
+      }
       if (!restored && p.endsWith('/turns')) {
         initialTurnReads++;
         if (initialTurnReads === 1) { heldHistory = response; return; }
@@ -301,6 +311,10 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await tab.getByText('Queued', { exact: true }).nth(1).waitFor();
     publish({ type: 'change', schemaVersion: 2, class: 'turn.ended', resource: 'turns',
       op: 'upsert', refs: { sessionKey, turnSeq: 41 }, payload: { ...turn, status: 'canceled', rowVersion: 3 } });
+    queuedMessage.turnSeq = 42;
+    queuedMessage.rowVersion = 2;
+    publish({ type: 'change', schemaVersion: 2, class: 'message.updated', resource: 'messages',
+      op: 'upsert', refs: { sessionKey, messageId: queuedMessage.id }, payload: queuedMessage });
     publish({ type: 'change', schemaVersion: 2, class: 'turn.started', resource: 'turns',
       op: 'upsert', refs: { sessionKey, turnSeq: 42 },
       payload: { ...turn, seq: 42, messageId: queuedMessage.id, status: 'running',
@@ -401,7 +415,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await liveSteer.click();
     const uncertain = tab.locator('[data-send-state="uncertain"]').filter({ hasText: 'An uncertain steer.' });
     await uncertain.waitFor();
-    await uncertain.getByRole('button', { name: 'Retry', exact: true }).click();
+    await uncertain.getByRole('button', { name: 'Check delivery', exact: true }).click();
     assert.equal(steers.length, 3, 'Uncertain retry refreshes history without retransmitting input');
     assert.equal(cancellations.length, 4, 'Uncertain delivery never falls back to cancellation');
     assert.equal(posts.length, 4, 'Uncertain delivery never queues a duplicate');
