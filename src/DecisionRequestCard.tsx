@@ -33,7 +33,7 @@ export function DecisionRequestCard({ request, agentName, submit, renderMarkdown
   const value = custom ? answer.trim() : typeof choice === 'number' ? options[choice] : undefined;
 
   useEffect(() => {
-    if (choice === 'other' && open) input.current?.focus();
+    if (choice === 'other' && open) input.current?.focus({ preventScroll: true });
   }, [choice, open]);
 
   async function send(event: FormEvent<HTMLFormElement>) {

@@ -3886,6 +3886,39 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     };
   }, []);
 
+  useEffect(() => {
+    const element = root.current;
+    const box = viewport.current;
+    if (!element || !box) return;
+    let frame = 0;
+    // Run after the keyboard inset and reading-position layout have settled for
+    // this frame, including Safari's separate visual viewport pan events.
+    const reveal = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => reading.revealFocusedDecisionAnswer());
+    };
+    // Transcript scrolling belongs to the reader. Only editing and geometry
+    // changes reveal the answer; do not pull manual scrolling back to the card.
+    element.addEventListener('focusin', reveal);
+    element.addEventListener('input', reveal);
+    window.addEventListener('resize', reveal);
+    window.visualViewport?.addEventListener('resize', reveal);
+    window.visualViewport?.addEventListener('scroll', reveal);
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(reveal);
+    observer?.observe(box);
+    const composerElement = element.querySelector('.tb-chat-composer');
+    if (composerElement) observer?.observe(composerElement);
+    return () => {
+      cancelAnimationFrame(frame);
+      element.removeEventListener('focusin', reveal);
+      element.removeEventListener('input', reveal);
+      window.removeEventListener('resize', reveal);
+      window.visualViewport?.removeEventListener('resize', reveal);
+      window.visualViewport?.removeEventListener('scroll', reveal);
+      observer?.disconnect();
+    };
+  }, []);
+
   const hasOlder = state.hasOlder || state.recordEventsHasOlder;
   const loadingOlder = state.loadingOlder || state.recordEventsLoading;
   const loadOlder = () => {

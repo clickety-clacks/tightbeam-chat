@@ -1086,6 +1086,36 @@ export function useReadingPosition(
     }
     capture();
   };
+  // Inline answer editing takes precedence over following later messages.
+  // Use the same reading state as explicit navigation so resize reconciliation
+  // cannot immediately undo the correction.
+  const revealFocusedDecisionAnswer = () => {
+    const box = viewport.current;
+    const input = document.activeElement;
+    if (!box || !(input instanceof HTMLTextAreaElement) ||
+      !box.contains(input) || !input.closest('.tb-chat-decision-custom')) return;
+    const bounds = unobscuredBounds(box, undefined, true);
+    const visual = window.visualViewport;
+    const pinLine = Number.parseFloat(getComputedStyle(box).getPropertyValue('--tb-chat-pin-line')) || 0;
+    const top = Math.max(bounds.top, box.getBoundingClientRect().top + pinLine, visual?.offsetTop ?? 0) + 4;
+    const bottom = Math.min(bounds.bottom, visual ? visual.offsetTop + visual.height : window.innerHeight) - 4;
+    if (bottom <= top) return;
+    const rect = input.getBoundingClientRect();
+    const delta = rect.top < top ? rect.top - top
+      : rect.bottom > bottom ? Math.min(rect.bottom - bottom, rect.top - top) : 0;
+    if (Math.abs(delta) < 1) return;
+    cancelArrivalAnimations();
+    initialSettlePending.current = false;
+    incomingMessageArrival.current = undefined;
+    topAnchoredPrompt.current = undefined;
+    animating.current = false;
+    target.current = undefined;
+    const destination = Math.max(0, Math.min(box.scrollHeight - box.clientHeight, box.scrollTop + delta));
+    following.current = isAtLatest(box, destination);
+    box.scrollTo({ top: destination, behavior: 'instant' });
+    updateLatestControl(box);
+    capture();
+  };
   const scrollToLatestCore = (keepControlHidden: boolean) => {
     const box = viewport.current;
     if (!box) return;
@@ -1223,5 +1253,5 @@ export function useReadingPosition(
   return { viewport, content, registerRow, getRow, showLatest, hideLatestControl, unseenMessageCount, unseenButtonLabel,
     hasUnseenButtonCount: unseenMessageCount > 0 && !unseenControlPrimed, setMessageRows, onScroll, onWheel, interrupt,
     holdPosition, preserveVisiblePosition, scrollBy, scrollToLatest, scrollToLatestFromControl, scrollToNextUnseen, arriveOwnMessages,
-    noteUserScroll, reconcileViewportLayout, reconcileReducedMotionTopAnchor, getTopAnchoredPromptScrollKey };
+    noteUserScroll, revealFocusedDecisionAnswer, reconcileViewportLayout, reconcileReducedMotionTopAnchor, getTopAnchoredPromptScrollKey };
 }

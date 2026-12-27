@@ -84,6 +84,8 @@ test('answers inline decision requests and follows Firehose updates in the open 
         const items = initialHistory ? [{
           id: 'message-1', seq: 1, rowVersion: 1, sessionKey, role: 'user', sender: `user:${principalKey}`,
           content: 'The route plan is ready.', at: raisedAt - 1000,
+        }, { id: 'message-2', seq: 2, rowVersion: 1, sessionKey, role: 'assistant',
+          content: 'Later route update. ' + 'The station remains open. '.repeat(60), at: raisedAt + 500,
         }] : [];
         return json(response, { schemaVersion: 1, resource: resource === 'messages' ? 'transcript messages' : resource, items,
           page: initialHistory ? { ...page, oldestCursor: 'message-1', newestCursor: 'message-1' } : page });
@@ -166,13 +168,14 @@ test('answers inline decision requests and follows Firehose updates in the open 
     await tab.goto(origin);
     await hydrateAfterSubscribe;
     const conversation = tab.getByRole('log');
-    await conversation.getByText('The route plan is ready.').waitFor();
+    await conversation.getByText('The route plan is ready.').waitFor({ state: 'attached' });
     const releaseNotes = tab.getByRole('button', { name: "Close What's new", exact: true });
     if (await releaseNotes.count()) await releaseNotes.click();
 
     const card = name => conversation.getByRole('article', { name, exact: true });
     const initial = card('Choose a route');
-    await initial.waitFor();
+    await initial.waitFor({ state: 'attached' });
+    await initial.scrollIntoViewIfNeeded();
     assert.match(await initial.innerText(), /Sample planner · Decision request/);
     const details = initial.locator('details');
     assert.equal(await details.getAttribute('open'), null);
@@ -195,6 +198,71 @@ test('answers inline decision requests and follows Firehose updates in the open 
     assert.deepEqual(await details.locator('time').evaluateAll(times => times.map(time => time.dateTime)),
       [new Date(raisedAt).toISOString(), new Date(deadlineAt).toISOString()]);
     await summary.click();
+
+    // A later message keeps this card away from the transcript's latest edge.
+    // Model the keyboard's visual viewport independently of the layout viewport,
+    // as on mobile Safari; Chromium still performs all layout and scrolling.
+    await tab.evaluate(() => {
+      window.keyboardViewport = { height: 850, offsetTop: 0 };
+      for (const property of ['height', 'offsetTop']) {
+        Object.defineProperty(window.visualViewport, property, {
+          configurable: true, get: () => window.keyboardViewport[property],
+        });
+      }
+    });
+    await initial.getByRole('radio', { name: 'Other', exact: true }).check();
+    const keyboardAnswer = initial.getByRole('textbox', { name: 'Your answer' });
+    async function assertAnswerVisible(stage) {
+      await tab.waitForFunction(() => {
+        const input = document.activeElement;
+        if (!input?.matches('.tb-chat-decision-custom textarea')) return false;
+        const rect = input.getBoundingClientRect();
+        const transcript = document.querySelector('.tb-chat-viewport').getBoundingClientRect();
+        const composer = document.querySelector('.tb-chat-composer').getBoundingClientRect();
+        return rect.top >= Math.max(transcript.top, window.visualViewport.offsetTop) &&
+          rect.bottom <= Math.min(transcript.bottom, composer.top,
+            window.visualViewport.offsetTop + window.visualViewport.height);
+      }, null, { timeout: 3000 }).catch(async error => {
+        const geometry = await keyboardAnswer.evaluate(input => ({
+          input: input.getBoundingClientRect().toJSON(),
+          transcript: document.querySelector('.tb-chat-viewport').getBoundingClientRect().toJSON(),
+          composer: document.querySelector('.tb-chat-composer').getBoundingClientRect().toJSON(),
+          visual: window.keyboardViewport,
+        }));
+        throw new Error(`${stage}: focused answer obscured: ${JSON.stringify(geometry)}`, { cause: error });
+      });
+    }
+    await assertAnswerVisible('Other selected');
+    for (const [height, offsetTop] of [[550, 0], [460, 0], [460, 35]]) {
+      await tab.evaluate(({ height, offsetTop }) => {
+        Object.assign(window.keyboardViewport, { height, offsetTop });
+        window.visualViewport.dispatchEvent(new Event('resize'));
+        window.visualViewport.dispatchEvent(new Event('scroll'));
+      }, { height, offsetTop });
+      await assertAnswerVisible(`Keyboard ${height}/${offsetTop}`);
+      await keyboardAnswer.pressSequentially('I can still see this answer. ');
+      await assertAnswerVisible('Typing with keyboard open');
+    }
+    // Reading later messages is deliberate even while Other retains focus.
+    const transcriptBox = conversation.locator('xpath=ancestor-or-self::*[contains(concat(" ", normalize-space(@class), " "), " tb-chat-viewport ")][1]');
+    const beforeWheel = await transcriptBox.evaluate(element => element.scrollTop);
+    const wheelTarget = await transcriptBox.boundingBox();
+    await tab.mouse.move(wheelTarget.x + 10, wheelTarget.y + 10);
+    await tab.mouse.wheel(0, 250);
+    await tab.waitForTimeout(250);
+    const afterWheel = await transcriptBox.evaluate(element => element.scrollTop);
+    assert.ok(afterWheel > beforeWheel + 30, 'wheel can scroll away from the focused answer');
+    assert.ok(await keyboardAnswer.evaluate(input => document.activeElement === input));
+    await tab.waitForTimeout(250);
+    assert.ok(Math.abs(await transcriptBox.evaluate(element => element.scrollTop) - afterWheel) < 2,
+      'focused answer does not pull deliberate scrolling back');
+    await keyboardAnswer.pressSequentially('Still editable.');
+    await assertAnswerVisible('Typing reveals answer after deliberate scrolling');
+    await keyboardAnswer.evaluate(input => input.blur());
+    await tab.evaluate(() => {
+      Object.assign(window.keyboardViewport, { height: 850, offsetTop: 0 });
+      window.visualViewport.dispatchEvent(new Event('resize'));
+    });
 
     const foreign = request('dr_foreign', { conciseAsk: 'Another conversation', raiserSessionKey: 'agent:example:other' });
     const foreignRead = tab.waitForResponse(response => new URL(response.url()).pathname === decisionRoute + '/' + foreign.id);
