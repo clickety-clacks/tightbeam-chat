@@ -236,7 +236,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
         stop = channel.listen(value => {
           if (connection.signal.aborted) return;
           const frame = object(value);
-          if (frame.type === 'error') { close(); return; }
+          if (frame.type === 'error' || frame.type === 'reload_required') { close(); return; }
           if (frame.type === 'subscription_ready' && frame.subscriptionId === subscriptionId && !ready) {
             ready = true;
             retry = 1000;
