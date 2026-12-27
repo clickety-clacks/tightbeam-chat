@@ -316,10 +316,14 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     queuedMessage.rowVersion = 2;
     secondQueued.turnSeq = 42;
     secondQueued.rowVersion = 2;
-    // Claim publishes only the turn event; linkage changes are visible through exact detail reads.
+    // Materialization links members before claim. The second upsert is deliberately missed;
+    // its new linkage is available only through exact detail recovery on the turn event.
+    publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
+      op: 'upsert', refs: { sessionKey, messageId: queuedMessage.id }, payload: queuedMessage });
+    await tab.getByText('Queued', { exact: true }).nth(1).waitFor();
     publish({ type: 'change', schemaVersion: 2, class: 'turn.started', resource: 'turns',
       op: 'upsert', refs: { sessionKey, turnSeq: 42 },
-      payload: { ...turn, seq: 42, messageId: queuedMessage.id, status: 'running',
+      payload: { ...turn, seq: 42, messageId: 'batch-carrier', status: 'running', startedAt: raisedAt + 106,
         triggerSource: 'batch', batchMemberCount: 2 } });
     await tab.getByRole('status', { name: 'Active turn: Processing message batch', exact: true }).waitFor();
     await tab.getByText('Queued', { exact: true }).waitFor({ state: 'hidden' });
