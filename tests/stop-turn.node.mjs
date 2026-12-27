@@ -1,6 +1,6 @@
 // Build with npm run build:chat-server, then run with Node 22.13 or newer.
 // Install playwright and ws in a scratch directory and run its Playwright CLI install chromium.
-// CHAT_REPLAY_TOOLS=<scratch-directory> node --test tests/inline-decision-requests.node.mjs
+// CHAT_REPLAY_TOOLS=<scratch-directory> node --test tests/stop-turn.node.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -19,7 +19,6 @@ const sessionKey = 'agent:example:conversation';
 const principalKey = 'example-person';
 const agentName = 'Sample planner';
 const raisedAt = Date.UTC(2026, 0, 1);
-const deadlineAt = raisedAt + 86_400_000;
 const page = { hasMoreBefore: false, hasMoreAfter: false, oldestCursor: null, newestCursor: null };
 
 async function listen(server, port = 0) {
@@ -39,6 +38,7 @@ function json(response, payload, status = 200) {
 
 test('stops a running turn and keeps its trace under the interrupted reply', { timeout: 60_000 }, async () => {
   const errors = [], cancellations = [];
+  let restored = false, olderTurnReads = 0, refusedEventFeeds = 0;
   let heldCancel, receivedCancel;
   const cancelReceived = new Promise(resolve => { receivedCancel = resolve; });
   const turn = { seq: 41, sessionKey, origin: 'user:' + principalKey, status: 'running', rowVersion: 1 };
@@ -49,7 +49,16 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
   ].map(row => ({ ...row, sessionKey, rowVersion: 1, at: raisedAt + row.seq }));
   const gateway = http.createServer(async (incoming, response) => {
     try {
-      const p = new URL(incoming.url, 'http://fixture.invalid').pathname;
+      const url = new URL(incoming.url, 'http://fixture.invalid'), p = url.pathname;
+      if (restored && p.endsWith('/turns')) {
+        const older = url.searchParams.get('before');
+        if (older) { assert.equal(older, 'turn-100'); olderTurnReads++; }
+        return json(response, { schemaVersion: 1, resource: 'turns',
+          items: older ? [{ ...turn, status: 'canceled', rowVersion: 2 }]
+            : Array.from({ length: 50 }, (_, index) => ({ ...turn, seq: 100 + index, status: 'delivered' })),
+          page: older ? page : { ...page, hasMoreBefore: true, oldestCursor: 'turn-100' } });
+      }
+      if (restored && p.endsWith('/turn-events')) return json(response, {}, 404);
       if (p === '/version') return json(response, { server: 'tightbeam', version: '0.1.19', protocolVersion: 1 });
       if (p === '/agent/dispatch') {
         const chunks = [];
@@ -85,6 +94,11 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     if (frame.type === 'auth') socket.send(JSON.stringify({ type: 'auth_result', success: true,
       userId: principalKey, sessionKey }));
     if (frame.type === 'subscribe') {
+      if (restored && frame.subscriptionId.startsWith('turn-events:')) {
+        refusedEventFeeds++;
+        socket.send(JSON.stringify({ type: 'error', code: 'invalid_request', subscriptionId: frame.subscriptionId }));
+        return;
+      }
       subscribers.push({ socket, id: frame.subscriptionId });
       socket.send(JSON.stringify({ type: 'subscription_ready', subscriptionId: frame.subscriptionId }));
     }
@@ -149,6 +163,14 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await composer.fill('Continue with a different plan.');
     assert.equal(await composer.inputValue(), 'Continue with a different plan.');
     assert.equal(await trace.count(), 1);
+    // Reopen with canceled turn 41 behind a full latest page, and no optional event feed.
+    restored = true;
+    await tab.reload();
+    await tab.locator('[data-stopped-turn="41"]').waitFor();
+    assert.ok(olderTurnReads > 0, 'Chat server forwarded the older canonical turn cursor');
+    assert.ok(refusedEventFeeds > 0, 'Optional turn-event subscription was refused');
+    assert.ok(await tab.locator('[data-stopped-turn="41"]').evaluate(node =>
+      node.previousElementSibling.textContent.includes('An interrupted plan.')));
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
