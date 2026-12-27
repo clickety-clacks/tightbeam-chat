@@ -39,7 +39,8 @@ function json(response, payload, status = 200) {
 test('stops a running turn and keeps its trace under the interrupted reply', { timeout: 60_000 }, async () => {
   const errors = [], cancellations = [], requests = [], frames = [];
   let restored = false, olderTurnReads = 0, refusedEventFeeds = 0, heldHistory, initialTurnReads = 0;
-  let heldCancel, receivedCancel;
+  let heldCancel, receivedCancel, eventRefused;
+  const eventRefusal = new Promise(resolve => { eventRefused = resolve; });
   const cancelReceived = new Promise(resolve => { receivedCancel = resolve; });
   const turn = { seq: 41, sessionKey, origin: 'user:' + principalKey, status: 'running', rowVersion: 1 };
   const canonicalTurns = new Map([[41, turn]]);
@@ -130,6 +131,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     if (frame.type === 'subscribe') {
       if (restored && frame.subscriptionId.startsWith('turn-events:')) {
         refusedEventFeeds++;
+        eventRefused();
         socket.send(JSON.stringify({ type: 'error', code: 'invalid_request', subscriptionId: frame.subscriptionId }));
         return;
       }
@@ -178,7 +180,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     assert.ok(heldCancel);
     json(heldCancel, { result: { ok: true, diagnostic: 'External process termination is unconfirmed.' } });
     await tab.getByText('Stopped', { exact: true }).waitFor();
-    await tab.getByText('Turn stopped. The external tool or process may still be running.', { exact: true }).waitFor();
+    await tab.getByRole('status').getByText('Turn stopped. The external tool or process may still be running.', { exact: true }).waitFor();
     assert.ok(heldHistory, 'Initial optional turn-history request remains held during cancellation');
     canonicalTurns.set(9, { ...turn, seq: 9, status: 'canceled' });
     canonicalTurns.set(10, { ...turn, seq: 10, status: 'canceled' });
@@ -237,12 +239,13 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await secondTrace.waitFor({ state: 'attached' });
     await secondTrace.getByText(/The external tool or process may still be running/).waitFor();
     // B's marker warning must coexist with A's still-unassociated warning.
-    await tab.getByText('Turn stopped. The external tool or process may still be running.', { exact: true }).waitFor();
+    await tab.getByRole('status').getByText('Turn stopped. The external tool or process may still be running.', { exact: true }).waitFor();
     // Reopen with canceled turn 41 behind a full latest page, and no optional event feed.
     restored = true;
     await tab.reload();
     await tab.locator('[data-stopped-turn="41"]').waitFor();
     assert.ok(olderTurnReads > 0, 'Chat server forwarded the older canonical turn cursor');
+    await eventRefusal;
     assert.ok(refusedEventFeeds > 0, 'Optional turn-event subscription was refused');
     assert.ok(await tab.locator('[data-stopped-turn="41"]').evaluate(node =>
       node.previousElementSibling.textContent.includes('An interrupted plan.')));
