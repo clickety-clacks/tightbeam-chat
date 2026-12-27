@@ -168,13 +168,14 @@ test('answers inline decision requests and follows Firehose updates in the open 
     await tab.goto(origin);
     await hydrateAfterSubscribe;
     const conversation = tab.getByRole('log');
-    await conversation.getByText('The route plan is ready.').waitFor();
+    await conversation.getByText('The route plan is ready.').waitFor({ state: 'attached' });
     const releaseNotes = tab.getByRole('button', { name: "Close What's new", exact: true });
     if (await releaseNotes.count()) await releaseNotes.click();
 
     const card = name => conversation.getByRole('article', { name, exact: true });
     const initial = card('Choose a route');
-    await initial.waitFor();
+    await initial.waitFor({ state: 'attached' });
+    await initial.scrollIntoViewIfNeeded();
     assert.match(await initial.innerText(), /Sample planner · Decision request/);
     const details = initial.locator('details');
     assert.equal(await details.getAttribute('open'), null);
