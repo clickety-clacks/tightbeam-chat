@@ -38,20 +38,22 @@ function json(response, payload, status = 200) {
 
 test('stops a running turn and keeps its trace under the interrupted reply', { timeout: 60_000 }, async () => {
   const errors = [], cancellations = [];
-  let restored = false, olderTurnReads = 0, refusedEventFeeds = 0, heldHistory;
+  let restored = false, olderTurnReads = 0, refusedEventFeeds = 0, heldHistory, initialTurnReads = 0;
   let heldCancel, receivedCancel;
   const cancelReceived = new Promise(resolve => { receivedCancel = resolve; });
   const turn = { seq: 41, sessionKey, origin: 'user:' + principalKey, status: 'running', rowVersion: 1 };
   const messages = [
-    { id: 'previous', seq: 1, role: 'assistant', sender: sessionKey, content: 'An earlier canceled plan.', turnSeq: 10 },
-    { id: 'prompt', seq: 2, role: 'user', sender: 'user:' + principalKey, content: 'Start planning.', turnSeq: 41 },
-    { id: 'reply', seq: 3, role: 'assistant', sender: sessionKey, content: 'An interrupted plan.', turnSeq: 41 },
-    { id: 'later', seq: 4, role: 'assistant', sender: sessionKey, content: 'A different reply.', turnSeq: 42 },
+    ...Array.from({ length: 24 }, (_, index) => ({ id: `filler-${index}`, seq: index + 10, role: 'user',
+      sender: 'user:' + principalKey, content: `Planning background ${index}. More background for the conversation page.` })),
+    { id: 'previous', seq: 100, role: 'assistant', sender: sessionKey, content: 'An earlier canceled plan.', turnSeq: 10 },
+    { id: 'prompt', seq: 101, role: 'user', sender: 'user:' + principalKey, content: 'Start planning.', turnSeq: 41 },
+    { id: 'reply', seq: 102, role: 'assistant', sender: sessionKey, content: 'An interrupted plan.', turnSeq: 41 },
+    { id: 'later', seq: 103, role: 'assistant', sender: sessionKey, content: 'A different reply.', turnSeq: 42 },
   ].map(row => ({ ...row, sessionKey, rowVersion: 1, at: raisedAt + row.seq }));
   const gateway = http.createServer(async (incoming, response) => {
     try {
       const url = new URL(incoming.url, 'http://fixture.invalid'), p = url.pathname;
-      if (!restored && p.endsWith('/turns')) { heldHistory = response; return; }
+      if (!restored && p.endsWith('/turns')) { initialTurnReads++; heldHistory = response; return; }
       if (restored && p.endsWith('/turns')) {
         const older = url.searchParams.get('before');
         if (older) { assert.equal(older, 'turn-100'); olderTurnReads++; }
@@ -59,6 +61,13 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
           items: older ? [{ ...turn, status: 'canceled', rowVersion: 2 }]
             : Array.from({ length: 50 }, (_, index) => ({ ...turn, seq: 100 + index, status: 'delivered' })),
           page: older ? page : { ...page, hasMoreBefore: true, oldestCursor: 'turn-100' } });
+      }
+      if (p.endsWith('/messages')) {
+        const older = url.searchParams.has('before');
+        return json(response, { schemaVersion: 1, resource: 'transcript messages', items: older ? [{
+          id: 'old-page', seq: 1, rowVersion: 1, sessionKey, role: 'assistant', sender: sessionKey,
+          content: 'An older interrupted reply.', at: raisedAt, turnSeq: 9,
+        }] : messages, page: older ? page : { ...page, hasMoreBefore: true, oldestCursor: 'message-10', newestCursor: 'message-103' } });
       }
       if (restored && p.endsWith('/turn-events')) return json(response, {}, 404);
       if (p === '/version') return json(response, { server: 'tightbeam', version: '0.1.19', protocolVersion: 1 });
@@ -127,6 +136,13 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await tab.getByText('An interrupted plan.', { exact: true }).waitFor();
     const notes = tab.getByRole('button', { name: "Close What's new", exact: true });
     if (await notes.count()) await notes.click();
+    // Older transcript must remain usable while optional turn history is still held.
+    await tab.getByRole('log').hover();
+    await tab.mouse.wheel(0, -20000);
+    await tab.getByText('An older interrupted reply.', { exact: true }).waitFor();
+    assert.equal(initialTurnReads, 1, 'Older page did not restart a complete optional history scan');
+    await tab.getByRole('log').hover();
+    await tab.mouse.wheel(0, 20000);
     // No provenance details or batch count: session activity must still offer stop.
     await tab.getByRole('status', { name: 'Active turn: Other activity', exact: true }).waitFor();
     await tab.getByRole('button', { name: 'Stop turn', exact: true }).click();
@@ -139,8 +155,9 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await tab.getByText('Turn stopped. The external tool or process may still be running.', { exact: true }).waitFor();
     assert.ok(heldHistory, 'Initial optional turn-history request remains held during cancellation');
     json(heldHistory, { schemaVersion: 1, resource: 'turns',
-      items: [{ ...turn, seq: 10, status: 'canceled' }, turn], page });
+      items: [{ ...turn, seq: 9, status: 'canceled' }, { ...turn, seq: 10, status: 'canceled' }, turn], page });
     await tab.locator('[data-stopped-turn="10"]').waitFor();
+    await tab.locator('[data-stopped-turn="9"]').waitFor({ state: 'attached' });
     assert.doesNotMatch(await tab.locator('[data-stopped-turn="10"]').innerText(), /external tool|process/);
     for (const row of subscribers) if (row.id === `chat:${sessionKey}`) row.socket.send(JSON.stringify({
       type: 'change', schemaVersion: 2, seq: 1, subscriptionId: row.id, class: 'turn.ended',
