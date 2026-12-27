@@ -1763,6 +1763,18 @@ const Composer = forwardRef<ComposerHandle, {
   const [acquisitionError, setAcquisitionError] = useState<ComposerIssue | null>(null);
   const [attachmentOptionsOpen, setAttachmentOptionsOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
+  const [sendOptionsOpen, setSendOptionsOpen] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
+  const running = Boolean(state.activeTurn || state.session?.activity === 'running') && state.stopTurnState !== 'stopped';
+  useEffect(() => { if (!running) setSendOptionsOpen(false); }, [running]);
+  useEffect(() => {
+    if (!sendOptionsOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('.tb-chat-send-options, .tb-chat-send-button')) setSendOptionsOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [sendOptionsOpen]);
   const [cameraState, setCameraState] = useState<'closed' | 'opening' | 'ready' | 'failed'>('closed');
   const [cameraError, setCameraError] = useState<ComposerIssue | null>(null);
   const nativeContentSizing = useRef<boolean | null>(null);
@@ -2169,8 +2181,7 @@ const Composer = forwardRef<ComposerHandle, {
     }
   }, [recoverySnapshot, state.sends, updateDraft]);
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const submitMessage = () => {
     if (!draft.trim() && !attachments.length) return;
     if (attachments.some(item => item.preparationState !== 'ready')) return;
     if (!attachments.length && isSettingsCommand(draft)) {
@@ -2229,6 +2240,32 @@ const Composer = forwardRef<ComposerHandle, {
       setAcquisitionError(null);
       onSubmitted();
     }
+  };
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (redirecting) return;
+    if (running && !isSettingsCommand(draft)) {
+      setAttachmentOptionsOpen(false);
+      setSendOptionsOpen(open => !open);
+      return;
+    }
+    submitMessage();
+  };
+  const stopThenSend = async () => {
+    setSendOptionsOpen(false);
+    setRedirecting(true);
+    try {
+      if (!runtime.stopTurn) throw new Error('Stopping turns is unavailable on this connection.');
+      await runtime.stopTurn();
+      const stopped = runtime.getSnapshot();
+      if (stopped.stopTurnError || stopped.stopTurnState !== 'stopped') {
+        throw new Error(stopped.stopTurnError || 'The turn has not stopped. Try again.');
+      }
+      submitMessage();
+    } catch (error) {
+      setAcquisitionError({ message: "Couldn't stop and send. Your draft is still here.", detail: errorReason(error) });
+    } finally { setRedirecting(false); }
   };
 
   const pasteIntoDraft = (text: string) => {
@@ -2376,10 +2413,12 @@ const Composer = forwardRef<ComposerHandle, {
       <textarea ref={input} id={`${titleId}-input`} value={draft}
         onChange={(event) => {
           recoverySnapshot.editRevision++;
+          setSendOptionsOpen(false);
           updateDraft(event.target.value);
         }}
         onPaste={pasteClipboard}
         onKeyDown={(event) => {
+          if (event.key === 'Escape') { setSendOptionsOpen(false); return; }
           if (event.key !== 'Enter') return;
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
           if (event.shiftKey || event.ctrlKey) {
@@ -2442,8 +2481,25 @@ const Composer = forwardRef<ComposerHandle, {
           state.liveConnectionState === 'reconnecting' || state.liveConnectionState === 'disconnected') &&
           <button type="button" onClick={() => void runtime.rebuild({ restart: true })}>Reconnect</button>}
       </div>}
-      <button ref={sendControl} type="submit" className="tb-chat-send-button" aria-label="Send message"
-        disabled={!hasDraft || !attachmentsPrepared || (state.status === 'unauthorized' && !(draft && isSettingsCommand(draft) && !attachments.length))}>
+      {sendOptionsOpen && <div className="tb-chat-attachment-options tb-chat-send-options" role="menu" aria-label="The agent is working"
+        onKeyDown={event => {
+          if (event.key === 'Escape') { setSendOptionsOpen(false); sendControl.current?.focus(); }
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const buttons = Array.from(event.currentTarget.querySelectorAll('button'));
+            buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + 1) % buttons.length]?.focus();
+          }
+        }}>
+        <button type="button" role="menuitem" onClick={() => void stopThenSend()}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-5a5 5 0 0 1 5-5h9m0 0-4.5-4.5M19 10l-4.5 4.5" /></svg>
+          <span>Steer Current Turn <small>Stop then send</small></span>
+        </button>
+        <button type="button" role="menuitem" onClick={() => { setSendOptionsOpen(false); submitMessage(); }}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h8" /></svg>Queue
+        </button>
+      </div>}
+      <button ref={sendControl} type="submit" aria-haspopup={running ? 'menu' : undefined} aria-expanded={running ? sendOptionsOpen : undefined} className="tb-chat-send-button" aria-label="Send message"
+        disabled={redirecting || !hasDraft || !attachmentsPrepared || (state.status === 'unauthorized' && !(draft && isSettingsCommand(draft) && !attachments.length))}>
         <span className="tb-chat-send-button-disc" aria-hidden="true" />
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0L6 11m6-6 6 6" /></svg>
       </button>
