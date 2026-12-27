@@ -9,7 +9,10 @@ export function DecisionRequestSheet({ onClose, ...props }: ComponentProps<typeo
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.preventDefault(); onClose(); }
       if (event.key !== 'Tab' || !sheet.current) return;
-      const stops = [...sheet.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), summary, a[href]')];
+      const stops = [...sheet.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), summary, a[href]')].filter(element => {
+        const details = element.closest('details');
+        return !details || details.open || element.tagName === 'SUMMARY';
+      });
       const first = stops[0], last = stops.at(-1);
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }

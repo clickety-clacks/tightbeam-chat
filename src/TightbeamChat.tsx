@@ -3037,7 +3037,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const [workItemsFolded, setWorkItemsFolded] = useState(false);
   const setOverlayState = useCallback((next: ChatOverlay | null) => {
     overlayRef.current = next;
-    if (next) setOpenedWorkItem(undefined);
+    if (next) { setOpenedWorkItem(undefined); setOpenedDecision(undefined); }
     setOverlay(next);
   }, []);
 
@@ -4130,8 +4130,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             key={item.request.id} className="tb-chat-bubble tb-chat-bubble-human" data-decision-request-id={item.request.id}>
             <div className="tb-chat-bubble-body"><p className="tb-chat-decision-asked">{formatVisibleIds(item.request.conciseAsk ?? shortQuestion(item.request.question))}</p>
               <MarkdownBody content={item.request.answer} /></div>
-            <span className="tb-chat-bubble-sender">You</span>
-            {item.request.answeredAt !== undefined && <time dateTime={new Date(item.request.answeredAt).toISOString()}>{new Date(item.request.answeredAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>}
+            <div className="tb-chat-bubble-meta"><span className="tb-chat-bubble-sender" aria-hidden="true">You</span>
+            {item.request.answeredAt !== undefined && <time className="tb-chat-time" dateTime={new Date(item.request.answeredAt).toISOString()}>{new Date(item.request.answeredAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>}</div>
           </article>;
           return <DecisionRequestCard key={item.request.id} request={item.request} agentName={agentName}
             submit={decisions.submit} renderMarkdown={content => <MarkdownBody content={content} />} />;
@@ -4420,7 +4420,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         title={row.conciseAsk ?? row.question} onClick={event => { setOpenedWorkItem(undefined); setOpenedDecision({ id: row.id, trigger: event.currentTarget }); }}>
         <span className="tb-chat-decision-disc" aria-hidden="true">?</span>
         <span className="tb-chat-work-pill-text"><span className="tb-chat-work-pill-title">{formatVisibleIds(row.conciseAsk ?? shortQuestion(row.question))}</span>
-          {row.raiserSessionKey !== state.sessionKey && <span className="tb-chat-work-pill-state">{row.agentName ?? 'Agent'}</span>}</span>
+          {row.raiserSessionKey !== state.sessionKey && row.agentName && <span className="tb-chat-work-pill-state">{row.agentName}</span>}</span>
       </button>)}
       openId={workItemOpen ? openedWorkItem?.id : undefined} onOpen={openWorkItem} onClose={closeWorkItem}
       mentioned={mentionedWorkItemIds}

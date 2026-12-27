@@ -152,7 +152,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
         raisedAt: before.raisedAt, note: row.note ?? before.note, project: row.project ?? before.project,
         workItemId: row.workItemId ?? before.workItemId, conciseAsk: row.conciseAsk ?? before.conciseAsk,
         raiserSessionKey: before.raiserSessionKey ?? row.raiserSessionKey,
-        answeredAt: row.answeredAt ?? before.answeredAt,
+        answeredAt: row.answeredAt ?? before.answeredAt, agentName: row.agentName ?? before.agentName,
         answer: row.answer ?? before.answer, artifacts: row.artifacts.length ? row.artifacts : before.artifacts,
       } : row);
       publish();

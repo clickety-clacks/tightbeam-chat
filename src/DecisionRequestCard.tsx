@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { untilText } from './workItemTime';
 import { formatVisibleIds } from './activityPresentation';
 import type { DecisionRequest } from './decisionRequests';
 import './decisionRequest.css';
@@ -65,13 +66,14 @@ export function DecisionRequestCard({ request, agentName, submit, renderMarkdown
         </label>}
       </fieldset>}
       {custom && <div className="tb-chat-decision-custom">
+        {!sheet && <label htmlFor={id + '-answer'}>Your answer</label>}
         <textarea ref={input} id={id + '-answer'} value={answer} disabled={sending} required
           aria-label="Your answer" placeholder="Write your answer…" rows={2} onChange={event => setAnswer(event.target.value)} />
       </div>}
       <div className="tb-chat-decision-actions"><button type="submit" disabled={sending || !value}>
         {sending ? 'Sending…' : 'Send answer'}
       </button>
-      {sheet && request.deadlineAt !== undefined && <span className="tb-chat-decision-due">Due {new Date(request.deadlineAt).toLocaleString()}</span>}
+      {sheet && request.deadlineAt !== undefined && <span className="tb-chat-decision-due">Due {untilText(request.deadlineAt, Date.now())}</span>}
       </div>
       {error && <p role="alert">{error}</p>}
     </form>}
