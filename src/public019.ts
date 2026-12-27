@@ -1468,6 +1468,23 @@ export function createPublic019Transport(config: Public019Config): { transport: 
         signal.removeEventListener('abort', relayAbort);
       }
     },
+    async readTurns(sessionKey, signal) {
+      const body = await get(`/api/sessions/${encodeURIComponent(sessionKey)}/turns?limit=50&tail=true`, signal);
+      return (Array.isArray(body.items) ? body.items : []).map(row => decodePublic019Turn(row, sessionKey));
+    },
+    async cancelTurn(sessionKey, signal) {
+      const response = await config.host.fetch(`${baseUrl}/agent/dispatch`, {
+        method: 'POST', signal, cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ verb: 'cancel', sessionKey, asUser: config.host.currentIdentity().principalKey, params: {} }),
+      });
+      if (!response.ok) throw new Error('The turn could not be stopped. Try again.');
+      const body = record(await response.json());
+      const result = record(body.result);
+      if (result.ok !== true) throw new Error(typeof result.message === 'string' ? result.message : 'The turn could not be stopped.');
+      // ACP cancellation is a notification, not acknowledgement that external work ended.
+      return { externalStopUnconfirmed: result.diagnostic != null };
+    },
     async sendHuman(submission: HumanSubmission, signal: AbortSignal, onSubmitted?: () => void): Promise<HumanSendResult> {
       const submittingIdentity = config.host.currentIdentity();
       if (!submission.clientMessageId.startsWith('c_')) {

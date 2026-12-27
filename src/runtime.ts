@@ -660,6 +660,7 @@ class SessionRuntime implements ChatRuntime {
         : undefined;
       next.provenanceAvailable = this.turns.size > 0;
     }
+    next.canceledTurns = Object.freeze([...this.turns.values()].filter(turn => turn.status === 'canceled'));
     this.state = Object.freeze(next);
     for (const listener of this.listeners) listener();
     if ('records' in patch) this.resolveActivitySenderNames(this.state.records);
@@ -916,6 +917,13 @@ class SessionRuntime implements ChatRuntime {
       if (!current()) { connection.close(); return; }
       openingFeed = false;
       this.turnEventConnection = connection;
+      if (this.transport.readTurns) {
+        try {
+          const turns = await this.transport.readTurns(this.sessionKey, controller.signal);
+          if (!current()) return;
+          for (const turn of turns) this.putTurn(turn);
+        } catch { /* Older Gateways may not serve turn history; live turn records still work. */ }
+      }
       const snapshot = await this.transport.readTurnEvents(this.sessionKey, turnSeqs, controller.signal);
       if (!current()) return;
       const combined = new Map<string, TurnEventRecord>();
@@ -2536,6 +2544,24 @@ class SessionRuntime implements ChatRuntime {
       this.notifyHostSend(id, { kind: 'uncertain', reason: 'retry-unavailable' });
     } finally {
       if (this.sendControllers.get(id) === controller) this.sendControllers.delete(id);
+    }
+  };
+
+  stopTurn = async (): Promise<void> => {
+    if (this.state.stopTurnState === 'stopping' || this.disposed) return;
+    if (!this.transport.cancelTurn) {
+      this.publish({ stopTurnError: 'Stopping turns is unavailable on this connection.' });
+      return;
+    }
+    const generation = this.generation;
+    this.publish({ stopTurnState: 'stopping', stopTurnError: undefined, stopTurnWarning: false, stopTurnTargetSeq: this.state.activeTurn?.turn.seq });
+    try {
+      const result = await this.transport.cancelTurn(this.sessionKey, this.controller!.signal);
+      if (!this.isCurrent(generation)) return;
+      this.publish({ stopTurnState: 'stopped', stopTurnWarning: result.externalStopUnconfirmed });
+    } catch (error) {
+      if (!this.isCurrent(generation)) return;
+      this.publish({ stopTurnState: undefined, stopTurnError: error instanceof Error ? error.message : 'The turn could not be stopped.' });
     }
   };
 

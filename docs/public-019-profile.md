@@ -13,3 +13,28 @@ Read markers are optional and require a configured Chat user plus an advertised 
 The browser host keeps credentials in memory, sends REST bearer headers and WebSocket auth frames, and checks device/principal identity. It does not treat human replay as canonical history. Its local server forwards selected read routes and WebSocket frames without requiring gateway CORS support; it is a loopback development bridge, not a deployment server.
 
 The surface presents only source-proven human messages and selected-agent replies. A mixed notification batch shows human member content only; non-human payload and the batch wrapper remain hidden, while the original canonical record remains available to reconciliation. Safe Markdown supplies readable headings, emphasis, lists, links, inline and block code, quotes, and tables without activating raw HTML. Tests cover source-shaped responses and browser interaction with a **simulated** gateway; they do not establish acceptance against a live gateway. Production hosting, token persistence, attachment operations, and token streaming are outside this example.
+
+## Stopping a turn
+
+The active indicator includes a Stop turn button. Missing trigger details use an
+Other activity caption; an unknown batch size still shows Processing message batch.
+A session reporting running activity also keeps a generic indicator while turn
+details load.
+
+Chat forwards the existing Gateway `cancel` verb through `POST /agent/dispatch`
+with the selected session and the configured acting principal. The composer stays
+available while Stopping… is shown. A successful result shows Stopped; a queued
+turn can immediately show its own active indicator. A failure leaves the conversation
+usable and displays the returned error.
+
+The Gateway confirms cancellation of its turn independently from stopping the
+external harness. A successful cancellation with a diagnostic displays “Turn
+stopped. The external tool or process may still be running.” It does not claim
+that external work ended.
+
+The lasting Turn stopped line uses canonical canceled turn records and their
+message/reply links, rather than assigning the outcome to whichever prompt is
+currently active. The runtime retains live canceled records and reads the latest
+50 canonical turns when opening turn-event history, restoring recent stopped
+markers after a reconnect. Earlier turns outside that history window are not
+restored by this read. No gateway deployment is required.

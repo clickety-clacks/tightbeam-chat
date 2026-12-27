@@ -437,7 +437,13 @@ export interface ChangeCallbacks {
  * authentication and selected-session subscription readiness. No credential is
  * passed to the component, stored here, or placed in a URL by this package.
  */
+export interface StopTurnResult {
+  readonly externalStopUnconfirmed: boolean;
+}
+
 export interface ChatTransport {
+  readTurns?(sessionKey: string, signal: AbortSignal): Promise<readonly CanonicalTurn[]>;
+  cancelTurn?(sessionKey: string, signal: AbortSignal): Promise<StopTurnResult>;
   readonly decisionRequests?: import('./decisionRequests').DecisionRequestTransport;
   currentIdentity(): HostIdentity;
   /** Deployment-configured principal allowed to use optional read markers. */
@@ -569,6 +575,11 @@ export interface RuntimeState {
   /** False until typed turn data is observed or retrieved for this runtime. */
   readonly provenanceAvailable?: boolean;
   readonly activeTurn?: TurnProvenance;
+  readonly canceledTurns?: readonly CanonicalTurn[];
+  readonly stopTurnState?: 'stopping' | 'stopped';
+  readonly stopTurnWarning?: boolean;
+  readonly stopTurnTargetSeq?: number;
+  readonly stopTurnError?: string;
   /** True only after this live subscription has delivered at least one turn record. */
   readonly activityTurnStateAvailable?: boolean;
   /** @deprecated Retained for source compatibility; runtime snapshots no longer populate this field. */
@@ -621,6 +632,7 @@ export interface LiveRailDenial extends RailDenialIdentity {
 }
 
 export interface ChatRuntime {
+  stopTurn?(): Promise<void>;
   getSnapshot(): RuntimeState;
   subscribe(listener: () => void): () => void;
   loadOlder(): Promise<void>;

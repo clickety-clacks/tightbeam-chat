@@ -1276,7 +1276,7 @@ async function serviceAgentDispatch(request, response, runtime) {
     writeJson(response, 400, { error: { code: 'invalid_request' } });
     return;
   }
-  if (!plainObject(value) || !['post', 'read-marker-set', 'assess_attachments', 'set_model_choice'].includes(value.verb)) {
+  if (!plainObject(value) || !['post', 'read-marker-set', 'assess_attachments', 'set_model_choice', 'cancel'].includes(value.verb)) {
     writeJson(response, 404, { error: { code: 'not_found' } });
     return;
   }
