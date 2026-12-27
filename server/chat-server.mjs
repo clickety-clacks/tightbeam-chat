@@ -678,10 +678,12 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
     const sessionTurns = /^\/__chat\/api\/sessions\/([^/]+)\/turns$/.exec(request.pathname);
     const turnsSession = sessionTurns && decodeSessionPath(sessionTurns[1]);
     if (turnsSession && routeParams.length === 2 &&
-        request.searchParams.get('limit') === '50' && request.searchParams.get('tail') === 'true') {
+        request.searchParams.get('limit') === '50' &&
+        (request.searchParams.get('tail') === 'true' || request.searchParams.get('before'))) {
       return {
         kind: 'transcript', gatewayOrigin, sessionKey: turnsSession,
-        path: `/api/sessions/${encodeURIComponent(turnsSession)}/turns?asUser=${encodeURIComponent(runtime.principalKey)}&limit=50&tail=true`,
+        path: `/api/sessions/${encodeURIComponent(turnsSession)}/turns?asUser=${encodeURIComponent(runtime.principalKey)}&limit=50&` +
+          (request.searchParams.has('before') ? `before=${encodeURIComponent(request.searchParams.get('before'))}` : 'tail=true'),
       };
     }
 

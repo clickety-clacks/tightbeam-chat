@@ -366,6 +366,8 @@ class SessionRuntime implements ChatRuntime {
   readonly workItemPills?: ChatRuntime['workItemPills'];
   private recoveryRevision = 0;
   private readonly turns = new Map<number, CanonicalTurn>();
+  private readonly canceledTurnWarnings = new Set<number>();
+  private stopWarningPending = false;
   private readonly listeners = new Set<() => void>();
   private readonly identity: HostIdentity;
   private readonly rows = new Map<string, ConversationRecord>();
@@ -660,7 +662,15 @@ class SessionRuntime implements ChatRuntime {
         : undefined;
       next.provenanceAvailable = this.turns.size > 0;
     }
+    if (next.stopTurnState === 'stopped' &&
+        ((next.activeTurn && next.activeTurn.turn.seq !== next.stopTurnTargetSeq) ||
+          (patch.session?.activity === 'running' && patch.session.rowVersion !== this.state.session?.rowVersion))) {
+      next.stopTurnState = undefined;
+      next.stopTurnWarning = false;
+      next.stopTurnTargetSeq = undefined;
+    }
     next.canceledTurns = Object.freeze([...this.turns.values()].filter(turn => turn.status === 'canceled'));
+    next.canceledTurnWarnings = Object.freeze([...this.canceledTurnWarnings]);
     this.state = Object.freeze(next);
     for (const listener of this.listeners) listener();
     if ('records' in patch) this.resolveActivitySenderNames(this.state.records);
@@ -917,13 +927,6 @@ class SessionRuntime implements ChatRuntime {
       if (!current()) { connection.close(); return; }
       openingFeed = false;
       this.turnEventConnection = connection;
-      if (this.transport.readTurns) {
-        try {
-          const turns = await this.transport.readTurns(this.sessionKey, controller.signal);
-          if (!current()) return;
-          for (const turn of turns) this.putTurn(turn);
-        } catch { /* Older Gateways may not serve turn history; live turn records still work. */ }
-      }
       const snapshot = await this.transport.readTurnEvents(this.sessionKey, turnSeqs, controller.signal);
       if (!current()) return;
       const combined = new Map<string, TurnEventRecord>();
@@ -948,6 +951,18 @@ class SessionRuntime implements ChatRuntime {
         this.markTurnEventsUnavailable(liveDuringRead.values());
       } else this.failTurnEvents(error, liveDuringRead.values(), !(error instanceof UnsupportedTargetError));
     }
+  }
+
+  private async restoreTurnHistory(): Promise<void> {
+    if (!this.transport.readTurns || !this.controller || this.disposed) return;
+    const generation = this.generation;
+    const signal = this.controller.signal;
+    try {
+      const turns = await this.transport.readTurns(this.sessionKey, signal);
+      if (!this.isCurrent(generation) || signal.aborted) return;
+      for (const turn of turns) this.putTurn(turn);
+      this.publish({ activeTurn: undefined });
+    } catch { /* Turn history is optional; transcript and live lifecycle stay available. */ }
   }
 
   private async olderTurnEvents(page: ConversationPage): Promise<void> {
@@ -989,6 +1004,10 @@ class SessionRuntime implements ChatRuntime {
     const previous = this.turns.get(turn.seq);
     if (previous && Number(turn.raw.rowVersion ?? 0) < Number(previous.raw.rowVersion ?? 0)) return false;
     this.turns.set(turn.seq, turn);
+    if (turn.status === 'canceled' && this.stopWarningPending) {
+      this.canceledTurnWarnings.add(turn.seq);
+      this.stopWarningPending = false;
+    }
     return true;
   }
 
@@ -2097,8 +2116,9 @@ class SessionRuntime implements ChatRuntime {
         activity = this.refreshRecordEventHistory();
       }
       const tools = this.startTools();
+      const turnHistory = this.restoreTurnHistory();
       const turns = this.startTurnEvents();
-      historyReads?.push(tools, turns);
+      historyReads?.push(tools, turnHistory, turns);
       if (activity) historyReads?.push(activity);
       for (const send of sends) {
         if (send.reconciled) this.notifyHostSend(send.clientMessageId, { kind: 'reconciled' });
@@ -2224,6 +2244,7 @@ class SessionRuntime implements ChatRuntime {
       if (page.hasOlder && page.oldestCursor === cursor) throw new InvalidCursorError('Older cursor did not advance.');
       await this.olderTools(page);
       await this.olderTurnEvents(page);
+      await this.restoreTurnHistory();
       if (!this.isCurrent(generation) || !this.checkIdentity()) return;
       this.replaceHistoryRailDenials(page.railDenials ?? []);
       for (const record of page.records) this.put(record);
@@ -2554,11 +2575,22 @@ class SessionRuntime implements ChatRuntime {
       return;
     }
     const generation = this.generation;
+    const canceledBefore = new Set([...this.turns.values()].filter(turn => turn.status === 'canceled').map(turn => turn.seq));
+    const targetSeq = this.state.activeTurn?.turn.seq;
+    const sessionVersion = this.state.session?.rowVersion;
     this.publish({ stopTurnState: 'stopping', stopTurnError: undefined, stopTurnWarning: false, stopTurnTargetSeq: this.state.activeTurn?.turn.seq });
     try {
       const result = await this.transport.cancelTurn(this.sessionKey, this.controller!.signal);
       if (!this.isCurrent(generation)) return;
-      this.publish({ stopTurnState: 'stopped', stopTurnWarning: result.externalStopUnconfirmed });
+      if (result.externalStopUnconfirmed) {
+        const canceled = [...this.turns.values()].filter(turn => turn.status === 'canceled' && !canceledBefore.has(turn.seq));
+        if (canceled.length) for (const turn of canceled) this.canceledTurnWarnings.add(turn.seq);
+        else this.stopWarningPending = true;
+      }
+      const subsequent = (this.state.activeTurn && this.state.activeTurn.turn.seq !== targetSeq) ||
+        (this.state.session?.activity === 'running' && this.state.session.rowVersion !== sessionVersion);
+      this.publish({ stopTurnState: subsequent ? undefined : 'stopped',
+        stopTurnWarning: subsequent ? false : result.externalStopUnconfirmed });
     } catch (error) {
       if (!this.isCurrent(generation)) return;
       this.publish({ stopTurnState: undefined, stopTurnError: error instanceof Error ? error.message : 'The turn could not be stopped.' });

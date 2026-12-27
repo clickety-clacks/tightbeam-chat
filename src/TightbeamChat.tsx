@@ -4161,7 +4161,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             thumb={bubble.side === 'agent' ? thumbs.get(thumbTarget(bubble.record.id, bubbleText(bubble))) : undefined}
             {...(modelChoice && bubble.key === modelChoiceKey ? { modelChoice } : {})} />
             {stoppedAfter.has(bubble.key) && <div className="tb-chat-caption tb-chat-caption-neutral" role="note"
-              data-stopped-turn={stoppedAfter.get(bubble.key)}>Turn stopped</div>}</Fragment>;
+              data-stopped-turn={stoppedAfter.get(bubble.key)}><span>Turn stopped</span>{state.canceledTurnWarnings?.includes(stoppedAfter.get(bubble.key)!) &&
+                <span>. The external tool or process may still be running.</span>}</div>}</Fragment>;
         }
         const { send } = item;
         const time = localTimestamp(send.submittedAt);
@@ -4253,7 +4254,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
           </div>
         </article>;
-  }, [stoppedAfter, decisions, state.workItems, activityPlan.toolItems, expandedActivityRuns, expandedToolCalls, toggleActivityRun, setToolCallExpanded,
+  }, [stoppedAfter, state.canceledTurnWarnings, decisions, state.workItems, activityPlan.toolItems, expandedActivityRuns, expandedToolCalls, toggleActivityRun, setToolCallExpanded,
     revealingActivityItems, finishActivityReveal, reading.registerRow, reading.preserveVisiblePosition,
     reading.reconcileViewportLayout, preserveReadingPosition, expandRun,
     renderMessage, agentName, state.status, runtime, retryTranscript, restoreFailedMessage,

@@ -1469,8 +1469,24 @@ export function createPublic019Transport(config: Public019Config): { transport: 
       }
     },
     async readTurns(sessionKey, signal) {
-      const body = await get(`/api/sessions/${encodeURIComponent(sessionKey)}/turns?limit=50&tail=true`, signal);
-      return (Array.isArray(body.items) ? body.items : []).map(row => decodePublic019Turn(row, sessionKey));
+      const turns: CanonicalTurn[] = [];
+      const seen = new Set<string>();
+      let before: string | undefined;
+      while (true) {
+        const query = new URLSearchParams({ limit: '50' });
+        if (before) query.set('before', before);
+        else query.set('tail', 'true');
+        const body = await get(`/api/sessions/${encodeURIComponent(sessionKey)}/turns?${query}`, signal);
+        if (!Array.isArray(body.items)) throw new Error('Invalid turn history.');
+        turns.push(...body.items.map(row => decodePublic019Turn(row, sessionKey)));
+        const page = record(body.page);
+        if (page.hasMoreBefore === false) break;
+        const cursor = optionalString(page, 'oldestCursor');
+        if (!cursor || seen.has(cursor)) throw new Error('Invalid turn history cursor.');
+        seen.add(cursor);
+        before = cursor;
+      }
+      return turns;
     },
     async cancelTurn(sessionKey, signal) {
       const response = await config.host.fetch(`${baseUrl}/agent/dispatch`, {
