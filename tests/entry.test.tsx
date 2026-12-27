@@ -141,7 +141,7 @@ describe('direct browser entry', () => {
     const paths = fetchSpy.mock.calls.map(([input]) => new URL(String(input)).pathname);
     expect(paths).toContain(`/__chat/api/sessions/${encodeURIComponent(defaultTarget.sessionKey)}`);
     expect(paths).toContain(`/__chat/api/sessions/${encodeURIComponent(defaultTarget.sessionKey)}/messages`);
-    expect(paths.some(path => path.endsWith('/turns'))).toBe(false);
+    expect(paths.some(path => path.endsWith('/turns'))).toBe(true);
     expect(paths.some(path => path.endsWith('/version'))).toBe(false);
     expect(screen.queryByRole('alert')).toBeNull();
   });

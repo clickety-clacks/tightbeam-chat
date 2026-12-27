@@ -339,7 +339,7 @@ describe('Gateway wire mapping and behavior checks', () => {
     expect(runtime.getSnapshot().status).toBe('ready');
     expect(runtime.getSnapshot().records).toBe(history);
     expect(candidate.paths).toEqual(paths);
-    expect(candidate.paths.some(path => path.includes('/turns?'))).toBe(false);
+    expect(candidate.paths.some(path => path.includes('/turns?'))).toBe(true);
     expect(candidate.paths.some(path => /^https:\/\/host\.example\/api\/turns\//.test(path))).toBe(false);
     candidate.changes.disconnect();
     expect(runtime.getSnapshot().status).toBe('ready');
@@ -469,6 +469,7 @@ describe('Gateway wire mapping and behavior checks', () => {
       'https://host.example/api/sessions/s-public/messages?limit=50&tail=true',
       'https://host.example/api/sessions/s-public/record-events?limit=50',
       'https://host.example/api/sessions/s-public/tool-calls?limit=50&afterMessageSeqFromInclusive=8',
+      'https://host.example/api/sessions/s-public/turns?limit=50&tail=true',
     ]);
     expect(runtime.getSnapshot().records.map((record) => record.id))
       .toEqual(['marker_before', 'm_1', 'marker_after']);
@@ -502,7 +503,7 @@ describe('Gateway wire mapping and behavior checks', () => {
     expect(candidate.paths.some((path) => path.endsWith('/version'))).toBe(false);
     expect(candidate.paths.filter((path) => path.endsWith('/api/sessions/s-public'))).toHaveLength(2);
     expect(candidate.paths.filter((path) => path.includes('/messages?'))).toHaveLength(2);
-    expect(candidate.paths.some(path => path.includes('/turns?'))).toBe(false);
+    expect(candidate.paths.some(path => path.includes('/turns?'))).toBe(true);
     expect(candidate.paths.filter((path) => path.includes('/tool-calls?'))).toHaveLength(2);
     runtime.dispose();
   });
@@ -535,6 +536,7 @@ describe('Gateway wire mapping and behavior checks', () => {
       'https://host.example/api/sessions/s-public/messages?limit=50&tail=true',
       'https://host.example/api/sessions/s-public/record-events?limit=50',
       'https://host.example/api/sessions/s-public/tool-calls?limit=50&afterMessageSeqFromInclusive=9',
+      'https://host.example/api/sessions/s-public/turns?limit=50&tail=true',
     ]);
     expect(runtime.getSnapshot().records.map((record) => record.id)).toEqual(['m_1']);
     expect(candidate.dispatches).toHaveLength(0);
@@ -557,7 +559,7 @@ describe('Gateway wire mapping and behavior checks', () => {
     await vi.waitFor(() => expect(runtime.getSnapshot().activeTurn).toMatchObject({
       sourceKind: 'human', turn: { seq: 12, status: 'running' },
     }));
-    expect(candidate.paths.some(path => path.includes('/turns?'))).toBe(false);
+    expect(candidate.paths.some(path => path.includes('/turns?'))).toBe(true);
     expect(candidate.paths.some((path) => /^https:\/\/host\.example\/api\/turns\//.test(path))).toBe(false);
     expect(runtime.getSnapshot().status).toBe('ready');
     expect(runtime.getSnapshot().records.map((record) => record.id)).toEqual(['human-message']);
@@ -592,7 +594,7 @@ describe('Gateway wire mapping and behavior checks', () => {
       payload: { ...running, status: 'completed', rowVersion: 2 } });
     expect(runtime.getSnapshot().activityTurnStateAvailable).toBe(true);
     expect(runtime.getSnapshot().activeTurn).toBeUndefined();
-    expect(candidate.paths.some(path => path.includes('/turns?'))).toBe(false);
+    expect(candidate.paths.some(path => path.includes('/turns?'))).toBe(true);
     expect(runtime.getSnapshot().status).toBe('ready');
     expect(runtime.getSnapshot().records.map((record) => record.id)).toEqual(['human-message']);
     runtime.dispose();
@@ -617,7 +619,7 @@ describe('Gateway wire mapping and behavior checks', () => {
 
     await vi.waitFor(() => expect(runtime.getSnapshot().status).toBe('ready'));
     expect(runtime.getSnapshot().status).toBe('ready');
-    expect(candidate.paths.some(path => path.includes('/turns?'))).toBe(false);
+    expect(candidate.paths.some(path => path.includes('/turns?'))).toBe(true);
     expect(runtime.getSnapshot().records.map((record) => record.id)).toEqual(['m_1']);
     const clientMessageId = runtime.send('Still available while activity status is unavailable');
     expect(clientMessageId).toBeTruthy();
@@ -702,6 +704,7 @@ describe('Gateway wire mapping and behavior checks', () => {
       'https://host.example/api/sessions/s-public/messages?limit=50&tail=true',
       'https://host.example/api/sessions/s-public/record-events?limit=50',
       'https://host.example/api/sessions/s-public/tool-calls?limit=50&afterMessageSeqFromInclusive=9',
+      'https://host.example/api/sessions/s-public/turns?limit=50&tail=true',
       'https://host.example/api/sessions/s-public/turn-events?limit=500&turnSeq=12',
     ]);
     expect(candidate.paths.some((path) => /^https:\/\/host\.example\/api\/turns\//.test(path))).toBe(false);
@@ -1513,7 +1516,7 @@ describe('Gateway wire mapping and behavior checks', () => {
     }));
     const turnHistoryPaths = () => candidate.paths.filter(path => {
       const url = new URL(path);
-      return url.pathname.endsWith('/turns') || url.pathname.endsWith('/turn-events');
+      return url.pathname.endsWith('/turn-events');
     });
     expect(turnHistoryPaths()).toEqual([]);
 
