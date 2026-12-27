@@ -48,7 +48,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     { id: 'previous', seq: 100, role: 'assistant', sender: sessionKey, content: 'An earlier canceled plan.', turnSeq: 10 },
     { id: 'prompt', seq: 101, role: 'user', sender: 'user:' + principalKey, content: 'Start planning.', turnSeq: 41 },
     { id: 'reply', seq: 102, role: 'assistant', sender: sessionKey, content: 'An interrupted plan.', turnSeq: 41 },
-    { id: 'later', seq: 103, role: 'assistant', sender: sessionKey, content: 'A different reply.', turnSeq: 42 },
+    { id: 'later', seq: 103, role: 'assistant', sender: sessionKey, content: 'A different reply.', turnSeq: 43 },
   ].map(row => ({ ...row, sessionKey, rowVersion: 1, at: raisedAt + row.seq }));
   const gateway = http.createServer(async (incoming, response) => {
     try {
@@ -187,6 +187,28 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await composer.fill('Continue with a different plan.');
     assert.equal(await composer.inputValue(), 'Continue with a different plan.');
     assert.equal(await trace.count(), 1);
+    // Stop B has a known turn; warning A was unassociated because its metadata was held.
+    for (const row of subscribers) if (row.id === `chat:${sessionKey}`) row.socket.send(JSON.stringify({
+      type: 'change', schemaVersion: 2, seq: 4, subscriptionId: row.id, class: 'turn.started',
+      resource: 'turns', op: 'upsert', refs: { sessionKey, turnSeq: 43 },
+      payload: { ...turn, seq: 43, status: 'running', rowVersion: 1, triggerSource: 'batch', batchMemberCount: 2 },
+    }));
+    await tab.getByRole('status', { name: 'Active turn: Processing message batch', exact: true }).waitFor();
+    const secondReceived = new Promise(resolve => { receivedCancel = resolve; });
+    await tab.getByRole('button', { name: 'Stop turn', exact: true }).click();
+    await secondReceived;
+    assert.equal(cancellations.length, 2);
+    json(heldCancel, { result: { ok: true, diagnostic: 'External process termination is unconfirmed.' } });
+    await tab.getByText('Stopped', { exact: true }).waitFor();
+    for (const row of subscribers) if (row.id === `chat:${sessionKey}`) row.socket.send(JSON.stringify({
+      type: 'change', schemaVersion: 2, seq: 5, subscriptionId: row.id, class: 'turn.ended',
+      resource: 'turns', op: 'upsert', refs: { sessionKey, turnSeq: 43 },
+      payload: { ...turn, seq: 43, status: 'canceled', rowVersion: 2 },
+    }));
+    const secondTrace = tab.locator('[data-stopped-turn="43"]');
+    await secondTrace.getByText(/The external tool or process may still be running/).waitFor();
+    // B's marker warning must coexist with A's still-unassociated warning.
+    await tab.getByText('Turn stopped. The external tool or process may still be running.', { exact: true }).waitFor();
     // Reopen with canceled turn 41 behind a full latest page, and no optional event feed.
     restored = true;
     await tab.reload();
