@@ -129,6 +129,22 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     const trace = tab.locator('[data-stopped-turn="41"]');
     await trace.getByText('Turn stopped', { exact: true }).waitFor();
     assert.ok(await trace.evaluate(node => node.previousElementSibling.textContent.includes('An interrupted plan.')));
+    // A later running session notice may arrive without a turn record/provenance.
+    for (const row of subscribers) if (row.id === `chat:${sessionKey}`) row.socket.send(JSON.stringify({
+      type: 'change', schemaVersion: 2, seq: 2, subscriptionId: row.id, class: 'session.changed',
+      resource: 'sessions', op: 'upsert', refs: { sessionKey }, payload: {
+        sessionKey, rowVersion: 2, displayName: agentName, mechanicalStatus: 'idle', state: 'active',
+      },
+    }));
+    for (const row of subscribers) if (row.id === `chat:${sessionKey}`) row.socket.send(JSON.stringify({
+      type: 'change', schemaVersion: 2, seq: 3, subscriptionId: row.id, class: 'session.changed',
+      resource: 'sessions', op: 'upsert', refs: { sessionKey }, payload: {
+        sessionKey, rowVersion: 3, displayName: agentName, mechanicalStatus: 'running', state: 'active',
+      },
+    }));
+    await tab.getByRole('status', { name: 'Active turn: Other activity', exact: true }).waitFor();
+    assert.equal(await tab.getByText('Stopped', { exact: true }).count(), 0);
+    await tab.getByRole('button', { name: 'Stop turn', exact: true }).waitFor();
     const composer = tab.locator('textarea');
     await composer.fill('Continue with a different plan.');
     assert.equal(await composer.inputValue(), 'Continue with a different plan.');
