@@ -40,4 +40,6 @@ reconnect. Restored records remain available as older transcript pages load;
 those pages display independently of the optional history read. Transient stop feedback clears
 when subsequent work starts. A warning is attached to a canceled turn only when
 a matching live lifecycle observation establishes its association; otherwise it
-remains visible without attributing it to an arbitrary historical reply. No gateway deployment is required.
+remains visible without attributing it to an arbitrary historical reply. Each
+stop attempt retains its own unresolved warning, so stopping a later turn cannot
+settle an earlier unattributed result. No gateway deployment is required.

@@ -367,8 +367,7 @@ class SessionRuntime implements ChatRuntime {
   private recoveryRevision = 0;
   private readonly turns = new Map<number, CanonicalTurn>();
   private readonly canceledTurnWarnings = new Set<number>();
-  private stopAttempt?: { targetSeq?: number; canceledSeq?: number; externalUnconfirmed?: boolean };
-  private unassociatedStopWarning = false;
+  private readonly stopAttempts = new Set<{ targetSeq?: number; canceledSeq?: number; externalUnconfirmed?: boolean }>();
   private readonly listeners = new Set<() => void>();
   private readonly identity: HostIdentity;
   private readonly rows = new Map<string, ConversationRecord>();
@@ -672,7 +671,8 @@ class SessionRuntime implements ChatRuntime {
     }
     next.canceledTurns = Object.freeze([...this.turns.values()].filter(turn => turn.status === 'canceled'));
     next.canceledTurnWarnings = Object.freeze([...this.canceledTurnWarnings]);
-    next.unassociatedStopWarning = this.unassociatedStopWarning;
+    next.unassociatedStopWarning = [...this.stopAttempts].some(attempt =>
+      attempt.externalUnconfirmed === true && attempt.canceledSeq === undefined);
     this.state = Object.freeze(next);
     for (const listener of this.listeners) listener();
     if ('records' in patch) this.resolveActivitySenderNames(this.state.records);
@@ -1347,12 +1347,10 @@ class SessionRuntime implements ChatRuntime {
         this.putTurn(turn);
         // Only live lifecycle observations can settle a stop attempt. A history
         // scan can discover unrelated old cancellations while this request runs.
-        const attempt = this.stopAttempt;
-        if (turn.status === 'canceled' && attempt?.targetSeq === turn.seq) {
-          attempt.canceledSeq = turn.seq;
-          if (attempt.externalUnconfirmed) {
-            this.canceledTurnWarnings.add(turn.seq);
-            this.unassociatedStopWarning = false;
+        for (const attempt of this.stopAttempts) {
+          if (turn.status === 'canceled' && attempt.targetSeq === turn.seq) {
+            attempt.canceledSeq = turn.seq;
+            if (attempt.externalUnconfirmed) this.canceledTurnWarnings.add(turn.seq);
           }
         }
         if (!this.initializing) this.publish({ ...this.activityStatePatch(), activeTurn: undefined });
@@ -2584,7 +2582,7 @@ class SessionRuntime implements ChatRuntime {
     const generation = this.generation;
     const targetSeq = this.state.activeTurn?.turn.seq;
     const attempt = { targetSeq } as { targetSeq?: number; canceledSeq?: number; externalUnconfirmed?: boolean };
-    this.stopAttempt = attempt;
+    this.stopAttempts.add(attempt);
     const sessionVersion = this.state.session?.rowVersion;
     this.publish({ stopTurnState: 'stopping', stopTurnError: undefined, stopTurnWarning: false, stopTurnTargetSeq: this.state.activeTurn?.turn.seq });
     try {
@@ -2593,7 +2591,6 @@ class SessionRuntime implements ChatRuntime {
       attempt.externalUnconfirmed = result.externalStopUnconfirmed;
       if (result.externalStopUnconfirmed) {
         if (attempt.canceledSeq !== undefined) this.canceledTurnWarnings.add(attempt.canceledSeq);
-        else this.unassociatedStopWarning = true;
       }
       const subsequent = (this.state.activeTurn && this.state.activeTurn.turn.seq !== targetSeq) ||
         (this.state.session?.activity === 'running' && this.state.session.rowVersion !== sessionVersion);
