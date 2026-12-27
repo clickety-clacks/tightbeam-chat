@@ -1,5 +1,23 @@
 [
   {
+    "version": "v0.1.164",
+    "items": [
+      {
+        "title": "Stop a running reply",
+        "description": "A small × in Chat now stops a reply that is still running. Chat shows Stopping, then Stopped, keeps a note that the reply was interrupted, and warns when an outside tool the reply used may not have confirmed it stopped."
+      },
+      {
+        "title": "Questions for you appear in the conversation",
+        "description": "When an agent needs a decision from you, the question now shows as a card right in the conversation, where you can answer it, and the card goes away once it has been answered."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.163",
     "items": [
       {
@@ -16,7 +34,11 @@
       "0.1.18"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "reviewer:chat-163", "commit": "9a35c30278a6eb8e11c6768d919e4f9f987f0038", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:chat-163",
+      "commit": "9a35c30278a6eb8e11c6768d919e4f9f987f0038",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.162",
@@ -31,7 +53,11 @@
       "0.1.18"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "reviewer:chat-162", "commit": "4cf84dc45552c5d7f64b831ea08d38c66a92c505", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:chat-162",
+      "commit": "4cf84dc45552c5d7f64b831ea08d38c66a92c505",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.161",
@@ -50,7 +76,11 @@
       "0.1.18"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "reviewer:chat-161b", "commit": "b4afa5ca6383835dc11663d511b7763f0fd9c57d", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:chat-161b",
+      "commit": "b4afa5ca6383835dc11663d511b7763f0fd9c57d",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.160",
@@ -65,7 +95,11 @@
       "0.1.18"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "reviewer:chat-scroll", "commit": "599d9415c8d05db3af833126ba5383b31e06ca90", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:chat-scroll",
+      "commit": "599d9415c8d05db3af833126ba5383b31e06ca90",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.159",
@@ -80,7 +114,11 @@
       "0.1.18"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "reviewer:chat-planusage", "commit": "9e2db51049addb58e6c26df1969839cf12f07832", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:chat-planusage",
+      "commit": "9e2db51049addb58e6c26df1969839cf12f07832",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.158",
@@ -98,7 +136,11 @@
       "The setting CHAT_MESSAGE_THUMBS is removed: thumbs are always shown on agent messages, and setting CHAT_MESSAGE_THUMBS no longer has any effect.",
       "The messageThumbs property of the Chat component is removed: pages that embed Chat always show thumbs."
     ],
-    "breakingChangesReview": {"reviewer": "reviewer:chat-thumbs-on", "commit": "c88734c282c1011fb586ec3c8c0deb68057fecf8", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:chat-thumbs-on",
+      "commit": "c88734c282c1011fb586ec3c8c0deb68057fecf8",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.157",
@@ -113,7 +155,11 @@
       "0.1.18"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "reviewer:chat-157", "commit": "daf25f2d1c2e972313cadb519f439d35ac3ac870", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:chat-157",
+      "commit": "daf25f2d1c2e972313cadb519f439d35ac3ac870",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.156",
@@ -125,12 +171,16 @@
       {
         "title": "Dialog titles in Tuner are no longer covered",
         "description": "The sidebar and search buttons hide while a dialog is open.",
-        "platforms": ["tuner-web"]
+        "platforms": [
+          "tuner-web"
+        ]
       },
       {
         "title": "Tuner remembers which notes you have seen",
         "description": "Tuner on the web keeps its own record of the last version seen, so closing What's new on one page no longer hides the other page's items. Items that apply everywhere now show once on each page.",
-        "platforms": ["tuner-web"]
+        "platforms": [
+          "tuner-web"
+        ]
       }
     ],
     "compatibleTightbeam": [
@@ -138,7 +188,11 @@
       "0.1.18"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "reviewer:chat-pr-438-440", "commit": "a708c5039355e18e47e9a8171702edf5e7a81081", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:chat-pr-438-440",
+      "commit": "a708c5039355e18e47e9a8171702edf5e7a81081",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.155",
@@ -146,12 +200,16 @@
       {
         "title": "Tuner on the web is on for everyone",
         "description": "The Chat server now always serves Tuner at /tuner: the configured Chat user's agents as a tree beside one conversation, with Replies, Recent, a name and archetype filter, Spotlight search, live updates as agents are created, moved and retired, and a narrow-window drawer. No setting is needed. The root page is unchanged. Clearing a reply on every device uses the read-marker route, which needs a configured Chat user; without one, Tuner does not start and says why.",
-        "platforms": ["tuner-web"]
+        "platforms": [
+          "tuner-web"
+        ]
       },
       {
         "title": "Tuner catches up with less reading",
         "description": "Reopening Tuner reads only the conversations that have messages the page has not already seen, so a large organization no longer re-reads busy conversations it watched live. A spinner for a prompt whose turn ended without any reply while the page was closed now clears when Tuner is reopened. If reading a conversation fails while Tuner catches up, that conversation is read again the next time, so a reply that arrived while the page was away is not lost.",
-        "platforms": ["tuner-web"]
+        "platforms": [
+          "tuner-web"
+        ]
       },
       {
         "title": "Verification",
@@ -165,7 +223,11 @@
     "breakingChanges": [
       "The setting CHAT_TUNER is removed: Tuner and its /__chat/api/tuner/ routes are always served, and setting CHAT_TUNER no longer has any effect."
     ],
-    "breakingChangesReview": {"reviewer": "reviewer:tuner-web", "commit": "251c266622c2dec6794f25a438b85471701eeccd", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:tuner-web",
+      "commit": "251c266622c2dec6794f25a438b85471701eeccd",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.154",
@@ -190,7 +252,11 @@
       "The field gatewayCompatibility.chatRestHumanSendEnabled is removed from the reply of /__chat/version.",
       "For apps that embed Chat: Public019Config.restHumanSendEnabled and Public019Host.openAuthenticatedHuman are removed, and the readMarkerRoute value 'gateway-user-device' is removed. createPublic019Transport now sends through REST /agent/dispatch by default, using the host's fetch, where it previously used the host's /ws connection unless restHumanSendEnabled was set."
     ],
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "325747629279deb3cac0670f6b0bed4b13fe4223", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "325747629279deb3cac0670f6b0bed4b13fe4223",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.153",
@@ -213,7 +279,11 @@
       "0.1.18"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "reviewer:chat-attach-assessment", "commit": "baad813eeb59f6b318671829eb68f7470b55c87e", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:chat-attach-assessment",
+      "commit": "baad813eeb59f6b318671829eb68f7470b55c87e",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.152",
@@ -221,7 +291,9 @@
       {
         "title": "Tuner on the web, off by default",
         "description": "A server started with CHAT_TUNER=1 also serves Tuner at /tuner: the configured Chat user's agents as a tree beside one conversation, with Replies, Recent, a name and archetype filter, Spotlight search, live updates as agents are created, moved and retired, and a narrow-window drawer. Without the setting nothing changes: /tuner and its routes do not exist and the root page is the same. Clearing a reply on every device needs the read-marker route (a configured Chat user and either CHAT_REST_HUMAN_SEND=1 or the marker device credential).",
-        "platforms": ["tuner-web"]
+        "platforms": [
+          "tuner-web"
+        ]
       },
       {
         "title": "Extra rows in connection details",
@@ -239,7 +311,11 @@
     "breakingChanges": [
       "The oldest supported Tightbeam rises from 0.1.16 to 0.1.17: Tightbeam 0.1.16 is no longer supported."
     ],
-    "breakingChangesReview": {"reviewer": "reviewer:tuner-web", "commit": "ab690f4e29c438d6c686b048ce5df067687a6b24", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:tuner-web",
+      "commit": "ab690f4e29c438d6c686b048ce5df067687a6b24",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.151",
@@ -258,7 +334,11 @@
       "0.1.17"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "7149f6d54ece858afb48b4f42f70806489465126", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "7149f6d54ece858afb48b4f42f70806489465126",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.150",
@@ -281,7 +361,11 @@
       "0.1.17"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "4a772c185254314df1e2909fc12d76c6650f1b5f", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "4a772c185254314df1e2909fc12d76c6650f1b5f",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.149",
@@ -300,7 +384,11 @@
       "0.1.17"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "d913ba3ce913c336c6022fb07cefb8158bd75b1a", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "d913ba3ce913c336c6022fb07cefb8158bd75b1a",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.148",
@@ -323,7 +411,11 @@
       "0.1.17"
     ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "544b99343522bb4d7d2faf952c6f5b0c75b1b045", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "544b99343522bb4d7d2faf952c6f5b0c75b1b045",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.147",
@@ -341,9 +433,16 @@
         "description": "When the Gateway supplies the role's model choices but switching is unavailable, Chat shows the choices disabled and explains why. Unreadable session status or omitted model choices leave the usual failed turn unchanged. Isolated HTTP and UI checks used synthetic sessions, harnesses and Gateway fixtures. Real provider, device and installed-build acceptance remain unverified."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "b7d30b738edb5e592b6a4625276b9619107c696a", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "b7d30b738edb5e592b6a4625276b9619107c696a",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.146",
@@ -361,9 +460,16 @@
         "description": "Verified with synthetic conversations in desktop headless WebKit and automated regression tests. Native Tuner, iOS Simulator and physical Duo layouts were not covered by that evidence."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "2851650efeb5725c297bd2ecd32e2f88c3abaee1", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "2851650efeb5725c297bd2ecd32e2f88c3abaee1",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.145",
@@ -377,9 +483,16 @@
         "description": "Covered by theme and pinned-scroll tests and simulator layout checks. Physical devices were not tested."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "8b7f608e68bd64f2cd8ca4b68bd5f1c6cdb51193", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "8b7f608e68bd64f2cd8ca4b68bd5f1c6cdb51193",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.144",
@@ -401,9 +514,16 @@
         "description": "Verified in isolated test runs and CI, with keyboard focus checked in headless Chromium. Safari and physical devices were not tested."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "73a6339935318cbc85c49e6516d211859b51f6ac", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "73a6339935318cbc85c49e6516d211859b51f6ac",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.143",
@@ -421,12 +541,19 @@
         "description": "End-to-end verification used isolated WebKit and Chromium with REST human send enabled. Physical devices were not tested."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": [
       "Person links created in v0.1.142 used generated IDs and stop opening after the upgrade. The conversation owner needs to create a new link for a user added through the Tightbeam CLI.",
       "When REST human send is unavailable, person links now refuse to open. Previously, they opened without attributing posts to the guest."
     ],
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "7fb79660b41124861756fc9096107f5224260af2", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "7fb79660b41124861756fc9096107f5224260af2",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.142",
@@ -444,9 +571,16 @@
         "description": "Verified with two people in isolated WebKit and Chromium runs. Physical devices were not tested."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "256a3ebed3587f4f1cc659d3ddb5699c9c43c9c0", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "256a3ebed3587f4f1cc659d3ddb5699c9c43c9c0",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.141",
@@ -460,9 +594,16 @@
         "description": "Runtime tests verified that leaving the browser page cancels automatic upload retries that are waiting or in flight and keeps the draft for a manual Retry. Chat does not send it automatically later. Unit tests cover retry behavior. Separately, isolated WebKit tests verified that an upload recovered from a forced server error in both composers. Physical iPhone behavior was not tested."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "4acccf29bf85d82d3b93ed604ee8d4256ce75b40", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "4acccf29bf85d82d3b93ed604ee8d4256ce75b40",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.140",
@@ -476,9 +617,16 @@
         "description": "Covered by unit and runtime tests. The exact live 4xx response from the 20:44 stall was not reproduced."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "8825f0cc39471e007e05edeec60b99666225a704", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "8825f0cc39471e007e05edeec60b99666225a704",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.139",
@@ -492,9 +640,16 @@
         "description": "Verified in emulated WebKit and Chromium. Physical iPhone behavior and browser memory use for large photos on a device were not measured."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "206997bc89ea6aa0fa161a95a95400401517919a", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "206997bc89ea6aa0fa161a95a95400401517919a",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.138",
@@ -508,9 +663,16 @@
         "description": "During very fast scrolling (large mouse-wheel steps or trackpad flings), WebKit may briefly show a pinned prompt summary below the top of the conversation for one or two frames before it corrects itself; pinning was verified only in synthetic WebKit and iOS simulator testing, not on physical devices."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "aaaa869b8b742e4990dac46e48bc60b73462e23e", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "aaaa869b8b742e4990dac46e48bc60b73462e23e",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.137",
@@ -524,9 +686,16 @@
         "description": "Tests use constructed Gateway fixtures. Verification against captured or live traffic from older and newer Gateways is still in progress."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "independent-chat-reviewer", "commit": "bd69652bd69e2c5c45f28a69c165362a4f14c52a", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "bd69652bd69e2c5c45f28a69c165362a4f14c52a",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.136",
@@ -540,9 +709,16 @@
         "description": "Verified only in synthetic Chromium. Physical Duo, native keyboard and Tuner behavior were not tested. When the native composer is ready in Tuner, Chat infers keyboard state from pane height changes. A large resize without a keyboard can keep an expanded row open. If the keyboard opens within about a second of a host resize, Chat can treat both changes as one stepped keyboard opening and reopen a row you did not open."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "3e00f95734332eaca00a42b958389dd59443033b", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "3e00f95734332eaca00a42b958389dd59443033b",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.135",
@@ -552,9 +728,16 @@
         "description": "In grouped waits, the recorded purpose can serve as the heading and a matching holder name appears once at the start of the group. Distinct names, reasons and check times remain visible. The dialog still shows recorded prerequisites without suggesting that independent waits must happen in sequence."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "7235b83591cd46f499161c97b99d43cea4026096", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "7235b83591cd46f499161c97b99d43cea4026096",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.134",
@@ -564,11 +747,18 @@
         "description": "Routine tool updates keep flowing without a spurious request to reload tool history. Real tool feed errors still appear, and Retry still reconnects and reloads tool history."
       }
     ],
-    "compatibleTightbeam": ["0.1.16", "0.1.17"],
+    "compatibleTightbeam": [
+      "0.1.16",
+      "0.1.17"
+    ],
     "breakingChanges": [
       "The minimum supported Tightbeam Gateway version rises from 0.1.15 to 0.1.16 because Chat now verifies compatibility against the two most recent published Gateway versions, 0.1.16 and 0.1.17."
     ],
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "06ea762089c36915bd092dd7f436bf9458875700", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "06ea762089c36915bd092dd7f436bf9458875700",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.133",
@@ -586,11 +776,18 @@
         "description": "When scroll-pinned prompts are off, sent prompts longer than ten lines show a preview by default. Use Show full message to expand the prompt in place."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": [
       "CHAT_LONG_PROMPT_CLAMP defaults to on when scroll-pinned prompts are off. Set CHAT_LONG_PROMPT_CLAMP=0 to keep it off, including if you previously used an explicit value such as false."
     ],
-    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "883f861d3fa2a3729771bef5a56f6b2ae3e68c2a", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-outage-send-input",
+      "commit": "883f861d3fa2a3729771bef5a56f6b2ae3e68c2a",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.132",
@@ -608,9 +805,16 @@
         "description": "Constructed outages were tested in synthetic WebKit at desktop size and 390 × 844. Physical iPhone, installed Tuner and spoken screen-reader output remain unverified."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "9603331245d5116aef83c97a497b80bdb4d0a7e9", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-outage-send-input",
+      "commit": "9603331245d5116aef83c97a497b80bdb4d0a7e9",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.131",
@@ -620,9 +824,16 @@
         "description": "While a work item dialog is open and visible, updates appear as notices arrive, with related reads grouped together. Other details refresh every 30 seconds and once after reconnecting. If a refresh fails, the dialog keeps showing the last known details and retries. Refreshing pauses when the dialog is hidden or closed."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "2575b0b7891d36b349a1df64efe876eec7e0cf40", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-outage-send-input",
+      "commit": "2575b0b7891d36b349a1df64efe876eec7e0cf40",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.130",
@@ -632,9 +843,16 @@
         "description": "This resolves the pill refresh limits described in v0.1.129. Pills and warnings update as results arrive. Retries remember which items still need an update and check which pills are visible before making a request. On older Gateways, a stale pill outside the newest page can refresh through its individual work item read."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "986dbc5657a256309ca38b1d3bb71a9fae486029", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-outage-send-input",
+      "commit": "986dbc5657a256309ca38b1d3bb71a9fae486029",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.129",
@@ -652,9 +870,16 @@
         "description": "If a targeted read fails at certain times or the work item page shifts, Chat may make a few extra reads or show an outdated pill or warning until the next refresh. A follow-up is planned."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "bcee0cb799f38ef6b4bf4cf310310390f25f4334", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-outage-send-input",
+      "commit": "bcee0cb799f38ef6b4bf4cf310310390f25f4334",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.128",
@@ -680,9 +905,16 @@
         "description": "When the Gateway is slow, the transcript can appear while the rest of Chat loads. Chat can recover the work item pills after a temporary failure and limits retries for the pill list."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-outage-send-input", "commit": "539138324d172be3b7c21003eda0fd0c3642c33b", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-outage-send-input",
+      "commit": "539138324d172be3b7c21003eda0fd0c3642c33b",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.127",
@@ -696,9 +928,16 @@
         "description": "Chat can now tell Tuner when it accepts files. This prepares for a future Tuner update. Existing JPEG and PNG support works as before."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "9084234294ca0d3054a898788f5e32188447ec75", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "9084234294ca0d3054a898788f5e32188447ec75",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.126",
@@ -712,9 +951,16 @@
         "description": "Text-only prompts no longer flash blank as they pin during fast wheel scrolling. A prompt also pins correctly again after the host updates it while it's pinned. Prompts with photos can still briefly flash blank when they first pin."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "934e903543a3f3c42d6e0dc7195fbd6211c887d3", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "934e903543a3f3c42d6e0dc7195fbd6211c887d3",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.125",
@@ -736,9 +982,16 @@
         "description": "A brief blank flash can still appear when a prompt first pins. The gap between successive prompts can briefly narrow to 2 px as one pushes the other out."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "a4e28b079720359da800c6f657ea9e157679953c", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "a4e28b079720359da800c6f657ea9e157679953c",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.124",
@@ -756,9 +1009,16 @@
         "description": "Open work items without a direct assignment now show No direct assignment. Work tracked separately doesn't affect that status."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "f5fbf79aa391c0856e0517977f222f35c891772d", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "f5fbf79aa391c0856e0517977f222f35c891772d",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.123",
@@ -768,9 +1028,16 @@
         "description": "When Tightbeam returns an incomplete work item list, Chat keeps the pills it can show and displays a warning. The warning clears after Chat successfully loads the affected part of the list."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "350ab620ec40033508a4e6b6b4b4dc37d0713be1", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "350ab620ec40033508a4e6b6b4b4dc37d0713be1",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.122",
@@ -780,9 +1047,16 @@
         "description": "Work item details show Next check for a scheduled wait linked to that item, along with its recorded reason when available. Unrelated reminders stay out of the details."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "6c27d271ed3fd9a078fcd4b08e66677d2c111f3a", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "6c27d271ed3fd9a078fcd4b08e66677d2c111f3a",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.121",
@@ -792,9 +1066,16 @@
         "description": "Select a full work item ID in a message to open its details. From there, you can insert the ID into your draft without sending it. In apps that don't support draft insertion, you can copy the ID."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "86c70bac5620c095ad8a5d850bdf402b80e5bb66", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "86c70bac5620c095ad8a5d850bdf402b80e5bb66",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.120",
@@ -812,9 +1093,16 @@
         "description": "Chat warns when it can't load work items, keeps any pills already loaded, and clears the warning when the list loads successfully."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "91aea04d2aa7b7c52bf5e5fba070343a8f152de6", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "91aea04d2aa7b7c52bf5e5fba070343a8f152de6",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.119",
@@ -832,9 +1120,16 @@
         "description": "Work items with an open assignment now show Assigned where Chat previously showed Held. Waiting remains a separate status."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "3d0f48e3377d41874abe0a27bb58d5fbf5a8af44", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "3d0f48e3377d41874abe0a27bb58d5fbf5a8af44",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.118",
@@ -844,9 +1139,16 @@
         "description": "When pinned prompts are enabled, Chat scrolls smoothly as a reply grows and the prompt reaches its pinned position, instead of jumping."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": {"reviewer": "review:chat-pinned-algorithm", "commit": "8686081714c739907c88c889fc010752fd350fa1", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "review:chat-pinned-algorithm",
+      "commit": "8686081714c739907c88c889fc010752fd350fa1",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.117",
@@ -860,11 +1162,18 @@
         "description": "Chat supports Gateway 0.1.15 and 0.1.16. Human prompts use the authenticated WebSocket connection by default."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": [
       "Only CHAT_WORK_ITEM_PILLS=0 disables work item pills. If you explicitly set another off value such as false, change it to 0 to keep pills off."
     ],
-    "breakingChangesReview": {"reviewer": "reviewer:harklight-pack-release-hook", "commit": "c99a626fdd7dbfaa2ddf65647963f9323dc8167f", "result": "confirmed"}
+    "breakingChangesReview": {
+      "reviewer": "reviewer:harklight-pack-release-hook",
+      "commit": "c99a626fdd7dbfaa2ddf65647963f9323dc8167f",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.115",
@@ -882,9 +1191,16 @@
         "description": "Chat supports Gateway 0.1.15 and 0.1.16. Human prompts use the authenticated WebSocket connection by default."
       }
     ],
-    "compatibleTightbeam": ["0.1.15", "0.1.16"],
+    "compatibleTightbeam": [
+      "0.1.15",
+      "0.1.16"
+    ],
     "breakingChanges": "none",
-    "breakingChangesReview": { "reviewer": "independent-chat-reviewer", "commit": "8cd9d1325145416b5adfb4e4e2c3587a34747d30", "result": "confirmed" }
+    "breakingChangesReview": {
+      "reviewer": "independent-chat-reviewer",
+      "commit": "8cd9d1325145416b5adfb4e4e2c3587a34747d30",
+      "result": "confirmed"
+    }
   },
   {
     "version": "v0.1.114",
@@ -942,7 +1258,7 @@
     "items": [
       {
         "title": "Running model in the message box",
-        "description": "When the Gateway reports which model an agent is running, the empty message box shows it after the agent's name, for example Name \u2022 Opus 5.5. Without a report, it shows the name alone. A later Gateway release supplies the model."
+        "description": "When the Gateway reports which model an agent is running, the empty message box shows it after the agent's name, for example Name • Opus 5.5. Without a report, it shows the name alone. A later Gateway release supplies the model."
       },
       {
         "title": "Model text for Tuner",
