@@ -287,6 +287,31 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await secondTrace.getByText(/The external tool or process may still be running/).waitFor();
     // B's marker warning must coexist with A's still-unassociated warning.
     await tab.getByRole('status').getByText('Turn stopped. The external tool or process may still be running.', { exact: true }).waitFor();
+    // Idle send stays direct; an older gateway's steering choice is explicit stop-then-send.
+    publish({ type: 'change', schemaVersion: 2, class: 'session.changed', resource: 'sessions',
+      op: 'upsert', refs: { sessionKey }, payload: { ...fixtureSession, rowVersion: 4, mechanicalStatus: 'idle' } });
+    await composer.fill('An idle follow-up.');
+    await send.click();
+    await tab.getByText('An idle follow-up.', { exact: true }).waitFor();
+    await tab.waitForFunction(() => document.querySelector('textarea').value === '');
+    assert.equal(await sendMenu.count(), 0, 'Idle sends do not require a menu choice');
+    assert.equal(posts.length, 2);
+    publish({ type: 'change', schemaVersion: 2, class: 'turn.started', resource: 'turns',
+      op: 'upsert', refs: { sessionKey, turnSeq: 44 },
+      payload: { ...turn, seq: 44, status: 'running', triggerSource: 'batch', batchMemberCount: 1 } });
+    await tab.getByRole('button', { name: 'Stop turn', exact: true }).waitFor();
+    await composer.fill('A replacement plan.');
+    await send.click();
+    const fallback = sendMenu.getByRole('menuitem', { name: 'Steer Current Turn Stop then send', exact: true });
+    const fallbackCancel = new Promise(resolve => { receivedCancel = resolve; });
+    await fallback.click();
+    await fallbackCancel;
+    assert.equal(posts.length, 2, 'Fallback must wait for stop confirmation before posting');
+    assert.equal(cancellations.length, 3);
+    json(heldCancel, { result: { ok: true } });
+    await tab.getByText('A replacement plan.', { exact: true }).waitFor();
+    await tab.waitForFunction(() => document.querySelector('textarea').value === '');
+    assert.equal(posts.length, 3);
     // Reopen with canceled turn 41 behind a full latest page, and no optional event feed.
     restored = true;
     await tab.reload();
