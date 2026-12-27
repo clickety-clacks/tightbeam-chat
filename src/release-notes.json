@@ -1,5 +1,19 @@
 [
   {
+    "version": "v0.1.165",
+    "items": [
+      {
+        "title": "Clearer Details on decision cards",
+        "description": "On a question card in the conversation, the expandable section is now labelled Details and has a little more space above it."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.164",
     "items": [
       {
