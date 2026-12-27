@@ -225,6 +225,16 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
       assert.equal(await transcript(hydrated.id).count(), 1);
       assert.equal(await transcript(external.id).count(), 1);
       assert.match(await transcript(external.id).innerText(), /Leave at sunrise/);
+      // A lost backlog notice must reconcile an answer made elsewhere without a per-ID change.
+      const missed = request('dr_missed', { conciseAsk: 'Choose a connection' });
+      publish('filed', missed);
+      await pill(missed.id).waitFor();
+      rows.set(missed.id, { ...missed, status: 'answered', answer: 'Use the direct train', rowVersion: 2 });
+      decisionSocket.send(JSON.stringify({ type: 'reload_required', reason: 'backlog_overflow' }));
+      await pill(missed.id).waitFor({ state: 'detached' });
+      await transcript(missed.id).waitFor({ state: 'attached' });
+      assert.equal(await transcript(missed.id).count(), 1);
+      assert.match(await transcript(missed.id).innerText(), /Use the direct train/);
       const written = request('dr_written', { conciseAsk: 'Any travel notes?', options: [] });
       publish('filed', written);
       await pill(written.id).click();
@@ -238,7 +248,7 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
       await transcript(hydrated.id).waitFor({ state: 'attached' });
       await transcript(external.id).waitFor({ state: 'attached' });
       await transcript(written.id).waitFor({ state: 'attached' });
-      for (const id of [hydrated.id, external.id, written.id]) {
+      for (const id of [hydrated.id, external.id, missed.id, written.id]) {
         assert.equal(await transcript(id).count(), 1);
         assert.equal(await pill(id).count(), 0);
       }
