@@ -1,5 +1,23 @@
 [
   {
+    "version": "v0.1.164",
+    "items": [
+      {
+        "title": "Stop a running reply",
+        "description": "A small × in Chat now stops a reply that is still running. Chat shows Stopping, then Stopped, keeps a note that the reply was interrupted, and warns when an outside tool the reply used may not have confirmed it stopped."
+      },
+      {
+        "title": "Questions for you appear in the conversation",
+        "description": "When an agent needs a decision from you, the question now shows as a card right in the conversation, where you can answer it, and the card goes away once it has been answered."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.163",
     "items": [
       {
