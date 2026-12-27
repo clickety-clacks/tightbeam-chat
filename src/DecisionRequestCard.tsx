@@ -74,7 +74,7 @@ export function DecisionRequestCard({ request, agentName, submit, renderMarkdown
       {error && <p role="alert">{error}</p>}
     </form>}
     <details>
-      <summary>Request details</summary>
+      <summary>Details</summary>
       <p className="tb-chat-decision-question">{formatVisibleIds(request.question)}</p>
       {request.note && renderMarkdown(request.note)}
       {request.artifacts.map((artifact, index) => <div key={index}>
