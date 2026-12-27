@@ -104,7 +104,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     }
   }));
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-stop-'));
-  let chat, browser, reservation;
+  let chat, browser, reservation, tab;
   try {
     const gatewayOrigin = `http://127.0.0.1:${await listen(gateway)}`;
     reservation = http.createServer();
@@ -118,7 +118,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await close(reservation);
     await listen(chat, port);
     browser = await chromium.launch();
-    const tab = await browser.newPage({ viewport: { width: 390, height: 850 } });
+    tab = await browser.newPage({ viewport: { width: 390, height: 850 } });
     tab.setDefaultTimeout(8000);
     tab.on('pageerror', error => errors.push(String(error)));
     await tab.goto(origin);
@@ -172,6 +172,10 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     assert.ok(await tab.locator('[data-stopped-turn="41"]').evaluate(node =>
       node.previousElementSibling.textContent.includes('An interrupted plan.')));
     assert.deepEqual(errors, []);
+  } catch (error) {
+    console.error('Rendered conversation:', await tab?.locator('body').innerText());
+    console.error('Fixture errors:', errors);
+    throw error;
   } finally {
     await browser?.close();
     for (const socket of firehose.clients) socket.terminate();
