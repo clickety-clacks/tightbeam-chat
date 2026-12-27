@@ -153,6 +153,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     browser = await chromium.launch();
     tab = await browser.newPage({ viewport: { width: 390, height: 850 } });
     tab.setDefaultTimeout(8000);
+    tab.on('response', async response => { if (response.status() >= 400) console.error('Failed HTTP:', response.status(), response.url(), await response.text().catch(() => 'unavailable')); });
     tab.on('pageerror', error => errors.push(String(error)));
     tab.on('console', message => { if (message.type() === 'warning' || message.type() === 'error') console.error('Browser console:', message.text()); });
     await tab.goto(origin);
@@ -246,7 +247,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     assert.deepEqual(errors, []);
   } catch (error) {
     console.error('Rendered conversation:', await tab?.locator('body').innerText());
-    console.error('History details:', await tab?.locator('.tb-chat-notice-details').allTextContents());
+    console.error('History details:', await tab?.locator('details').allTextContents());
     console.error('Fixture errors:', errors);
     console.error('Requests:', requests);
     console.error('Frames:', frames);
