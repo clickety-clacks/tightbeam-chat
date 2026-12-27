@@ -70,6 +70,8 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
           page: older ? page : { ...page, hasMoreBefore: true, oldestCursor: 'turn-100' } });
       }
       if (p.endsWith('/messages')) {
+        if (url.searchParams.has('after')) return json(response, { schemaVersion: 1, resource: 'transcript messages',
+          items: [], page: { ...page, oldestCursor: 'message-103', newestCursor: 'message-103' } });
         const older = url.searchParams.has('before');
         return json(response, { schemaVersion: 1, resource: 'transcript messages', items: older ? [{
           id: 'old-page', seq: 1, rowVersion: 1, sessionKey, role: 'assistant',
