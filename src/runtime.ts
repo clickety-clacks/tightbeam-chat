@@ -2282,7 +2282,7 @@ class SessionRuntime implements ChatRuntime {
     return normalizeSubmitterAttribution(this.transport.currentIdentity().submitter);
   }
 
-  send = (content: string, clientMessageId?: string, hostSend?: HostSendContext): string | null => {
+  send = (content: string, clientMessageId?: string, hostSend?: HostSendContext, steerTurnSeq?: number): string | null => {
     if (!content.trim() || this.disposed || !this.checkIdentity() || this.state.status === 'unauthorized') return null;
     const id = clientMessageId ?? `c_${newUuid()}`;
     if (clientMessageId && !hostCorrelationPattern.test(clientMessageId)) return null;
@@ -2293,12 +2293,23 @@ class SessionRuntime implements ChatRuntime {
       clientMessageId: id, content,
       ...(submitter ? { submitter } : {}),
     });
-    const send: LocalSend = Object.freeze({ ...submission, submittedAt: new Date().toISOString(),
-      status: 'pending', reconciled: false, queued: Boolean(this.state.activeTurn || this.state.session?.activity === 'running') && this.state.stopTurnState !== 'stopped', ...(hostSend ? { hostSend: Object.freeze({ ...hostSend }) } : {}) });
+    const send: LocalSend = Object.freeze({ ...submission, steerTurnSeq, submittedAt: new Date().toISOString(),
+      status: 'pending', reconciled: false, queued: steerTurnSeq === undefined && Boolean(this.state.activeTurn || this.state.session?.activity === 'running') && this.state.stopTurnState !== 'stopped', ...(hostSend ? { hostSend: Object.freeze({ ...hostSend }) } : {}) });
     this.publish({ sends: Object.freeze([...this.state.sends, send]) });
     void this.markReadPosition();
     void this.post(submission);
     return submission.clientMessageId;
+  };
+
+  readSteeringSupport = async () => {
+    if (!this.transport.readSteeringSupport || !this.controller) return { supported: false, attachmentsSupported: false, turnSeq: null };
+    return this.transport.readSteeringSupport(this.sessionKey, this.controller.signal);
+  };
+  steer = (content: string, turnSeq: number, inputs?: readonly AttachmentInput[]): string | null => {
+    if (!this.transport.steerHuman) return null;
+    return inputs?.length ? this.sendAttachments(content, inputs, {
+      expectedSessionKey: this.sessionKey, clientMessageId: `c_${newUuid()}`, steerTurnSeq: turnSeq,
+    }) : this.send(content, undefined, undefined, turnSeq);
   };
 
   getAttachmentCapabilities = () => {
@@ -2322,8 +2333,8 @@ class SessionRuntime implements ChatRuntime {
     if (assessed) this.preassessments.set(clientMessageId, assessed.assessment);
     const submitter = this.currentSubmitter();
     const send: LocalSend = Object.freeze({ sessionKey: this.sessionKey, deviceId: this.identity.deviceId,
-      clientMessageId, content, submittedAt: new Date().toISOString(), status: 'pending', reconciled: false,
-      queued: Boolean(this.state.activeTurn || this.state.session?.activity === 'running') && this.state.stopTurnState !== 'stopped',
+      clientMessageId, content, steerTurnSeq: context?.steerTurnSeq, submittedAt: new Date().toISOString(), status: 'pending', reconciled: false,
+      queued: context?.steerTurnSeq === undefined && Boolean(this.state.activeTurn || this.state.session?.activity === 'running') && this.state.stopTurnState !== 'stopped',
       ...(submitter ? { submitter } : {}),
       attachmentItems, attachmentPhase: 'preparing', postSubmitted: false,
       // A previewed selection is already a frozen submission snapshot. Later
@@ -2574,11 +2585,11 @@ class SessionRuntime implements ChatRuntime {
     }
   };
 
-  stopTurn = async (): Promise<void> => {
-    if (this.state.stopTurnState === 'stopping' || this.disposed) return;
+  stopTurn = async (): Promise<boolean> => {
+    if (this.state.stopTurnState === 'stopping' || this.disposed) return false;
     if (!this.transport.cancelTurn) {
       this.publish({ stopTurnError: 'Stopping turns is unavailable on this connection.' });
-      return;
+      return false;
     }
     const generation = this.generation;
     const targetSeq = this.state.activeTurn?.turn.seq;
@@ -2588,7 +2599,7 @@ class SessionRuntime implements ChatRuntime {
     this.publish({ stopTurnState: 'stopping', stopTurnError: undefined, stopTurnWarning: false, stopTurnTargetSeq: this.state.activeTurn?.turn.seq });
     try {
       const result = await this.transport.cancelTurn(this.sessionKey, this.controller!.signal);
-      if (!this.isCurrent(generation)) return;
+      if (!this.isCurrent(generation)) return false;
       attempt.externalUnconfirmed = result.externalStopUnconfirmed;
       if (result.externalStopUnconfirmed) {
         if (attempt.canceledSeq !== undefined) this.canceledTurnWarnings.add(attempt.canceledSeq);
@@ -2597,9 +2608,11 @@ class SessionRuntime implements ChatRuntime {
         (this.state.session?.activity === 'running' && this.state.session.rowVersion !== sessionVersion);
       this.publish({ stopTurnState: subsequent ? undefined : 'stopped',
         stopTurnWarning: subsequent ? false : result.externalStopUnconfirmed });
+      return true;
     } catch (error) {
-      if (!this.isCurrent(generation)) return;
+      if (!this.isCurrent(generation)) return false;
       this.publish({ stopTurnState: undefined, stopTurnError: error instanceof Error ? error.message : 'The turn could not be stopped.' });
+      return false;
     }
   };
 
@@ -2770,7 +2783,10 @@ class SessionRuntime implements ChatRuntime {
       while (true) {
         attempts++;
         try {
-          result = await this.transport.sendHuman(submission, controller.signal, () => {
+          const steerTurnSeq = this.state.sends.find(send => send.clientMessageId === submission.clientMessageId)?.steerTurnSeq;
+          const sendHuman = steerTurnSeq === undefined ? this.transport.sendHuman.bind(this.transport)
+            : (message: HumanSubmission, signal: AbortSignal, submitted?: () => void) => this.transport.steerHuman!(message, steerTurnSeq, signal, submitted);
+          result = await sendHuman(submission, controller.signal, () => {
             if (controller.signal.aborted || this.disposed) return;
             this.updateSend(submission.clientMessageId, send => ({ ...send, postSubmitted: true,
               ...(send.attachmentItems ? { attachmentPhase: 'posted' as const } : {}) }));
@@ -2807,6 +2823,12 @@ class SessionRuntime implements ChatRuntime {
         // until canonical history or a correlated receipt settles it, so the prompt is never falsely shown as not sent.
         if (result.outcome === 'refused' && unconfirmedReason !== undefined) {
           result = { outcome: 'uncertain', reason: unconfirmedReason };
+        }
+        if (current.steerTurnSeq !== undefined && result.outcome !== 'accepted' && result.outcome !== 'refused') {
+          this.updateSend(submission.clientMessageId, send => send.reconciled ? send : { ...send, status: 'uncertain', reason: result.reason });
+          await this.refreshHostSend(submission.clientMessageId);
+          result = { outcome: 'uncertain', reason: result.reason };
+          break;
         }
         if (result.outcome === 'retryable') unconfirmedReason = result.reason ?? 'unconfirmed';
         // A native send never fails because a kept file is over the Gateway's limit. The refusal names
@@ -2934,6 +2956,10 @@ class SessionRuntime implements ChatRuntime {
         this.sendControllers.has(clientMessageId) ||
         send.reason === 'attachment_over_limit' ||
         (send.attachmentItems && send.attachmentAssessment && hasKnownOverLimit(send.attachmentAssessment))) return;
+    if (send.steerTurnSeq !== undefined && send.status === 'uncertain') {
+      await this.refreshHostSend(clientMessageId);
+      return;
+    }
     if (send.attachmentItems) {
       if (send.attachmentPhase === 'recovering') return;
       if (!send.postSubmitted) {

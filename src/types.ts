@@ -281,6 +281,7 @@ export interface AttachmentInput {
 }
 
 export interface AttachmentSubmissionContext {
+  readonly steerTurnSeq?: number;
   readonly expectedSessionKey: string;
   readonly clientMessageId: string;
   readonly hostSend?: HostSendContext;
@@ -443,6 +444,8 @@ export interface StopTurnResult {
 
 export interface ChatTransport {
   readTurns?(sessionKey: string, signal: AbortSignal): Promise<readonly CanonicalTurn[]>;
+  readSteeringSupport?(sessionKey: string, signal: AbortSignal): Promise<{ supported: boolean; attachmentsSupported: boolean; turnSeq: number | null }>;
+  steerHuman?(submission: HumanSubmission, turnSeq: number, signal: AbortSignal, onSubmitted?: () => void): Promise<HumanSendResult>;
   cancelTurn?(sessionKey: string, signal: AbortSignal): Promise<StopTurnResult>;
   readonly decisionRequests?: import('./decisionRequests').DecisionRequestTransport;
   currentIdentity(): HostIdentity;
@@ -497,6 +500,7 @@ export type LiveConnectionState = 'connecting' | 'connected' | 'reconnecting' | 
 export type SendStatus = 'pending' | 'accepted' | 'failed' | 'uncertain';
 
 export interface LocalSend extends HumanSubmission {
+  readonly steerTurnSeq?: number;
   /** Submitted through the normal send path while another turn was running. */
   readonly queued?: boolean;
   /** Ordered recovery inputs, retained separately from the frozen posted references. */
@@ -636,7 +640,9 @@ export interface LiveRailDenial extends RailDenialIdentity {
 }
 
 export interface ChatRuntime {
-  stopTurn?(): Promise<void>;
+  readSteeringSupport?(): Promise<{ supported: boolean; attachmentsSupported: boolean; turnSeq: number | null }>;
+  steer?(content: string, turnSeq: number, inputs?: readonly AttachmentInput[]): string | null;
+  stopTurn?(): Promise<void | boolean>;
   getSnapshot(): RuntimeState;
   subscribe(listener: () => void): () => void;
   loadOlder(): Promise<void>;

@@ -1767,8 +1767,19 @@ const Composer = forwardRef<ComposerHandle, {
   const [statusOpen, setStatusOpen] = useState(false);
   const [sendOptionsOpen, setSendOptionsOpen] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
+  const [sendChoice, setSendChoice] = useState<'steer' | 'queue'>('queue');
+  const [steeringSupport, setSteeringSupport] = useState<{ supported: boolean; attachmentsSupported: boolean; turnSeq: number | null } | null>(null);
+  const steering = Boolean(runtime.steer && steeringSupport?.supported && steeringSupport.turnSeq !== null &&
+    (!attachments.length || steeringSupport.attachmentsSupported));
+  const submitLatest = useRef<() => void>(() => {});
   const running = Boolean(state.activeTurn || state.session?.activity === 'running') && state.stopTurnState !== 'stopped';
   useEffect(() => { if (!running) setSendOptionsOpen(false); }, [running]);
+  useEffect(() => {
+    let current = true;
+    setSteeringSupport(null);
+    if (running) void runtime.readSteeringSupport?.().then(value => { if (current) setSteeringSupport(value); }).catch(() => {});
+    return () => { current = false; };
+  }, [runtime, running, state.activeTurn?.turn.seq, sendOptionsOpen]);
   useEffect(() => {
     if (!sendOptionsOpen) return;
     const dismiss = (event: PointerEvent) => {
@@ -2183,7 +2194,7 @@ const Composer = forwardRef<ComposerHandle, {
     }
   }, [recoverySnapshot, state.sends, updateDraft]);
 
-  const submitMessage = () => {
+  const submitMessage = (steerTurnSeq?: number) => {
     if (!draft.trim() && !attachments.length) return;
     if (attachments.some(item => item.preparationState !== 'ready')) return;
     if (!attachments.length && isSettingsCommand(draft)) {
@@ -2205,7 +2216,7 @@ const Composer = forwardRef<ComposerHandle, {
       if (!snapshot || snapshot.length !== attachments.length ||
           snapshot.some((item, index) => item !== attachments[index].input)) return;
       try {
-        sendId = sendAttachments.call(runtime, draft, snapshot);
+        sendId = steerTurnSeq !== undefined ? runtime.steer!(draft, steerTurnSeq, snapshot) : sendAttachments.call(runtime, draft, snapshot);
       } catch (error) {
         setAcquisitionError({ message: `Couldn't submit the attachments. Your draft is still here.`, detail: errorReason(error) });
         return;
@@ -2225,7 +2236,7 @@ const Composer = forwardRef<ComposerHandle, {
       updateDraft('');
     } else {
       try {
-        sendId = runtime.send(draft);
+        sendId = steerTurnSeq !== undefined ? runtime.steer!(draft, steerTurnSeq) : runtime.send(draft);
       } catch (error) {
         setAcquisitionError({ message: `Couldn't submit the message. Your draft is still here.`, detail: errorReason(error) });
         return;
@@ -2244,11 +2255,13 @@ const Composer = forwardRef<ComposerHandle, {
     }
   };
 
+  submitLatest.current = () => submitMessage();
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (redirecting) return;
     if (running && !isSettingsCommand(draft)) {
       setAttachmentOptionsOpen(false);
+      setSendChoice('queue');
       setSendOptionsOpen(open => !open);
       return;
     }
@@ -2259,12 +2272,12 @@ const Composer = forwardRef<ComposerHandle, {
     setRedirecting(true);
     try {
       if (!runtime.stopTurn) throw new Error('Stopping turns is unavailable on this connection.');
-      await runtime.stopTurn();
+      const stoppedSuccessfully = await runtime.stopTurn();
       const stopped = runtime.getSnapshot();
-      if (stopped.stopTurnError || stopped.stopTurnState !== 'stopped') {
+      if (stoppedSuccessfully === false || stopped.stopTurnError) {
         throw new Error(stopped.stopTurnError || 'The turn has not stopped. Try again.');
       }
-      submitMessage();
+      submitLatest.current();
     } catch (error) {
       setAcquisitionError({ message: "Couldn't stop and send. Your draft is still here.", detail: errorReason(error) });
     } finally { setRedirecting(false); }
@@ -2412,7 +2425,7 @@ const Composer = forwardRef<ComposerHandle, {
       className="tb-chat-attachment-send-retry" aria-label="Retry attachment preparation"
       onClick={() => prepareDraftAttachments(attachmentsRef.current)}>Retry preparation</button>}
     <div className={`tb-chat-input-shell${suppressStatus ? ' tb-chat-input-shell-no-status' : ''}${draft.length === 0 ? ' tb-chat-input-shell-empty' : ''}`}>
-      <textarea ref={input} id={`${titleId}-input`} value={draft} readOnly={redirecting}
+      <textarea ref={input} id={`${titleId}-input`} value={draft}
         onChange={(event) => {
           recoverySnapshot.editRevision++;
           setSendOptionsOpen(false);
@@ -2423,7 +2436,7 @@ const Composer = forwardRef<ComposerHandle, {
           if (event.key === 'Escape') { setSendOptionsOpen(false); return; }
           if (sendOptionsOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
             event.preventDefault();
-            shell.current?.querySelectorAll<HTMLButtonElement>('.tb-chat-send-options button')[event.key === 'ArrowUp' ? 0 : 1]?.focus();
+            setSendChoice(choice => choice === 'queue' ? 'steer' : 'queue');
             return;
           }
           if (event.key !== 'Enter') return;
@@ -2443,7 +2456,12 @@ const Composer = forwardRef<ComposerHandle, {
           }
           if (event.altKey || event.metaKey) return;
           event.preventDefault();
-          if (sendOptionsOpen) { setSendOptionsOpen(false); submitMessage(); }
+          if (sendOptionsOpen) {
+            setSendOptionsOpen(false);
+            if (sendChoice === 'queue') submitMessage();
+            else if (steering) submitMessage(steeringSupport!.turnSeq!);
+            else void stopThenSend();
+          }
           else sendControl.current?.click();
         }}
         rows={1}
@@ -2489,7 +2507,7 @@ const Composer = forwardRef<ComposerHandle, {
           state.liveConnectionState === 'reconnecting' || state.liveConnectionState === 'disconnected') &&
           <button type="button" onClick={() => void runtime.rebuild({ restart: true })}>Reconnect</button>}
       </div>}
-      {sendOptionsOpen && <div className="tb-chat-attachment-options tb-chat-send-options" role="menu" aria-label="The agent is working"
+      {sendOptionsOpen && <div className="tb-chat-attachment-options tb-chat-send-options" id={`${titleId}-send-options`} role="menu" aria-label="The agent is working"
         onKeyDown={event => {
           if (event.key === 'Escape') { setSendOptionsOpen(false); sendControl.current?.focus(); }
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -2498,15 +2516,15 @@ const Composer = forwardRef<ComposerHandle, {
             buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + 1) % buttons.length]?.focus();
           }
         }}>
-        <button type="button" role="menuitem" onClick={() => void stopThenSend()}>
+        <button type="button" role="menuitem" data-on={sendChoice === 'steer' ? '' : undefined} onPointerDown={keepComposerFocus} onClick={() => { setSendOptionsOpen(false); if (steering) submitMessage(steeringSupport!.turnSeq!); else void stopThenSend(); }}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-5a5 5 0 0 1 5-5h9m0 0-4.5-4.5M19 10l-4.5 4.5" /></svg>
-          <span>Steer Current Turn <small>Stop then send</small></span>
+          <span>Steer Current Turn {!steering && <small>Stop then send</small>}</span>
         </button>
-        <button type="button" role="menuitem" onClick={() => { setSendOptionsOpen(false); submitMessage(); }}>
+        <button type="button" role="menuitem" data-on={sendChoice === 'queue' ? '' : undefined} onPointerDown={keepComposerFocus} onClick={() => { setSendOptionsOpen(false); submitMessage(); }}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h8" /></svg>Queue
         </button>
       </div>}
-      <button ref={sendControl} type="submit" aria-haspopup={running ? 'menu' : undefined} aria-expanded={running ? sendOptionsOpen : undefined} className="tb-chat-send-button" aria-label="Send message"
+      <button ref={sendControl} type="submit" aria-controls={running ? `${titleId}-send-options` : undefined} aria-haspopup={running ? 'menu' : undefined} aria-expanded={running ? sendOptionsOpen : undefined} className="tb-chat-send-button" aria-label="Send message"
         disabled={redirecting || !hasDraft || !attachmentsPrepared || (state.status === 'unauthorized' && !(draft && isSettingsCommand(draft) && !attachments.length))}>
         <span className="tb-chat-send-button-disc" aria-hidden="true" />
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0L6 11m6-6 6 6" /></svg>
