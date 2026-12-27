@@ -577,6 +577,7 @@ export interface RuntimeState {
   readonly activeTurn?: TurnProvenance;
   readonly canceledTurns?: readonly CanonicalTurn[];
   readonly canceledTurnWarnings?: readonly number[];
+  readonly unassociatedStopWarning?: boolean;
   readonly stopTurnState?: 'stopping' | 'stopped';
   readonly stopTurnWarning?: boolean;
   readonly stopTurnTargetSeq?: number;

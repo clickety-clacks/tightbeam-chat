@@ -4316,7 +4316,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           : caption ? <WorkingStateCaption caption={caption} turnSeq={state.activeTurn?.turn.seq ?? 0}
             onStop={runtime.stopTurn ? () => { void runtime.stopTurn!(); } : undefined} />
           : state.stopTurnState === 'stopped' && <div className="tb-chat-active-caption tb-chat-caption" role="status">Stopped</div>}
-        {state.stopTurnWarning && <div className="tb-chat-caption tb-chat-caption-caution" role="status">Turn stopped. The external tool or process may still be running.</div>}
+        {(state.stopTurnWarning || state.unassociatedStopWarning) && <div className="tb-chat-caption tb-chat-caption-caution" role="status">Turn stopped. The external tool or process may still be running.</div>}
         {state.stopTurnError && <div className="tb-chat-caption tb-chat-caption-danger" role="alert">{state.stopTurnError}</div>}
         {state.status === 'ready' && !state.conversationError && !state.sessionNotFound &&
           bubbles.length === 0 && localSends.length === 0 && !decisions?.rows.length &&

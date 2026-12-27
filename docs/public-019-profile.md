@@ -36,5 +36,8 @@ The lasting Turn stopped line uses canonical canceled turn records and their
 message/reply links, rather than assigning the outcome to whichever prompt is
 currently active. The runtime retains live canceled records and paginates canonical turn history
 independently of the optional turn-event feed, restoring stopped markers after a
-reconnect and when older transcript pages load. Transient stop feedback clears
-when subsequent work starts; known external-stop warnings stay with their canceled turn. No gateway deployment is required.
+reconnect. Restored records remain available as older transcript pages load;
+those pages display independently of the optional history read. Transient stop feedback clears
+when subsequent work starts. A warning is attached to a canceled turn only when
+a matching live lifecycle observation establishes its association; otherwise it
+remains visible without attributing it to an arbitrary historical reply. No gateway deployment is required.
