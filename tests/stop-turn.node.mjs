@@ -454,6 +454,35 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     assert.equal(posts.length, 5);
     assert.equal(posts[4].params.content, 'Keep the attached plan.');
     assert.deepEqual(posts[4].params.attachments, [{ assetId: 'asset-plan', filename: 'plan.txt', mimeType: 'text/plain', size: 4 }]);
+    // Normal enqueue: member upsert and a queued turn do not mean work has begun.
+    publish({ type: 'change', schemaVersion: 2, class: 'turn.started', resource: 'turns',
+      op: 'upsert', refs: { sessionKey, turnSeq: 46 }, payload: { ...turn, seq: 46,
+        status: 'running', triggerSource: 'batch', batchMemberCount: 1 } });
+    await composer.fill('Queue the follow-up normally.');
+    await send.click();
+    await queue.click();
+    await tab.getByText('Queued', { exact: true }).waitFor();
+    await tab.waitForFunction(() => document.querySelector('textarea').value === '');
+    assert.equal(posts.length, 6);
+    const normalQueued = { ...queuedMessage, id: 'posted-6', seq: 108, rowVersion: 1, turnSeq: null,
+      content: posts[5].params.content, clientMessageId: posts[5].params.clientMessageId,
+      deviceId: posts[5].params.deviceId };
+    messages.push(normalQueued);
+    publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
+      op: 'upsert', refs: { sessionKey, messageId: normalQueued.id }, payload: normalQueued });
+    normalQueued.turnSeq = 47;
+    normalQueued.rowVersion = 2;
+    publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
+      op: 'upsert', refs: { sessionKey, messageId: normalQueued.id }, payload: normalQueued });
+    publish({ type: 'change', schemaVersion: 2, class: 'turn.queued', resource: 'turns',
+      op: 'upsert', refs: { sessionKey, turnSeq: 47 }, payload: { ...turn, seq: 47,
+        status: 'queued', messageId: 'another-carrier', rowVersion: 1 } });
+    await tab.getByText('Queued', { exact: true }).waitFor();
+    publish({ type: 'change', schemaVersion: 2, class: 'turn.started', resource: 'turns',
+      op: 'upsert', refs: { sessionKey, turnSeq: 47 }, payload: { ...turn, seq: 47,
+        status: 'running', messageId: 'another-carrier', rowVersion: 2, startedAt: raisedAt + 109,
+        triggerSource: 'batch', batchMemberCount: 1 } });
+    await tab.getByText('Queued', { exact: true }).waitFor({ state: 'hidden' });
     // Reopen with canceled turn 41 behind a full latest page, and no optional event feed.
     restored = true;
     await tab.reload();
