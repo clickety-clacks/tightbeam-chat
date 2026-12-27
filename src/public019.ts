@@ -1468,6 +1468,39 @@ export function createPublic019Transport(config: Public019Config): { transport: 
         signal.removeEventListener('abort', relayAbort);
       }
     },
+    async readTurns(sessionKey, signal) {
+      const turns: CanonicalTurn[] = [];
+      const seen = new Set<string>();
+      let before: string | undefined;
+      while (true) {
+        const query = new URLSearchParams({ limit: '50' });
+        if (before) query.set('before', before);
+        else query.set('tail', 'true');
+        const body = await get(`/api/sessions/${encodeURIComponent(sessionKey)}/turns?${query}`, signal);
+        if (!Array.isArray(body.items)) throw new Error('Invalid turn history.');
+        turns.push(...body.items.map(row => decodePublic019Turn(row, sessionKey)));
+        const page = record(body.page);
+        if (page.hasMoreBefore === false) break;
+        const cursor = optionalString(page, 'oldestCursor');
+        if (!cursor || seen.has(cursor)) throw new Error('Invalid turn history cursor.');
+        seen.add(cursor);
+        before = cursor;
+      }
+      return turns;
+    },
+    async cancelTurn(sessionKey, signal) {
+      const response = await config.host.fetch(`${baseUrl}/agent/dispatch`, {
+        method: 'POST', signal, cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ verb: 'cancel', sessionKey, asUser: config.host.currentIdentity().principalKey, params: {} }),
+      });
+      if (!response.ok) throw new Error('The turn could not be stopped. Try again.');
+      const body = record(await response.json());
+      const result = record(body.result);
+      if (result.ok !== true) throw new Error(typeof result.message === 'string' ? result.message : 'The turn could not be stopped.');
+      // ACP cancellation is a notification, not acknowledgement that external work ended.
+      return { externalStopUnconfirmed: result.diagnostic != null };
+    },
     async sendHuman(submission: HumanSubmission, signal: AbortSignal, onSubmitted?: () => void): Promise<HumanSendResult> {
       const submittingIdentity = config.host.currentIdentity();
       if (!submission.clientMessageId.startsWith('c_')) {

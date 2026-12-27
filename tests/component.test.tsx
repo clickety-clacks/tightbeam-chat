@@ -2223,7 +2223,9 @@ describe('conversation surface', () => {
     show({ triggerSource: 'batch', batchMemberCount: 1 });
     expect(screen.getByRole('status', { name: 'Active turn: Replying to you' })).toBeTruthy();
     show({ triggerSource: 'batch', batchMemberCount: 1, messageId: 'unloaded' }, []);
-    expect(screen.queryByRole('status', { name: /^Active turn:/ })).toBeNull();
+    expect(screen.getByRole('status', { name: 'Active turn: Other activity' })).toBeTruthy();
+    show({ triggerSource: 'batch', batchMemberCount: undefined, messageId: 'unloaded' }, []);
+    expect(screen.getByRole('status', { name: 'Active turn: Processing message batch' })).toBeTruthy();
     for (const triggerSource of ['agent', 'process', 'other', undefined] as const) {
       show({ triggerSource });
       expect(screen.getByRole('status', { name: 'Active turn: Other activity' })).toBeTruthy();

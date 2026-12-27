@@ -1822,3 +1822,20 @@ body {
     }
   }
 }
+
+/* A small stop glyph with a full touch target beside the active caption. */
+.tb-chat-active-caption, .tb-chat-active-caption > .tb-chat-caption-body { overflow: visible; align-items: center; }
+.tb-chat-stop-turn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 2.75rem; height: 2.75rem; margin: -.75rem -.6875rem;
+  padding: 0; border: 0; background: none; color: inherit; cursor: pointer;
+}
+.tb-chat-stop-turn svg {
+  width: 1.375rem; height: 1.375rem; border-radius: 50%;
+  stroke: currentColor; stroke-width: 2.15; fill: none;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.tb-chat-stop-turn:focus-visible { outline: 2px solid var(--tb-chat-accent); outline-offset: 2px; }
+@media (hover: hover) {
+  .tb-chat-stop-turn:hover svg { color: var(--tb-chat-danger); background: color-mix(in srgb, currentColor 18%, transparent); }
+}

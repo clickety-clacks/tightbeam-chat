@@ -1149,19 +1149,18 @@ type ActiveIcon = 'person' | 'batch' | 'chat' | 'gear';
 function activeCaption(provenance?: TurnProvenance): { icon: ActiveIcon; text: string } | undefined {
   if (!provenance || provenance.turn.status !== 'running') return undefined;
   if (provenance.batchCount !== undefined && provenance.batchCount > 1) return { icon: 'batch', text: 'Processing message batch' };
-  if (provenance.turn.triggerSource === 'batch' && provenance.batchCount !== 1) return undefined;
+  if (provenance.turn.triggerSource === 'batch' && provenance.batchCount !== 1) return { icon: 'batch', text: 'Processing message batch' };
   const kind = provenance.sourceKind;
   if (kind === 'human') return { icon: 'person', text: 'Replying to you' };
   if (kind === 'agent') {
     if (provenance.sourceDisplayName) return { icon: 'chat', text: provenance.sourceDisplayName };
-    return provenance.batchCount !== undefined ? undefined : { icon: 'gear', text: 'Other activity' };
+    return { icon: 'gear', text: 'Other activity' };
   }
   if (kind === 'substrate') {
     const messageType = provenance.sourceMessageType?.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[._-]+/g, ' ').trim();
     if (messageType) return { icon: 'gear', text: messageType };
-    return provenance.batchCount !== undefined ? undefined : { icon: 'gear', text: 'Other activity' };
+    return { icon: 'gear', text: 'Other activity' };
   }
-  if (provenance.batchCount !== undefined) return undefined;
   return { icon: 'gear', text: 'Other activity' };
 }
 
@@ -1186,7 +1185,8 @@ function ActiveTurnIcon({ icon }: { readonly icon: ActiveIcon }) {
   return <span aria-hidden="true">{icon === 'batch' ? '▣' : '⚙'}</span>;
 }
 
-function WorkingStateCaption({ caption, turnSeq }: {
+function WorkingStateCaption({ caption, turnSeq, onStop }: {
+  readonly onStop?: () => void;
   readonly caption: { readonly icon: ActiveIcon; readonly text: string };
   readonly turnSeq: number;
 }) {
@@ -1220,7 +1220,7 @@ function WorkingStateCaption({ caption, turnSeq }: {
   return <div ref={element} className="tb-chat-active-caption tb-chat-caption tb-chat-caption-neutral" role="status"
     aria-label={`Active turn: ${formatVisibleIds(caption.text)}`}>
     <span className="tb-chat-caption-body"><span className="tb-chat-active-caption-icon"><ActiveTurnIcon icon={caption.icon} /></span>
-      <span>{formatVisibleIds(caption.text)}</span></span>
+      <span>{formatVisibleIds(caption.text)}</span>{onStop && <button type="button" className="tb-chat-stop-turn" aria-label="Stop turn" title="Stop turn" onClick={onStop}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" /></svg></button>}</span>
   </div>;
 }
 
@@ -3109,7 +3109,11 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     if (host.ready) hostBridge?.reportLinks(projection.messages
       .filter(message => message.side === 'agent').map(message => message.source));
   }, [hostBridge, host.ready, projection]);
-  const caption = state.activityTurnStateAvailable === true ? activeCaption(state.activeTurn) : undefined;
+  const stoppedCurrent = state.stopTurnState === 'stopped' &&
+    state.activeTurn?.turn.seq === state.stopTurnTargetSeq;
+  const caption = stoppedCurrent ? undefined : activeCaption(state.activeTurn) ??
+    (state.session?.activity === 'running' && state.stopTurnState !== 'stopped'
+      ? { icon: 'gear' as const, text: 'Other activity' } : undefined);
   const visibleSendIdentities = useMemo(() => new Set(bubbles.flatMap((bubble) => {
     const identity = bubble.derived ? undefined : canonicalSendIdentity(bubble.record);
     return identity ? [identity] : [];
@@ -4063,6 +4067,18 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         prompt.scrollKey === next.scrollKey && prompt.targetId === next.targetId;
     }) ? previousList : nextScrollPinnedPromptList;
   stableScrollPinnedPromptList.current = scrollPinnedPromptList;
+  const stoppedAfter = useMemo(() => {
+    const marks = new Map<string, number>();
+    for (const turn of state.canceledTurns ?? []) {
+      const candidates = timeline.filter((item): item is Extract<TimelineItem, { kind: 'bubble' }> =>
+        item.kind === 'bubble' && (item.bubble.record.turnSeq === turn.seq ||
+          (!!turn.messageId && (item.bubble.record.id === turn.messageId ||
+            item.bubble.record.replyToMessageId === turn.messageId))));
+      const last = candidates.at(-1);
+      if (last) marks.set(last.bubble.key, turn.seq);
+    }
+    return marks;
+  }, [timeline, state.canceledTurns]);
   const renderItem = useCallback((item: TimelineItem) => {
         if (item.kind === 'decision-request' && decisions) {
           return <DecisionRequestCard key={item.request.id} request={item.request} agentName={agentName}
@@ -4135,7 +4151,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           const canEditResend = failedOwnPrompt && (host.composerHidden
             ? host.restoreRequested && host.ready && bubble.record.sessionKey === state.sessionKey
             : Boolean(!bubble.record.attachments?.length || send?.attachmentItems?.length));
-          return <RecordRow key={bubble.key} bubble={withOmittedAttachments(bubble, send)} scrollKey={item.scrollKey}
+          return <Fragment key={bubble.key}><RecordRow bubble={withOmittedAttachments(bubble, send)} scrollKey={item.scrollKey}
             renderMessage={renderMessage} agentName={agentName} registerRow={reading.registerRow}
             readAttachment={runtime.readAttachment}
             preservePosition={preserveReadingPosition} reconcileLayout={reading.reconcileViewportLayout}
@@ -4143,7 +4159,10 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             promptTargetPrefix={promptTargetPrefix} longPromptClamp={clampOwnPrompts}
             onThumb={sendThumb} thumbsDisabled={state.status === 'unauthorized'}
             thumb={bubble.side === 'agent' ? thumbs.get(thumbTarget(bubble.record.id, bubbleText(bubble))) : undefined}
-            {...(modelChoice && bubble.key === modelChoiceKey ? { modelChoice } : {})} />;
+            {...(modelChoice && bubble.key === modelChoiceKey ? { modelChoice } : {})} />
+            {stoppedAfter.has(bubble.key) && <div className="tb-chat-caption tb-chat-caption-neutral" role="note"
+              data-stopped-turn={stoppedAfter.get(bubble.key)}><span>Turn stopped</span>{state.canceledTurnWarnings?.includes(stoppedAfter.get(bubble.key)!) &&
+                <span>. The external tool or process may still be running.</span>}</div>}</Fragment>;
         }
         const { send } = item;
         const time = localTimestamp(send.submittedAt);
@@ -4235,7 +4254,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
           </div>
         </article>;
-  }, [decisions, state.workItems, activityPlan.toolItems, expandedActivityRuns, expandedToolCalls, toggleActivityRun, setToolCallExpanded,
+  }, [stoppedAfter, state.canceledTurnWarnings, decisions, state.workItems, activityPlan.toolItems, expandedActivityRuns, expandedToolCalls, toggleActivityRun, setToolCallExpanded,
     revealingActivityItems, finishActivityReveal, reading.registerRow, reading.preserveVisiblePosition,
     reading.reconcileViewportLayout, preserveReadingPosition, expandRun,
     renderMessage, agentName, state.status, runtime, retryTranscript, restoreFailedMessage,
@@ -4293,7 +4312,12 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         <IndexedTimeline messages={transcript.index} tools={tools} pending={pending.index}
           skipToolCallIds={turnTimeline.toolCallIds} render={renderItem} />
         {pending.tail.map(renderItem)}
-        {caption && state.activeTurn && <WorkingStateCaption caption={caption} turnSeq={state.activeTurn.turn.seq} />}
+        {state.stopTurnState === 'stopping' ? <div className="tb-chat-active-caption tb-chat-caption" role="status">Stopping…</div>
+          : caption ? <WorkingStateCaption caption={caption} turnSeq={state.activeTurn?.turn.seq ?? 0}
+            onStop={runtime.stopTurn ? () => { void runtime.stopTurn!(); } : undefined} />
+          : state.stopTurnState === 'stopped' && <div className="tb-chat-active-caption tb-chat-caption" role="status">Stopped</div>}
+        {(state.stopTurnWarning || state.unassociatedStopWarning) && <div className="tb-chat-caption tb-chat-caption-caution" role="status">Turn stopped. The external tool or process may still be running.</div>}
+        {state.stopTurnError && <div className="tb-chat-caption tb-chat-caption-danger" role="alert">{state.stopTurnError}</div>}
         {state.status === 'ready' && !state.conversationError && !state.sessionNotFound &&
           bubbles.length === 0 && localSends.length === 0 && !decisions?.rows.length &&
           <p className="tb-chat-empty">No messages yet.</p>}

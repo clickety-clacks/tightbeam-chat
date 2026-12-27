@@ -366,6 +366,8 @@ class SessionRuntime implements ChatRuntime {
   readonly workItemPills?: ChatRuntime['workItemPills'];
   private recoveryRevision = 0;
   private readonly turns = new Map<number, CanonicalTurn>();
+  private readonly canceledTurnWarnings = new Set<number>();
+  private readonly stopAttempts = new Set<{ targetSeq?: number; canceledSeq?: number; externalUnconfirmed?: boolean }>();
   private readonly listeners = new Set<() => void>();
   private readonly identity: HostIdentity;
   private readonly rows = new Map<string, ConversationRecord>();
@@ -660,6 +662,17 @@ class SessionRuntime implements ChatRuntime {
         : undefined;
       next.provenanceAvailable = this.turns.size > 0;
     }
+    if (next.stopTurnState === 'stopped' &&
+        ((next.activeTurn && next.activeTurn.turn.seq !== next.stopTurnTargetSeq) ||
+          (patch.session?.activity === 'running' && patch.session.rowVersion !== this.state.session?.rowVersion))) {
+      next.stopTurnState = undefined;
+      next.stopTurnWarning = false;
+      next.stopTurnTargetSeq = undefined;
+    }
+    next.canceledTurns = Object.freeze([...this.turns.values()].filter(turn => turn.status === 'canceled'));
+    next.canceledTurnWarnings = Object.freeze([...this.canceledTurnWarnings]);
+    next.unassociatedStopWarning = [...this.stopAttempts].some(attempt =>
+      attempt.externalUnconfirmed === true && attempt.canceledSeq === undefined);
     this.state = Object.freeze(next);
     for (const listener of this.listeners) listener();
     if ('records' in patch) this.resolveActivitySenderNames(this.state.records);
@@ -940,6 +953,18 @@ class SessionRuntime implements ChatRuntime {
         this.markTurnEventsUnavailable(liveDuringRead.values());
       } else this.failTurnEvents(error, liveDuringRead.values(), !(error instanceof UnsupportedTargetError));
     }
+  }
+
+  private async restoreTurnHistory(): Promise<void> {
+    if (!this.transport.readTurns || !this.controller || this.disposed) return;
+    const generation = this.generation;
+    const signal = this.controller.signal;
+    try {
+      const turns = await this.transport.readTurns(this.sessionKey, signal);
+      if (!this.isCurrent(generation) || signal.aborted) return;
+      for (const turn of turns) this.putTurn(turn);
+      this.publish({ activeTurn: undefined });
+    } catch { /* Turn history is optional; transcript and live lifecycle stay available. */ }
   }
 
   private async olderTurnEvents(page: ConversationPage): Promise<void> {
@@ -1320,6 +1345,14 @@ class SessionRuntime implements ChatRuntime {
         const turn = notice.turn;
         this.activityTurnStateAvailable = true;
         this.putTurn(turn);
+        // Only live lifecycle observations can settle a stop attempt. A history
+        // scan can discover unrelated old cancellations while this request runs.
+        for (const attempt of this.stopAttempts) {
+          if (turn.status === 'canceled' && attempt.targetSeq === turn.seq) {
+            attempt.canceledSeq = turn.seq;
+            if (attempt.externalUnconfirmed) this.canceledTurnWarnings.add(turn.seq);
+          }
+        }
         if (!this.initializing) this.publish({ ...this.activityStatePatch(), activeTurn: undefined });
         return false;
       }
@@ -2089,8 +2122,9 @@ class SessionRuntime implements ChatRuntime {
         activity = this.refreshRecordEventHistory();
       }
       const tools = this.startTools();
+      const turnHistory = this.restoreTurnHistory();
       const turns = this.startTurnEvents();
-      historyReads?.push(tools, turns);
+      historyReads?.push(tools, turnHistory, turns);
       if (activity) historyReads?.push(activity);
       for (const send of sends) {
         if (send.reconciled) this.notifyHostSend(send.clientMessageId, { kind: 'reconciled' });
@@ -2536,6 +2570,35 @@ class SessionRuntime implements ChatRuntime {
       this.notifyHostSend(id, { kind: 'uncertain', reason: 'retry-unavailable' });
     } finally {
       if (this.sendControllers.get(id) === controller) this.sendControllers.delete(id);
+    }
+  };
+
+  stopTurn = async (): Promise<void> => {
+    if (this.state.stopTurnState === 'stopping' || this.disposed) return;
+    if (!this.transport.cancelTurn) {
+      this.publish({ stopTurnError: 'Stopping turns is unavailable on this connection.' });
+      return;
+    }
+    const generation = this.generation;
+    const targetSeq = this.state.activeTurn?.turn.seq;
+    const attempt = { targetSeq } as { targetSeq?: number; canceledSeq?: number; externalUnconfirmed?: boolean };
+    this.stopAttempts.add(attempt);
+    const sessionVersion = this.state.session?.rowVersion;
+    this.publish({ stopTurnState: 'stopping', stopTurnError: undefined, stopTurnWarning: false, stopTurnTargetSeq: this.state.activeTurn?.turn.seq });
+    try {
+      const result = await this.transport.cancelTurn(this.sessionKey, this.controller!.signal);
+      if (!this.isCurrent(generation)) return;
+      attempt.externalUnconfirmed = result.externalStopUnconfirmed;
+      if (result.externalStopUnconfirmed) {
+        if (attempt.canceledSeq !== undefined) this.canceledTurnWarnings.add(attempt.canceledSeq);
+      }
+      const subsequent = (this.state.activeTurn && this.state.activeTurn.turn.seq !== targetSeq) ||
+        (this.state.session?.activity === 'running' && this.state.session.rowVersion !== sessionVersion);
+      this.publish({ stopTurnState: subsequent ? undefined : 'stopped',
+        stopTurnWarning: subsequent ? false : result.externalStopUnconfirmed });
+    } catch (error) {
+      if (!this.isCurrent(generation)) return;
+      this.publish({ stopTurnState: undefined, stopTurnError: error instanceof Error ? error.message : 'The turn could not be stopped.' });
     }
   };
 

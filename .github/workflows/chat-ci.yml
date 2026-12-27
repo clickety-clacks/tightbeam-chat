@@ -25,6 +25,14 @@ jobs:
       - run: npm run test:release-watch
       - run: npm run build
       - run: npm run build:chat-server
+      - name: Install Chromium journey tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser-tools" --no-audit --no-fund playwright@1.66.1 ws@8.23.4
+          "$RUNNER_TEMP/browser-tools/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Stop-turn Chromium journey
+        run: node --test tests/stop-turn.node.mjs
+        env:
+          CHAT_REPLAY_TOOLS: ${{ runner.temp }}/browser-tools
 
   install-without-api:
     # Installs a real published release from github.com with api.github.com blocked, as on a network
