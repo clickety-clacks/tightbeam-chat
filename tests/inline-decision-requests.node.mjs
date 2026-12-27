@@ -246,7 +246,8 @@ test('answers inline decision requests and follows Firehose updates in the open 
     // Reading later messages is deliberate even while Other retains focus.
     const transcriptBox = conversation.locator('xpath=ancestor-or-self::*[contains(concat(" ", normalize-space(@class), " "), " tb-chat-viewport ")][1]');
     const beforeWheel = await transcriptBox.evaluate(element => element.scrollTop);
-    await conversation.hover();
+    const wheelTarget = await transcriptBox.boundingBox();
+    await tab.mouse.move(wheelTarget.x + 10, wheelTarget.y + 10);
     await tab.mouse.wheel(0, 250);
     await tab.waitForTimeout(250);
     const afterWheel = await transcriptBox.evaluate(element => element.scrollTop);
