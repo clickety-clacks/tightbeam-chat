@@ -1153,7 +1153,9 @@ export function projectSessionStatus(value) {
     })
     : undefined;
   return {
-    ...(plainObject(value.capabilities) ? { capabilities: { steerCurrentRun: plainObject(value.capabilities.steerCurrentRun) ? { supported: value.capabilities.steerCurrentRun.supported === true, attachmentsSupported: value.capabilities.steerCurrentRun.attachmentsSupported === true } : {} } } : {}),
+    ...(plainObject(value.capabilities) && plainObject(value.capabilities.steerCurrentRun)
+      ? { capabilities: { steerCurrentRun: { supported: value.capabilities.steerCurrentRun.supported === true,
+        attachmentsSupported: value.capabilities.steerCurrentRun.attachmentsSupported === true } } } : {}),
     ...(plainObject(value.run) ? { run: { turnSeq: Number.isSafeInteger(value.run.turnSeq) ? value.run.turnSeq : null } } : {}),
     lastTurnError: typeof value.lastTurnError === 'string' ? value.lastTurnError : null,
     harness: text('harness'),
