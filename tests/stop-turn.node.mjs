@@ -42,6 +42,8 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
   let heldCancel, receivedCancel;
   const cancelReceived = new Promise(resolve => { receivedCancel = resolve; });
   const turn = { seq: 41, sessionKey, origin: 'user:' + principalKey, status: 'running', rowVersion: 1 };
+  const canonicalTurns = new Map([[41, turn]]);
+  let fixtureSession = { sessionKey, rowVersion: 1, displayName: agentName, mechanicalStatus: 'running', state: 'active' };
   const messages = [
     ...Array.from({ length: 24 }, (_, index) => ({ id: `filler-${index}`, seq: index + 10, role: 'user',
       sender: 'user:' + principalKey, content: `Planning background ${index}. More background for the conversation page.` })),
@@ -54,7 +56,11 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     try {
       const url = new URL(incoming.url, 'http://fixture.invalid'), p = url.pathname;
       requests.push({ method: incoming.method, path: incoming.url });
-      if (!restored && p.endsWith('/turns')) { initialTurnReads++; heldHistory = response; return; }
+      if (!restored && p.endsWith('/turns')) {
+        initialTurnReads++;
+        if (initialTurnReads === 1) { heldHistory = response; return; }
+        return json(response, { schemaVersion: 1, resource: 'turns', items: [...canonicalTurns.values()], page });
+      }
       if (restored && p.endsWith('/turns')) {
         const older = url.searchParams.get('before');
         if (older) { assert.equal(older, 'turn-100'); olderTurnReads++; }
@@ -92,18 +98,30 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
         });
       }
       if (p === '/api/sessions/' + encodeURIComponent(sessionKey)) return json(response, {
-        schemaVersion: 1, resource: 'sessions', item: {
-          sessionKey, rowVersion: 1, displayName: agentName, mechanicalStatus: 'running', state: 'active',
-        },
+        schemaVersion: 1, resource: 'sessions', item: fixtureSession,
       });
       return json(response, {}, 404);
     } catch (error) { errors.push(String(error)); json(response, {}, 500); }
   });
   const firehose = new WebSocketServer({ server: gateway, path: '/ws/changes' });
   const subscribers = [];
-  firehose.on('connection', socket => socket.on('message', raw => {
+  let socketNumber = 0;
+  function publish(frame) {
+    if (frame.resource === 'turns') canonicalTurns.set(frame.payload.seq, frame.payload);
+    if (frame.resource === 'sessions') fixtureSession = frame.payload;
+    const sent = new Set();
+    for (const row of subscribers) if (row.id === `chat:${sessionKey}` && row.socket.readyState === 1 && !sent.has(row.socket)) {
+      sent.add(row.socket);
+      const outgoing = { ...frame, seq: ++row.socket.fixtureSequence, subscriptionId: row.id };
+      frames.push({ direction: 'out', socket: row.socket.fixtureId, ...outgoing });
+      row.socket.send(JSON.stringify(outgoing));
+    }
+  }
+  firehose.on('connection', socket => {
+    socket.fixtureId = ++socketNumber; socket.fixtureSequence = 0;
+    socket.on('message', raw => {
     const frame = JSON.parse(raw.toString());
-    frames.push(frame);
+    frames.push({ direction: 'in', socket: socket.fixtureId, ...frame });
     if (frame.type === 'auth') socket.send(JSON.stringify({ type: 'auth_result', success: true,
       userId: principalKey, sessionKey }));
     if (frame.type === 'subscribe') {
@@ -115,7 +133,8 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
       subscribers.push({ socket, id: frame.subscriptionId });
       socket.send(JSON.stringify({ type: 'subscription_ready', subscriptionId: frame.subscriptionId }));
     }
-  }));
+    });
+  });
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-stop-'));
   let chat, browser, reservation, tab;
   try {
@@ -156,32 +175,34 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await tab.getByText('Stopped', { exact: true }).waitFor();
     await tab.getByText('Turn stopped. The external tool or process may still be running.', { exact: true }).waitFor();
     assert.ok(heldHistory, 'Initial optional turn-history request remains held during cancellation');
+    canonicalTurns.set(9, { ...turn, seq: 9, status: 'canceled' });
+    canonicalTurns.set(10, { ...turn, seq: 10, status: 'canceled' });
     json(heldHistory, { schemaVersion: 1, resource: 'turns',
       items: [{ ...turn, seq: 9, status: 'canceled' }, { ...turn, seq: 10, status: 'canceled' }, turn], page });
     await tab.locator('[data-stopped-turn="10"]').waitFor();
     await tab.locator('[data-stopped-turn="9"]').waitFor({ state: 'attached' });
     assert.doesNotMatch(await tab.locator('[data-stopped-turn="10"]').innerText(), /external tool|process/);
-    for (const row of subscribers) if (row.id === `chat:${sessionKey}`) row.socket.send(JSON.stringify({
-      type: 'change', schemaVersion: 2, seq: 1, subscriptionId: row.id, class: 'turn.ended',
+    publish({
+      type: 'change', schemaVersion: 2, seq: 1, class: 'turn.ended',
       resource: 'turns', op: 'upsert', refs: { sessionKey, turnSeq: 41 },
       payload: { ...turn, status: 'canceled', rowVersion: 2 },
-    }));
+    });
     const trace = tab.locator('[data-stopped-turn="41"]');
     await trace.getByText('Turn stopped', { exact: true }).waitFor();
     assert.ok(await trace.evaluate(node => node.previousElementSibling.textContent.includes('An interrupted plan.')));
     // A later running session notice may arrive without a turn record/provenance.
-    for (const row of subscribers) if (row.id === `chat:${sessionKey}`) row.socket.send(JSON.stringify({
-      type: 'change', schemaVersion: 2, seq: 2, subscriptionId: row.id, class: 'session.changed',
+    publish({
+      type: 'change', schemaVersion: 2, seq: 2, class: 'session.changed',
       resource: 'sessions', op: 'upsert', refs: { sessionKey }, payload: {
         sessionKey, rowVersion: 2, displayName: agentName, mechanicalStatus: 'idle', state: 'active',
       },
-    }));
-    for (const row of subscribers) if (row.id === `chat:${sessionKey}`) row.socket.send(JSON.stringify({
-      type: 'change', schemaVersion: 2, seq: 3, subscriptionId: row.id, class: 'session.changed',
+    });
+    publish({
+      type: 'change', schemaVersion: 2, seq: 3, class: 'session.changed',
       resource: 'sessions', op: 'upsert', refs: { sessionKey }, payload: {
         sessionKey, rowVersion: 3, displayName: agentName, mechanicalStatus: 'running', state: 'active',
       },
-    }));
+    });
     await tab.getByRole('status', { name: 'Active turn: Other activity', exact: true }).waitFor();
     assert.equal(await tab.getByText('Stopped', { exact: true }).count(), 0);
     await tab.getByRole('button', { name: 'Stop turn', exact: true }).waitFor();
@@ -190,11 +211,11 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     assert.equal(await composer.inputValue(), 'Continue with a different plan.');
     assert.equal(await trace.count(), 1);
     // Stop B has a known turn; warning A was unassociated because its metadata was held.
-    for (const row of subscribers) if (row.id === `chat:${sessionKey}`) row.socket.send(JSON.stringify({
-      type: 'change', schemaVersion: 2, seq: 4, subscriptionId: row.id, class: 'turn.started',
+    publish({
+      type: 'change', schemaVersion: 2, seq: 4, class: 'turn.started',
       resource: 'turns', op: 'upsert', refs: { sessionKey, turnSeq: 43 },
       payload: { ...turn, seq: 43, status: 'running', rowVersion: 1, triggerSource: 'batch', batchMemberCount: 2 },
-    }));
+    });
     await tab.getByRole('status', { name: 'Active turn: Processing message batch', exact: true }).waitFor();
     const secondReceived = new Promise(resolve => { receivedCancel = resolve; });
     await tab.getByRole('button', { name: 'Stop turn', exact: true }).click();
@@ -202,11 +223,11 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     assert.equal(cancellations.length, 2);
     json(heldCancel, { result: { ok: true, diagnostic: 'External process termination is unconfirmed.' } });
     await tab.getByText('Stopped', { exact: true }).waitFor();
-    for (const row of subscribers) if (row.id === `chat:${sessionKey}`) row.socket.send(JSON.stringify({
-      type: 'change', schemaVersion: 2, seq: 5, subscriptionId: row.id, class: 'turn.ended',
+    publish({
+      type: 'change', schemaVersion: 2, seq: 5, class: 'turn.ended',
       resource: 'turns', op: 'upsert', refs: { sessionKey, turnSeq: 43 },
       payload: { ...turn, seq: 43, status: 'canceled', rowVersion: 2 },
-    }));
+    });
     const secondTrace = tab.locator('[data-stopped-turn="43"]');
     await secondTrace.waitFor({ state: 'attached' });
     await secondTrace.getByText(/The external tool or process may still be running/).waitFor();
