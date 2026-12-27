@@ -38,6 +38,8 @@ function json(response, payload, status = 200) {
 
 test('stops a running turn and keeps its trace under the interrupted reply', { timeout: 60_000 }, async () => {
   const errors = [], cancellations = [], requests = [], frames = [], posts = [], steers = [];
+  let receivedAttachmentPost;
+  const attachmentPosted = new Promise(resolve => { receivedAttachmentPost = resolve; });
   let steeringEnabled = false, attachmentSteeringEnabled = true, steerOutcome = 'accepted';
   let restored = false, olderTurnReads = 0, refusedEventFeeds = 0, heldHistory, initialTurnReads = 0;
   let heldCancel, receivedCancel, eventRefused;
@@ -123,6 +125,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
         if (command.verb === 'read-marker-set') return json(response, { result: { ok: true } });
         if (command.verb === 'post') {
           posts.push(command);
+          if (command.params.attachments?.length) receivedAttachmentPost();
           return json(response, { result: { outcome: 'recorded', sessionKey,
             deviceId: command.params.deviceId, clientMessageId: command.params.clientMessageId,
             messageId: `posted-${posts.length}`, turnSeq: null } });
@@ -455,6 +458,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await tab.waitForFunction(() => document.querySelector('textarea').value === '');
     assert.equal(steers.length, 3, 'Unsupported attachment steering never sends a partial steer');
     assert.equal(cancellations.length, 5);
+    await attachmentPosted;
     assert.equal(posts.length, 5);
     assert.equal(posts[4].params.content, 'Keep the attached plan.');
     assert.deepEqual(posts[4].params.attachments, [{ assetId: 'asset-plan', filename: 'plan.txt', mimeType: 'text/plain', size: 4 }]);
