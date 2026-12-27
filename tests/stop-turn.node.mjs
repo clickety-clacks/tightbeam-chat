@@ -331,6 +331,9 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
       new URL(request.path, 'http://fixture.invalid').pathname.endsWith('/messages/' + id)),
       'Claim refreshes each queued message linkage through detail readback');
     assert.equal(await trace.count(), 1);
+    publish({ type: 'change', schemaVersion: 2, class: 'turn.ended', resource: 'turns',
+      op: 'upsert', refs: { sessionKey, turnSeq: 42 }, payload: { ...turn, seq: 42,
+        status: 'delivered', rowVersion: 2 } });
     // Stop B has a known turn; warning A was unassociated because its metadata was held.
     publish({
       type: 'change', schemaVersion: 2, seq: 4, class: 'turn.started',
@@ -357,6 +360,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     // Idle send stays direct; an older gateway's steering choice is explicit stop-then-send.
     publish({ type: 'change', schemaVersion: 2, class: 'session.changed', resource: 'sessions',
       op: 'upsert', refs: { sessionKey }, payload: { ...fixtureSession, rowVersion: 4, mechanicalStatus: 'idle' } });
+    await tab.waitForFunction(() => !document.querySelector('[aria-label="Send message"]').hasAttribute('aria-haspopup'));
     await composer.fill('An idle follow-up.');
     await send.click();
     await tab.getByText('An idle follow-up.', { exact: true }).waitFor();
