@@ -119,6 +119,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
   }
   firehose.on('connection', socket => {
     socket.fixtureId = ++socketNumber; socket.fixtureSequence = 0;
+    socket.on('close', (code, reason) => frames.push({ socket: socket.fixtureId, direction: 'close', code, reason: String(reason) }));
     socket.on('message', raw => {
     const frame = JSON.parse(raw.toString());
     frames.push({ direction: 'in', socket: socket.fixtureId, ...frame });
@@ -153,6 +154,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     tab = await browser.newPage({ viewport: { width: 390, height: 850 } });
     tab.setDefaultTimeout(8000);
     tab.on('pageerror', error => errors.push(String(error)));
+    tab.on('console', message => { if (message.type() === 'warning' || message.type() === 'error') console.error('Browser console:', message.text()); });
     await tab.goto(origin);
     await tab.getByText('An interrupted plan.', { exact: true }).waitFor();
     const notes = tab.getByRole('button', { name: "Close What's new", exact: true });
@@ -244,6 +246,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     assert.deepEqual(errors, []);
   } catch (error) {
     console.error('Rendered conversation:', await tab?.locator('body').innerText());
+    console.error('History details:', await tab?.locator('.tb-chat-notice-details').allTextContents());
     console.error('Fixture errors:', errors);
     console.error('Requests:', requests);
     console.error('Frames:', frames);
