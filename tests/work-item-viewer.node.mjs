@@ -592,6 +592,12 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await until(async () => (await results.count()) === 2, 'the latest page of matches');
       assert.deepEqual(await shown(), [LEGACY, FOUND].sort());
       assert.equal(await focused(), 'Search work items', 'focus stays in the search field while results arrive');
+      // Tab and Shift+Tab cycle within the open search; focus never reaches the page behind it.
+      for (const key of [...Array(8).fill('Tab'), ...Array(8).fill('Shift+Tab')]) {
+        await tab.keyboard.press(key);
+        assert.ok(await finder.evaluate(dialog => dialog.contains(document.activeElement)), `${key} keeps focus in search`);
+      }
+      await field.focus();
       const olderReads = () => gw.requests.filter(row => row.path.includes('q=sample') && row.path.includes('before='))
         .map(row => new URL(row.path, 'http://fixture.invalid').searchParams.get('before'));
       gw.controls.failOlderSearch = 1;
@@ -635,6 +641,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       gw.update(PLAN, () => ({}));
       await until(async () => (await tab.locator('.tb-chat-plan').count()) === 0 &&
         !(await tab.locator('body').innerText()).includes('Reviewed clean'), 'embedded viewer clears an unavailable item');
+      await viewer.getByText('This work item is no longer available.').waitFor();
       await shot(tab, 'privacy-embedded-cleared');
       gw.visible.add(PLAN);
       await context.close();
@@ -661,6 +668,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await new Promise(resolve => setTimeout(resolve, 1000));
       assert.equal(await standalone.locator('.tb-chat-plan').count(), 0, 'a late older answer does not bring the plan back');
       assert.ok(!(await standalone.locator('body').innerText()).includes('Reviewed clean'));
+      await page.getByText('This work item is no longer available.').waitFor();
       await shot(standalone, 'privacy-standalone-cleared');
       gw.controls.holdDetail = undefined;
       gw.visible.add(PLAN);
