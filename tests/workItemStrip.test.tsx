@@ -158,7 +158,8 @@ function chat(items: readonly WorkItemSummary[], options: {
   }) };
 }
 const strip = () => screen.findByRole('group', { name: 'Work items' });
-const pills = async () => within(await strip()).getAllByRole('button');
+/** The pills in the strip, without the search button that sits before the first one. */
+const pills = async () => within(await strip()).getAllByRole('button').filter(button => button.getAttribute('aria-label') !== 'Search work items');
 
 beforeEach(() => {
   Visible.all = [];
@@ -1045,7 +1046,8 @@ describe('pills for mentioned work items', () => {
     const run = chat(four(), { messages: { 120: `See ${uuid(2)}.` } });
     await waitFor(async () => expect(await order()).toEqual([2, 1, 3, 4]));
     const box = await scrollable();
-    if (use === 'focus') act(() => { (within(box).getAllByRole('button')[2] as HTMLElement).focus(); });
+    const third = (await pills())[2] as HTMLElement;
+    if (use === 'focus') act(() => { third.focus(); });
     if (use === 'press') fireEvent.pointerDown(box);
     if (use === 'scroll') fireEvent.scroll(box);
     await act(async () => { run.fixture.appendAssistant(`Now ${uuid(4)}.`); });

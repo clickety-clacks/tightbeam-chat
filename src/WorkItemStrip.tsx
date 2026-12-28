@@ -545,21 +545,11 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  // The plan is read with the item once on opening, and again whenever a newer version of
-  // the item is seen than the one its plan came from. Gateways without plans send none.
-  const planSource = pill && (!planSeen || pill.summary.rowVersion > planSeen.rowVersion) ? pill.summary : planSeen;
-  const plan = planSource?.plan;
-  const observedVersion = Math.max(state.status === 'ready' ? (liveView.data ?? state.data).item.rowVersion : -1, pill?.summary.rowVersion ?? -1);
-  const planAsked = useRef(-2);
-  useEffect(() => {
-    const have = planSource?.rowVersion ?? -1;
-    const wanted = Math.max(observedVersion, planSource ? have : -1);
-    if ((planSource && observedVersion <= have) || planAsked.current >= wanted) return;
-    planAsked.current = wanted;
-    const controller = new AbortController();
-    transport.readItem(id, controller.signal).then(summary => { if (summary) notePlan(summary); }, () => {});
-    return () => controller.abort();
-  }, [id, transport, notePlan, observedVersion, planSource]);
+  // The plan rides on every item read this dialog already makes: the pill, the sheet's own
+  // read and live item updates. The newest of them wins. Gateways without plans send none.
+  const sheetItem = state.status === 'ready' ? (liveView.data ?? state.data).item : undefined;
+  const plan = [pill?.summary, sheetItem, planSeen].reduce<WorkItemSummary | undefined>((best, row) =>
+    row && row.id === id && (!best || row.rowVersion > best.rowVersion) ? row : best, undefined)?.plan;
   const planKeys = planSessions(plan).filter(key => !names.get(key)).join('\n');
   const namesAsked = useRef(new Set<string>());
   useEffect(() => {
