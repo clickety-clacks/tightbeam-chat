@@ -174,3 +174,19 @@ The automated tests use controlled synthetic transports, source-shaped wire fram
 The example does not provide session discovery, token persistence, attachment upload/download, or token streaming. Attachment metadata remains readable. An ack confirms gateway acceptance, not completion of the agent's turn.
 
 All application source and fixture content here was authored for this repository. No T3 Code or production T3 Chat source, assets, or runtime were copied. Dependency/license details are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+When an agent is running a turn, Send opens a menu with **Steer Current Turn** and
+**Queue**. Queue uses the regular send path; its message shows **Queued** until
+typed turn provenance associates that message with a started turn. On connections
+without live steering (including gateways that omit the capability, and harnesses
+that cannot steer the complete attachment-bearing message), the first item explicitly says **Stop then send** and uses
+the existing stop operation before submitting. A failed stop leaves the draft in
+place. The stop control on the active reply caption continues to work independently.
+
+Live steering reads `capabilities.steerCurrentRun.supported`,
+`capabilities.steerCurrentRun.attachmentsSupported`, and `run.turnSeq` from session
+status, then posts `steer_current_run` to session control using the regular message
+identity and attachment references. A definite refusal restores text through the
+existing send recovery path. An unconfirmed result reads the canonical transcript;
+Check and retry on an unconfirmed steer performs readback without sending again.
+It never automatically stops the turn or queues an unconfirmed message.

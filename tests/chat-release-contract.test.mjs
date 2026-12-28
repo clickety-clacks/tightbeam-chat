@@ -37,7 +37,7 @@ describe('release contract', () => {
     const current = readChatContract(read, sources());
     expect(current.supportedVersions).toEqual(['0.1.17', '0.1.18']);
     expect(current.routes).toEqual([
-      '/__chat/agent/dispatch', '/__chat/api/tuner', '/__chat/api/tuner/changes', '/__chat/api/users', '/__chat/gateway/version',
+      '/__chat/agent/dispatch', '/__chat/api/session-control', '/__chat/api/tuner', '/__chat/api/tuner/changes', '/__chat/api/users', '/__chat/gateway/version',
       '/__chat/summaries', '/__chat/upload',
       '/__chat/version', '/__chat/ws/changes', '/__chat/ws/decision-changes', '/__chat/ws/work-changes',
     ]);

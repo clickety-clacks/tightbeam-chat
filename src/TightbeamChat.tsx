@@ -1246,8 +1246,9 @@ function StatusIcon({ state }: { state: RuntimeState }) {
 
 const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, registerRow, readAttachment, preservePosition,
   reconcileLayout, onRetryRender, onRestoreFailedMessage, canEditResend, scrollKey: scrollKeyOverride, promptTargetPrefix,
-  longPromptClamp, thumb, onThumb, thumbsDisabled, modelChoice }: {
+  longPromptClamp, thumb, onThumb, thumbsDisabled, modelChoice, queued }: {
   bubble: Bubble;
+  queued?: boolean;
   renderMessage?: TightbeamChatProps['renderMessage'];
   agentName: string;
   registerRow: (key: string, element: HTMLElement | null) => void;
@@ -1331,6 +1332,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     {/* A person's message carries its sender on the same line as the time, sender first. */}
     {bubble.side === 'human' ? <div className="tb-chat-bubble-meta">
       <span className="tb-chat-bubble-sender" aria-hidden="true">{formatVisibleIds(bubble.sender)}</span>
+      {queued && <span className="tb-chat-waiting" role="status">Queued</span>}
       <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
     </div> : !bubble.writing ? <div className="tb-chat-thumbs-line">
       <MessageThumbs thumb={thumb} disabled={thumbsDisabled} onThumb={answer => onThumb(bubble, answer)} />
@@ -1356,7 +1358,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     previous.onThumb === next.onThumb && previous.thumbsDisabled === next.thumbsDisabled &&
     previous.agentName === next.agentName && previous.registerRow === next.registerRow &&
     previous.preservePosition === next.preservePosition && previous.reconcileLayout === next.reconcileLayout &&
-    previous.scrollKey === next.scrollKey && previous.modelChoice === next.modelChoice;
+    previous.scrollKey === next.scrollKey && previous.modelChoice === next.modelChoice && previous.queued === next.queued;
 });
 
 /** The chooser's progress, kept per failed prompt so a remounted row cannot offer a sent choice again. */
@@ -1763,6 +1765,29 @@ const Composer = forwardRef<ComposerHandle, {
   const [acquisitionError, setAcquisitionError] = useState<ComposerIssue | null>(null);
   const [attachmentOptionsOpen, setAttachmentOptionsOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
+  const [sendOptionsOpen, setSendOptionsOpen] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
+  const [sendChoice, setSendChoice] = useState<'steer' | 'queue'>('queue');
+  const [steeringSupport, setSteeringSupport] = useState<{ supported: boolean; attachmentsSupported: boolean; turnSeq: number | null } | null>(null);
+  const steering = Boolean(runtime.steer && steeringSupport?.supported && steeringSupport.turnSeq !== null &&
+    (!attachments.length || steeringSupport.attachmentsSupported));
+  const submitLatest = useRef<() => void>(() => {});
+  const running = Boolean(state.activeTurn || state.session?.activity === 'running') && state.stopTurnState !== 'stopped';
+  useEffect(() => { if (!running) setSendOptionsOpen(false); }, [running]);
+  useEffect(() => {
+    let current = true;
+    setSteeringSupport(null);
+    if (running) void runtime.readSteeringSupport?.().then(value => { if (current) setSteeringSupport(value); }).catch(() => {});
+    return () => { current = false; };
+  }, [runtime, running, state.activeTurn?.turn.seq, attachments.length > 0]);
+  useEffect(() => {
+    if (!sendOptionsOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('.tb-chat-send-options, .tb-chat-send-button')) setSendOptionsOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [sendOptionsOpen]);
   const [cameraState, setCameraState] = useState<'closed' | 'opening' | 'ready' | 'failed'>('closed');
   const [cameraError, setCameraError] = useState<ComposerIssue | null>(null);
   const nativeContentSizing = useRef<boolean | null>(null);
@@ -2169,8 +2194,7 @@ const Composer = forwardRef<ComposerHandle, {
     }
   }, [recoverySnapshot, state.sends, updateDraft]);
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const submitMessage = (steerTurnSeq?: number) => {
     if (!draft.trim() && !attachments.length) return;
     if (attachments.some(item => item.preparationState !== 'ready')) return;
     if (!attachments.length && isSettingsCommand(draft)) {
@@ -2192,7 +2216,7 @@ const Composer = forwardRef<ComposerHandle, {
       if (!snapshot || snapshot.length !== attachments.length ||
           snapshot.some((item, index) => item !== attachments[index].input)) return;
       try {
-        sendId = sendAttachments.call(runtime, draft, snapshot);
+        sendId = steerTurnSeq !== undefined ? runtime.steer!(draft, steerTurnSeq, snapshot) : sendAttachments.call(runtime, draft, snapshot);
       } catch (error) {
         setAcquisitionError({ message: `Couldn't submit the attachments. Your draft is still here.`, detail: errorReason(error) });
         return;
@@ -2212,7 +2236,7 @@ const Composer = forwardRef<ComposerHandle, {
       updateDraft('');
     } else {
       try {
-        sendId = runtime.send(draft);
+        sendId = steerTurnSeq !== undefined ? runtime.steer!(draft, steerTurnSeq) : runtime.send(draft);
       } catch (error) {
         setAcquisitionError({ message: `Couldn't submit the message. Your draft is still here.`, detail: errorReason(error) });
         return;
@@ -2229,6 +2253,35 @@ const Composer = forwardRef<ComposerHandle, {
       setAcquisitionError(null);
       onSubmitted();
     }
+  };
+
+  submitLatest.current = () => submitMessage();
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (redirecting) return;
+    if (running && !isSettingsCommand(draft)) {
+      setAttachmentOptionsOpen(false);
+      setSendChoice('queue');
+      setSendOptionsOpen(open => !open);
+      return;
+    }
+    submitMessage();
+  };
+  const stopThenSend = async () => {
+    setSendOptionsOpen(false);
+    setRedirecting(true);
+    try {
+      if (!runtime.stopTurn) throw new Error('Stopping turns is unavailable on this connection.');
+      const stoppedSuccessfully = await runtime.stopTurn();
+      const stopped = runtime.getSnapshot();
+      if (stoppedSuccessfully === false || stopped.stopTurnError ||
+          (stoppedSuccessfully === undefined && stopped.stopTurnState !== 'stopped')) {
+        throw new Error(stopped.stopTurnError || 'The turn has not stopped. Try again.');
+      }
+      submitLatest.current();
+    } catch (error) {
+      setAcquisitionError({ message: "Couldn't stop and send. Your draft is still here.", detail: errorReason(error) });
+    } finally { setRedirecting(false); }
   };
 
   const pasteIntoDraft = (text: string) => {
@@ -2376,10 +2429,17 @@ const Composer = forwardRef<ComposerHandle, {
       <textarea ref={input} id={`${titleId}-input`} value={draft}
         onChange={(event) => {
           recoverySnapshot.editRevision++;
+          setSendOptionsOpen(false);
           updateDraft(event.target.value);
         }}
         onPaste={pasteClipboard}
         onKeyDown={(event) => {
+          if (event.key === 'Escape') { setSendOptionsOpen(false); return; }
+          if (sendOptionsOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+            event.preventDefault();
+            setSendChoice(choice => choice === 'queue' ? 'steer' : 'queue');
+            return;
+          }
           if (event.key !== 'Enter') return;
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
           if (event.shiftKey || event.ctrlKey) {
@@ -2397,10 +2457,17 @@ const Composer = forwardRef<ComposerHandle, {
           }
           if (event.altKey || event.metaKey) return;
           event.preventDefault();
-          sendControl.current?.click();
+          if (sendOptionsOpen) {
+            setSendOptionsOpen(false);
+            if (sendChoice === 'queue') submitMessage();
+            else if (steering) submitMessage(steeringSupport!.turnSeq!);
+            else void stopThenSend();
+          }
+          else sendControl.current?.click();
         }}
         rows={1}
         aria-label={`Message to ${agentName || 'the selected agent'}`} placeholder={modelText ? `${agentName} • ${modelText}` : agentName}
+        aria-activedescendant={sendOptionsOpen ? `${titleId}-send-${sendChoice}` : undefined}
         autoComplete="off" spellCheck />
       <span className="tb-chat-empty-title" aria-hidden="true">
         <span className="tb-chat-empty-name">{agentName}</span>
@@ -2442,8 +2509,25 @@ const Composer = forwardRef<ComposerHandle, {
           state.liveConnectionState === 'reconnecting' || state.liveConnectionState === 'disconnected') &&
           <button type="button" onClick={() => void runtime.rebuild({ restart: true })}>Reconnect</button>}
       </div>}
-      <button ref={sendControl} type="submit" className="tb-chat-send-button" aria-label="Send message"
-        disabled={!hasDraft || !attachmentsPrepared || (state.status === 'unauthorized' && !(draft && isSettingsCommand(draft) && !attachments.length))}>
+      {sendOptionsOpen && <div className="tb-chat-attachment-options tb-chat-send-options" id={`${titleId}-send-options`} role="menu" aria-label="The agent is working"
+        onKeyDown={event => {
+          if (event.key === 'Escape') { setSendOptionsOpen(false); sendControl.current?.focus(); }
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const buttons = Array.from(event.currentTarget.querySelectorAll('button'));
+            buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + 1) % buttons.length]?.focus();
+          }
+        }}>
+        <button type="button" id={`${titleId}-send-steer`} role="menuitem" data-on={sendChoice === 'steer' ? '' : undefined} onPointerDown={keepComposerFocus} onClick={() => { setSendOptionsOpen(false); if (steering) submitMessage(steeringSupport!.turnSeq!); else void stopThenSend(); }}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-5a5 5 0 0 1 5-5h9m0 0-4.5-4.5M19 10l-4.5 4.5" /></svg>
+          <span>Steer Current Turn {!steering && <small>Stop then send</small>}</span>
+        </button>
+        <button type="button" id={`${titleId}-send-queue`} role="menuitem" data-on={sendChoice === 'queue' ? '' : undefined} onPointerDown={keepComposerFocus} onClick={() => { setSendOptionsOpen(false); submitMessage(); }}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h8" /></svg>Queue
+        </button>
+      </div>}
+      <button ref={sendControl} type="submit" aria-controls={running ? `${titleId}-send-options` : undefined} aria-haspopup={running ? 'menu' : undefined} aria-expanded={running ? sendOptionsOpen : undefined} className="tb-chat-send-button" aria-label="Send message"
+        disabled={redirecting || !hasDraft || !attachmentsPrepared || (state.status === 'unauthorized' && !(draft && isSettingsCommand(draft) && !attachments.length))}>
         <span className="tb-chat-send-button-disc" aria-hidden="true" />
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0L6 11m6-6 6 6" /></svg>
       </button>
@@ -4185,6 +4269,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             ? host.restoreRequested && host.ready && bubble.record.sessionKey === state.sessionKey
             : Boolean(!bubble.record.attachments?.length || send?.attachmentItems?.length));
           return <Fragment key={bubble.key}><RecordRow bubble={withOmittedAttachments(bubble, send)} scrollKey={item.scrollKey}
+            queued={Boolean(send?.queued && !bubble.failureReason)}
             renderMessage={renderMessage} agentName={agentName} registerRow={reading.registerRow}
             readAttachment={runtime.readAttachment}
             preservePosition={preserveReadingPosition} reconcileLayout={reading.reconcileViewportLayout}
@@ -4276,7 +4361,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           {(retryAvailable || restoreAvailable) && <div className="tb-chat-send-actions">
             {retryAvailable && <button type="button" disabled={state.status === 'unauthorized'}
               onClick={() => void runtime.retrySend(send.clientMessageId)}>
-              {retryableUncertainty ? 'Retry' : 'Retry message'}
+              {send.steerTurnSeq !== undefined && retryableUncertainty ? 'Check delivery' : retryableUncertainty ? 'Retry' : 'Retry message'}
             </button>}
             {retryAvailable && state.status === 'unauthorized' && <span>Access to this conversation is unavailable.</span>}
             {restoreAvailable && <button type="button" onClick={() => composer.current?.restore(send.content, attachmentItems)}>{restoreLabel}</button>}
@@ -4284,10 +4369,11 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           {/* The same sender-and-time line as a delivered message, under any status or actions. */}
           <div className="tb-chat-bubble-meta">
             <span className="tb-chat-bubble-sender" aria-hidden="true">You</span>
+            {send.queued && !refused && !uncertain && <span className="tb-chat-waiting" role="status">Queued</span>}
             <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
           </div>
         </article>;
-  }, [stoppedAfter, state.canceledTurnWarnings, decisions, state.workItems, activityPlan.toolItems, expandedActivityRuns, expandedToolCalls, toggleActivityRun, setToolCallExpanded,
+  }, [stoppedAfter, state.provenance, state.canceledTurnWarnings, decisions, state.workItems, activityPlan.toolItems, expandedActivityRuns, expandedToolCalls, toggleActivityRun, setToolCallExpanded,
     revealingActivityItems, finishActivityReveal, reading.registerRow, reading.preserveVisiblePosition,
     reading.reconcileViewportLayout, preserveReadingPosition, expandRun,
     renderMessage, agentName, state.status, runtime, retryTranscript, restoreFailedMessage,

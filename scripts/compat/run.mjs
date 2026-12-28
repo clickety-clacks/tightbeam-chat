@@ -165,6 +165,12 @@ async function sendAndReceive(text) {
   for (const type of ['rawKeyDown', 'char', 'keyUp']) {
     await call('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
   }
+  await until(() => evaluate(`(() => {
+    const menu = document.querySelector('[role=menu][aria-label="The agent is working"]');
+    const queue = [...(menu?.querySelectorAll('[role=menuitem]') ?? [])].find(item => item.textContent.trim() === 'Queue');
+    if (queue) { queue.click(); return true; }
+    return document.querySelector('textarea')?.value === '';
+  })()`), 10_000, 'direct send or Queue choice');
   await until(async () => { const now = await state(); return now.replies > before && now.text.includes(text); },
     60_000, `a reply to "${text}"`);
 }

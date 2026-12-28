@@ -1468,6 +1468,10 @@ export function createPublic019Transport(config: Public019Config): { transport: 
         signal.removeEventListener('abort', relayAbort);
       }
     },
+    async readTurn(sessionKey, turnSeq, signal) {
+      const body = await get(`/api/turns/${turnSeq}?sessionKey=${encodeURIComponent(sessionKey)}`, signal);
+      return decodePublic019Turn(body.item, sessionKey);
+    },
     async readTurns(sessionKey, signal) {
       const turns: CanonicalTurn[] = [];
       const seen = new Set<string>();
@@ -1487,6 +1491,38 @@ export function createPublic019Transport(config: Public019Config): { transport: 
         before = cursor;
       }
       return turns;
+    },
+    async readSteeringSupport(sessionKey, signal) {
+      const response = await config.host.fetch(`${baseUrl}/api/session-status/${encodeURIComponent(sessionKey)}`, { method: 'GET', signal, cache: 'no-store' });
+      if (!response.ok) throw new Error('Could not read steering support.');
+      const value = record(await response.json());
+      const capabilities = value.capabilities && typeof value.capabilities === 'object' ? record(value.capabilities) : {};
+      const steer = capabilities.steerCurrentRun && typeof capabilities.steerCurrentRun === 'object' ? record(capabilities.steerCurrentRun) : {};
+      const run = value.run && typeof value.run === 'object' ? record(value.run) : {};
+      return { supported: steer.supported === true, attachmentsSupported: steer.attachmentsSupported === true,
+        turnSeq: Number.isSafeInteger(run.turnSeq) ? run.turnSeq as number : null };
+    },
+    async steerHuman(submission, turnSeq, signal, onSubmitted) {
+      const identity = config.host.currentIdentity();
+      if (!identity.principalKey || identity.deviceId !== submission.deviceId) return { outcome: 'refused', reason: 'Host identity changed.' };
+      try {
+        const pending = config.host.fetch(`${baseUrl}/api/session-control`, {
+          method: 'POST', signal, cache: 'no-store', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ...submission, action: 'steer_current_run', turnSeq }),
+        });
+        onSubmitted?.();
+        const response = await pending;
+        const body = record(await response.json());
+        const result = body.result && typeof body.result === 'object' ? record(body.result) : body;
+        if (response.ok && result.ok === true && result.sessionKey === submission.sessionKey &&
+          result.action === 'steer_current_run' && result.turnSeq === turnSeq &&
+          result.deviceId === submission.deviceId && result.clientMessageId === submission.clientMessageId &&
+          typeof result.messageId === 'string' && result.messageId) return { outcome: 'accepted', messageId: result.messageId };
+        if (result.ok === false && ['steer_unsupported', 'steer_attachments_unsupported', 'steer_turn_ended', 'steer_rejected', 'client_message_conflict'].includes(String(result.code))) {
+          return { outcome: 'refused', reason: typeof result.message === 'string' ? result.message : String(result.code) };
+        }
+        return { outcome: 'uncertain', reason: 'Steering delivery could not be confirmed.' };
+      } catch { return { outcome: 'uncertain', reason: 'Steering acknowledgement was unavailable.' }; }
     },
     async cancelTurn(sessionKey, signal) {
       const response = await config.host.fetch(`${baseUrl}/agent/dispatch`, {

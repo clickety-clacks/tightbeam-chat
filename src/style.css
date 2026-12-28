@@ -1839,3 +1839,12 @@ body {
 @media (hover: hover) {
   .tb-chat-stop-turn:hover svg { color: var(--tb-chat-danger); background: color-mix(in srgb, currentColor 18%, transparent); }
 }
+
+.tb-chat-send-options {left:auto;right:var(--tb-chat-control-gap);width:auto;min-width:9.5rem;background:var(--tb-chat-agent-surface)}
+.tb-chat-send-options button {display:flex;align-items:center;gap:.7rem}
+.tb-chat-send-options button svg {flex:none;width:1.25rem;height:1.25rem;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tb-chat-send-options small {display:block;font-size:.75em;opacity:.75}
+
+.tb-chat-waiting {font-size:.75rem;color:var(--tb-chat-muted);}
+
+.tb-chat-send-options button[data-on] {background:color-mix(in srgb,var(--tb-chat-accent) 12%,transparent)}

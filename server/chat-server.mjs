@@ -1025,7 +1025,7 @@ async function serveDecisionRequests(request, response, gateway, target, princip
 }
 
 async function serviceHttp(request, response, runtime) {
-  if (request.method === 'POST' && request.url?.startsWith('/__chat/agent/dispatch')) {
+  if (request.method === 'POST' && (request.url?.startsWith('/__chat/agent/dispatch') || request.url?.startsWith('/__chat/api/session-control'))) {
     await serviceAgentDispatch(request, response, runtime);
     return;
   }
@@ -1123,12 +1123,12 @@ async function serviceHttp(request, response, runtime) {
 function parseServiceAgentDispatchTarget(rawUrl, runtime) {
   try {
     const request = new URL(rawUrl, 'http://chat-service.invalid');
-    if (request.origin !== 'http://chat-service.invalid' || request.pathname !== '/__chat/agent/dispatch' ||
+    if (request.origin !== 'http://chat-service.invalid' || !['/__chat/agent/dispatch', '/__chat/api/session-control'].includes(request.pathname) ||
         [...request.searchParams.keys()].some((name) => name !== 'gateway')) return undefined;
     const gatewayOrigin = selectedGatewayOrigin(request.searchParams, runtime.gatewayOrigin);
     if (!gatewayOrigin) return undefined;
     if (!runtime.gateways.has(gatewayOrigin)) return undefined;
-    return { gatewayOrigin, path: '/agent/dispatch' };
+    return { gatewayOrigin, path: request.pathname === '/__chat/api/session-control' ? '/api/session-control' : '/agent/dispatch' };
   } catch {
     return undefined;
   }
@@ -1153,6 +1153,10 @@ export function projectSessionStatus(value) {
     })
     : undefined;
   return {
+    ...(plainObject(value.capabilities) && plainObject(value.capabilities.steerCurrentRun)
+      ? { capabilities: { steerCurrentRun: { supported: value.capabilities.steerCurrentRun.supported === true,
+        attachmentsSupported: value.capabilities.steerCurrentRun.attachmentsSupported === true } } } : {}),
+    ...(plainObject(value.run) ? { run: { turnSeq: Number.isSafeInteger(value.run.turnSeq) ? value.run.turnSeq : null } } : {}),
     lastTurnError: typeof value.lastTurnError === 'string' ? value.lastTurnError : null,
     harness: text('harness'),
     model: text('model'),
@@ -1278,7 +1282,8 @@ async function serviceAgentDispatch(request, response, runtime) {
     writeJson(response, 400, { error: { code: 'invalid_request' } });
     return;
   }
-  if (!plainObject(value) || !['post', 'read-marker-set', 'assess_attachments', 'set_model_choice', 'cancel'].includes(value.verb)) {
+  const steering = target.path === '/api/session-control';
+  if (!plainObject(value) || (steering ? value.action !== 'steer_current_run' : !['post', 'read-marker-set', 'assess_attachments', 'set_model_choice', 'cancel'].includes(value.verb))) {
     writeJson(response, 404, { error: { code: 'not_found' } });
     return;
   }
