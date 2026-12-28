@@ -4,7 +4,8 @@
 //
 // The work item viewer as a reader meets it, against a stand-in Gateway with synthetic data:
 // opened from a pill, from an ID in a message or a notice, from search revealed by swiping
-// right at the first pill, and on its own page; marks, who confirmed, folding long plans,
+// right at the first pill, and on its own page at /work-items/<id> or the older /work-item?wi=<id>;
+// copying the full ID from the viewer's visible Copy ID action; marks, who confirmed, folding long plans,
 // light and dark phones, composer clearance in Chat and in host mode, live changes read back
 // over REST, and Gateways without plans or search.
 import assert from 'node:assert/strict';
@@ -365,6 +366,23 @@ const rgb = value => (/rgba?\((\d+), (\d+), (\d+)/.exec(value) ?? []).slice(1).m
 const reddish = ([r, g, b]) => r > 120 && r > g * 1.4 && r > b * 1.4;
 const greenish = ([r, g, b]) => g > r * 1.15 && g > b * 1.15;
 
+/** The viewer's visible Copy ID action copies the full ID, says Copied briefly, then reads Copy ID again. */
+async function checkCopyId(tab, viewer, id, label) {
+  const named = viewer.getByRole('button', { name: /^wi_\S+ · Copy ID$/ });
+  await named.waitFor();
+  assert.equal(await named.count(), 1, `${label}: one Copy ID action, named as it reads`);
+  // Its name follows its text, so after the tap it is found by place, not name.
+  const copy = viewer.locator('button.tb-chat-work-id-caption');
+  assert.match(await copy.innerText(), /^wi_\S+ · Copy ID$/, `${label}: the copy action says Copy ID beside the short ID`);
+  assert.ok(id.startsWith((await copy.innerText()).split(' ')[0]), `${label}: the short ID is the item's`);
+  await tab.evaluate(() => navigator.clipboard.writeText('clipboard before copy'));
+  await copy.click();
+  await until(async () => /Copied/.test(await copy.innerText()), `${label}: Copied feedback`, 1_000);
+  assert.equal(await viewer.locator('.tb-chat-sr-only[role="status"]').innerText(), 'Copied', `${label}: Copied is announced`);
+  assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), id, `${label}: the clipboard holds exactly the full ID`);
+  await until(async () => /· Copy ID$/.test(await copy.innerText()), `${label}: Copied clears`, 4_000);
+}
+
 /** The short plan's marks, names, failure and attribution, the same embedded and standalone. */
 async function checkShortPlan(viewer, label) {
   await viewer.locator('.tb-chat-plan').waitFor();
@@ -433,13 +451,20 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       assert.equal(await tab.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches), colorScheme === 'dark');
 
       // 1. A pill opens the viewer at the current state: the current step is in view.
+      // Tapping the pill navigates to its item rather than copying its ID.
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+      await tab.evaluate(() => navigator.clipboard.writeText('clipboard before pill'));
       const pill = tab.locator(`[data-work-item="${PLAN}"]`);
       await pill.waitFor();
       await pill.tap();
       let viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${PLAN}"]`);
       await viewer.waitFor();
+      assert.equal(await tab.locator('[role="dialog"][data-work-item-viewer]').count(), 1, 'the pill opens only its own item');
+      assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), 'clipboard before pill', 'the pill does not copy');
       await checkShortPlan(viewer, `pill ${colorScheme}`);
       await shot(tab, `pill-short-plan-${colorScheme}`);
+      // The embedded viewer has a visible way to copy the ID.
+      await checkCopyId(tab, viewer, PLAN, `embedded ${colorScheme}`);
 
       // The viewer clears the composer on a phone.
       const composer = await tab.locator('.tb-chat-composer').boundingBox();
@@ -569,7 +594,26 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await collapse(page, 'checks');
       await checkShortPlan(page, `standalone ${colorScheme}`);
       await shot(standalone, `standalone-${colorScheme}`);
+      await checkCopyId(standalone, page, PLAN, `legacy standalone ${colorScheme}`);
       await standalone.close();
+
+      // 5. The work item's own address, /work-items/<id>, is the same standalone viewer, with or without a step.
+      const byPath = await context.newPage();
+      byPath.setDefaultTimeout(8000);
+      byPath.on('pageerror', error => pageErrors.push(error));
+      const response = await byPath.goto(`${origin}/work-items/${FOUND}?step=measure`);
+      assert.equal(response.status(), 200, 'the path address serves the viewer');
+      const found = byPath.locator(`section[data-work-item-viewer="${FOUND}"]`);
+      await rowOf(found, 'measure').locator('.tb-chat-plan-detail').waitFor();
+      assert.equal(await found.getAttribute('role'), null, 'by path, the viewer is the page');
+      assert.equal(await found.getByRole('button', { name: 'Close work item' }).count(), 0);
+      await shot(byPath, `standalone-path-step-${colorScheme}`);
+      await byPath.goto(`${origin}/work-items/${PLAN}`);
+      const plain = byPath.locator(`section[data-work-item-viewer="${PLAN}"]`);
+      await checkShortPlan(plain, `path standalone ${colorScheme}`);
+      await checkCopyId(byPath, plain, PLAN, `path standalone ${colorScheme}`);
+      await shot(byPath, `standalone-path-${colorScheme}`);
+      await byPath.close();
       await context.close();
     }
 
