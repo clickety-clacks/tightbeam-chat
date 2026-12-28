@@ -1,5 +1,19 @@
 [
   {
+    "version": "v0.1.170",
+    "items": [
+      {
+        "title": "Open a work item to see its plan",
+        "description": "A work item now opens into a viewer, inside Chat or Tuner or on its own page, where you can expand its steps in place, see confirmation seals, fold long plans, follow links to other work items, and search work items. With an older Gateway there is no plan to show and the work item displays as before."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.169",
     "items": [
       {
