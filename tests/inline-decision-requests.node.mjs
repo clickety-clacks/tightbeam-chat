@@ -15,7 +15,7 @@ const require = createRequire(path.resolve(process.env.CHAT_REPLAY_TOOLS ?? '.',
 const { chromium } = require('playwright');
 const { WebSocketServer } = require('ws');
 
-const sessionKey = 'agent:example:conversation';
+const sessionKey = 'agent:example:main';
 const principalKey = 'example-person';
 const agentName = 'Sample planner';
 const raisedAt = Date.UTC(2026, 0, 1);
@@ -52,13 +52,27 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
     context: { project: 'Route planning', note: 'Bring the **printed schedule**.',
       artifacts: [{ title: 'Route map', url: evidenceLink }] },
   });
-  const rows = new Map([[hydrated.id, hydrated]]);
+  const child = 'agent:example:child';
+  const grandchild = 'agent:example:grandchild';
+  const outsider = 'agent:example:other';
+  const scopeRows = pillsEnabled ? [
+    request('dr_child', { raiserSessionKey: child }),
+    request('dr_grandchild', { raiserSessionKey: grandchild }),
+    request('dr_chat_filing', { raiserSessionKey: outsider, workItemId: 'wi_00000000-0000-4000-8000-000000000003' }),
+    request('dr_assignment_filing', { raiserSessionKey: outsider, assignmentId: 'asg_filed_work' }),
+    request('dr_unrelated_work', { raiserSessionKey: outsider, workItemId: 'wi_00000000-0000-4000-8000-000000000004' }),
+    request('dr_unrelated', { raiserSessionKey: outsider }),
+  ] : [];
+  const rows = new Map([hydrated, ...scopeRows].map(row => [row.id, row]));
   const submissions = [];
   const detailReads = [];
   let decisionReadiness = 0;
   const fixtureErrors = [];
   const workId = 'wi_00000000-0000-4000-8000-000000000001';
-  const work = { id: workId, title: 'Route: Prepare itinerary', state: 'open', started: true, holders: [sessionKey], waiting: { agent: false, event: false, time: false, userIds: [principalKey] }, createdAt: raisedAt, rowVersion: 1 };
+  const work = { id: workId, title: 'Route: Prepare itinerary', state: 'open', started: true, holders: [sessionKey], waiting: { agent: false, event: false, time: false, userIds: [principalKey] }, createdAt: raisedAt, createdBySession: sessionKey, rowVersion: 1 };
+  const oldWork = { ...work, id: 'wi_00000000-0000-4000-8000-000000000003', createdAt: raisedAt - 86400000 };
+  const foreignWork = { ...oldWork, id: 'wi_00000000-0000-4000-8000-000000000004', createdBySession: outsider };
+  const works = new Map([work, oldWork, foreignWork].map(item => [item.id, item]));
   const gateway = http.createServer(async (incoming, response) => {
     const { pathname, searchParams } = new URL(incoming.url, 'http://fixture.invalid');
     try {
@@ -68,6 +82,12 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
         const command = JSON.parse(Buffer.concat(chunks));
         const { verb, asUser, params } = command;
         assert.equal(asUser, principalKey);
+        if (verb === 'inspect') return json(response, { result: { sessions: [
+          { sessionKey, displayName: agentName, spawnedBy: null, currentParent: null },
+          { sessionKey: child, displayName: 'Child planner', spawnedBy: sessionKey },
+          { sessionKey: grandchild, displayName: 'Nested planner', spawnedBy: child },
+          { sessionKey: outsider, displayName: 'Independent planner', spawnedBy: null },
+        ] } });
         if (verb === 'decision-requests') {
           // Global history includes answered rows so reopening Chat preserves one entry per ID.
           return json(response, { result: { decisionRequests: params.status === 'all'
@@ -85,8 +105,14 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
         Object.assign(row, { status: 'answered', answer: params.answer, rowVersion: 2 });
         return json(response, { result: row });
       }
-      if (pathname === '/api/work-items/' + workId) return json(response, { item: work });
-      if (pathname === '/api/work-items') return json(response, { items: [work], page });
+      if (pathname === '/api/assignments/asg_filed_work') return json(response, { item: { workItemId: oldWork.id } });
+      if (pathname.startsWith('/api/work-items/')) return json(response, { item: works.get(pathname.slice('/api/work-items/'.length)) });
+      if (pathname === '/api/work-items') {
+        const ids = searchParams.getAll('ids');
+        return json(response, { items: [...works.values()].filter(item =>
+          (!ids.length || ids.includes(item.id)) && (!searchParams.has('createdBySession') ||
+          item.createdBySession === searchParams.get('createdBySession'))), page });
+      }
       if (pathname === '/version') return json(response, { server: 'tightbeam', version: '0.1.19', protocolVersion: 1 });
       for (const resource of ['messages', 'record events', 'tool calls', 'turn events', 'turns']) {
         if (!pathname.endsWith('/' + resource.replaceAll(' ', '-'))) continue;
@@ -104,9 +130,11 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
         return json(response, { schemaVersion: 1, resource: resource === 'messages' ? 'transcript messages' : resource, items,
           page: initialHistory ? { ...page, oldestCursor: 'message-1', newestCursor: 'message-1' } : page });
       }
-      if (pathname === '/api/sessions/' + encodeURIComponent(sessionKey)) {
-        return json(response, { schemaVersion: 1, resource: 'sessions',
-          item: { sessionKey, rowVersion: 1, displayName: agentName, model: 'example', state: 'active' } });
+      if (pathname.startsWith('/api/sessions/') && !pathname.slice('/api/sessions/'.length).includes('/')) {
+        const key = decodeURIComponent(pathname.slice('/api/sessions/'.length));
+        const parents = { [child]: sessionKey, [grandchild]: child };
+        return json(response, { schemaVersion: 1, resource: 'sessions', item: { sessionKey: key, rowVersion: 1, displayName: agentName,
+          spawnedBy: parents[key] ?? null, topologyParent: parents[key] ?? (key === outsider ? sessionKey : null), state: 'active' } });
       }
       return json(response, {}, 404);
     } catch (error) {
@@ -118,6 +146,7 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
   const subscriptionId = 'chat-decision-requests';
   let decisionSocket;
   let decisionClasses;
+  let conversationChannel;
   let sequence = 0;
   firehose.on('connection', socket => {
     socket.on('message', raw => {
@@ -127,7 +156,8 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
         send({ type: 'auth_result', success: true, userId: frame.asUser, sessionKey: frame.sessionKey });
       } else if (frame.type === 'subscribe') {
         if (frame.subscriptionId === subscriptionId) {
-          if (frame.protocolVersion !== 2 || !frame.filters?.classes?.includes('decision_request.')) {
+          if (frame.protocolVersion !== 2 || !frame.filters?.classes?.includes('decision_request.') ||
+              !frame.filters?.classes?.includes('session_record_event.created')) {
             fixtureErrors.push(new Error('Incorrect decision request subscription'));
             return;
           }
@@ -136,6 +166,7 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
           decisionClasses = frame.filters.classes;
           sequence = 0;
         }
+        if (frame.subscriptionId !== subscriptionId && frame.filters?.classes?.includes('session_record_event.created')) conversationChannel = { socket, id: frame.subscriptionId, seq: 0 };
         send({ type: 'subscription_ready', subscriptionId: frame.subscriptionId });
       }
     });
@@ -180,6 +211,7 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
     const decisionRoute = '/__chat/api/decision-requests';
     const hydrateAfterSubscribe = tab.waitForResponse(response =>
       new URL(response.url()).pathname === decisionRoute && Boolean(decisionSocket));
+    void hydrateAfterSubscribe.catch(() => {});
     await tab.goto(origin);
     await hydrateAfterSubscribe;
     const conversation = tab.getByRole('log');
@@ -192,6 +224,15 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
       const transcript = id => conversation.locator(`article[data-decision-request-id="${id}"]`);
       const first = pill(hydrated.id);
       await first.waitFor();
+      // Initial hydration includes genuine descendants and work filed before the
+      // loaded transcript, while Main fallback topology does not imply ancestry.
+      for (const id of ['dr_child', 'dr_grandchild', 'dr_chat_filing', 'dr_assignment_filing']) await pill(id).waitFor();
+      assert.equal(await pill('dr_unrelated').count(), 0);
+      assert.equal(await pill('dr_unrelated_work').count(), 0);
+      for (const row of scopeRows.filter(row => row.id !== 'dr_unrelated')) {
+        publish('changed', { ...row, status: 'withdrawn', rowVersion: 2 }, { scoped: true });
+        await pill(row.id).waitFor({ state: 'detached' });
+      }
       const workPill = tab.locator(`[data-work-item="${workId}"]`);
       await workPill.waitFor();
       assert.match(await workPill.innerText(), /Waiting on you/);
@@ -200,10 +241,39 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
       assert.equal(await first.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(163, 85, 62)');
       const scroller = tab.locator('.tb-chat-work-scroller');
       assert.equal(await scroller.count(), 1);
-      assert.deepEqual(await scroller.locator(':scope > button').evaluateAll(els => els.map(el => el.dataset.decisionRequestId ?? el.dataset.workItem)), [hydrated.id, workId]);
+      assert.deepEqual(await scroller.locator(':scope > button').evaluateAll(els => els.map(el => el.dataset.decisionRequestId ?? el.dataset.workItem)), [hydrated.id, workId, oldWork.id]);
       assert.ok(await scroller.evaluate(el => el.scrollWidth > el.clientWidth));
-      await tab.getByRole('button', { name: 'Hide 2 decisions and work items', exact: true }).click();
-      await tab.getByRole('button', { name: 'Show 2 decisions and work items', exact: true }).click();
+      await tab.getByRole('button', { name: 'Hide 3 decisions and work items', exact: true }).click();
+      await tab.getByRole('button', { name: 'Show 3 decisions and work items', exact: true }).click();
+      const liveWork = { ...work, id: 'wi_00000000-0000-4000-8000-000000000002', createdAt: raisedAt + 1000 };
+      works.set(liveWork.id, liveWork);
+      const liveFiling = request('dr_live_chat_filing', { raiserSessionKey: outsider, workItemId: liveWork.id });
+      publish('filed', liveFiling);
+      const localEvent = { eventId: 'work_item.filed:' + liveWork.id,
+        sessionKey, kind: 'work_item.filed', at: raisedAt + 1000,
+        record: { type: 'work-item', id: liveWork.id, workItemId: liveWork.id, detail: liveWork.title },
+        actorSessionKey: sessionKey, tiedAs: ['creator'], cause: null, noticeMessageIds: [] };
+      assert.ok(conversationChannel, 'conversation Firehose subscribed');
+      conversationChannel.socket.send(JSON.stringify({ type: 'change', seq: ++conversationChannel.seq,
+        subscriptionId: conversationChannel.id, class: 'session_record_event.created',
+        refs: { sessionKey }, payload: localEvent }));
+      decisionSocket.send(JSON.stringify({ type: 'change', seq: ++sequence, subscriptionId,
+        class: 'session_record_event.created', refs: { sessionKey }, payload: localEvent }));
+      await pill(liveFiling.id).waitFor();
+      publish('changed', { ...liveFiling, status: 'withdrawn', rowVersion: 2 }, { scoped: true });
+      await pill(liveFiling.id).waitFor({ state: 'detached' });
+      // A global notice alone cannot make an unrelated request local. Wait for
+      // a subsequent in-scope event as a processing barrier before asserting absence.
+      publish('filed', request('dr_live_unrelated', { raiserSessionKey: outsider }));
+      for (const [id, raiserSessionKey] of [['dr_live_child', child], ['dr_live_grandchild', grandchild],
+        ['dr_live_filed_work', outsider]]) {
+        const row = request(id, { raiserSessionKey, rowVersion: 3, ...(raiserSessionKey === outsider ? { workItemId: workId } : {}) });
+        publish('filed', row);
+        await pill(id).waitFor();
+        assert.equal(await pill('dr_live_unrelated').count(), 0);
+        publish('changed', { ...row, status: 'ruled', rowVersion: 4 }, { scoped: true });
+        await pill(id).waitFor({ state: 'detached' });
+      }
       await first.click();
       const sheet = tab.getByRole('dialog', { name: 'Choose a route', exact: true });
       await sheet.waitFor();
