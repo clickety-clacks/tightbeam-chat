@@ -34,9 +34,9 @@ If versions do not overlap or the declaration is malformed, Chat calls `onEvent`
 
 ## Pill dialog clearance
 
-Decision-request and work-item pill dialogs share a bottom clearance. In standalone
-Chat it follows the measured floating composer height and bottom safe area. In host
-mode it follows `env(safe-area-inset-bottom)`: the host must include its floating
+In standalone Chat, the decision-request pill dialog clears the measured floating
+composer height and bottom safe area; the work-item sheet retains its viewport-edge
+layout. In host mode, both pill dialogs share a bottom clearance that follows `env(safe-area-inset-bottom)`: the host must include its floating
 composer's occupied height in that page inset, or resize the Chat view to end above
 the composer. Keep the inset current when the composer or keyboard changes. Dialog
 height is constrained to the remaining space and expanded answers and details scroll
