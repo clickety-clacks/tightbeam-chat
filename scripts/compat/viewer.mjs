@@ -181,9 +181,13 @@ try {
         '--host', os.hostname(), '--harness', 'pi', '--model', `compat-local/${MODEL}`, '--effort', 'off', '--key', `viewer-${role}`)).sessionKey,
       300_000, `session ${role}`);
     }
+    // A workdir is made when its agent first runs a turn, answered here by the stand-in model.
+    for (const key of Object.values(keys)) await cli('wake', '--session', key, '--prompt', 'Reply with one word.').catch(error => {
+      facts.wakeError = String(error.stderr || error.message).slice(0, 300);
+    });
     await until(async () => { await findWorkdirs(); return Object.values(keys).every(key => workdirs.has(key)) || undefined; },
-      30_000, 'the scratch agents\' workdirs').catch(error => { facts.workdirSearch = error.message; });
-    process.stdout.write(`${JSON.stringify({ workdirs: workdirs.size, markerDirs: facts.markerDirs, identityError: facts.identityError ?? null })}\n`);
+      90_000, 'the scratch agents\' workdirs').catch(error => { facts.workdirSearch = error.message; });
+    process.stdout.write(`${JSON.stringify({ workdirs: workdirs.size, markerDirs: facts.markerDirs, identityError: facts.identityError ?? null, wakeError: facts.wakeError ?? null })}\n`);
   });
   let id;
   await step('file-work', async () => {
