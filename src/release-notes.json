@@ -1,5 +1,19 @@
 [
   {
+    "version": "v0.1.169",
+    "items": [
+      {
+        "title": "Decision pills match the agent you are talking to",
+        "description": "The decision pills above a conversation now show the open questions from the agent you are chatting with, the agents it started, and questions raised in that chat, instead of mixing in unrelated ones."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.168",
     "items": [
       {
