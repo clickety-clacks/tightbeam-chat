@@ -515,6 +515,13 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     assert.equal(posts.length, 4);
     // Anything less than a definite refusal stays readback-only: never resent, never queued.
     const ambiguousSteers = [
+      { text: 'Steer with a flat bad-request reply.', reply: { status: 400, body: { ok: false, sessionKey,
+        action: 'steer_current_run', code: 'invalid_message', message: 'Looks like a refusal.' } } },
+      ...[201, 403].map(status => ({ text: `Steer with a flat attachment reply at status ${status}.`,
+        reply: { status, body: { ok: false, sessionKey, action: 'steer_current_run',
+          code: 'attachment_over_limit', message: 'Looks like a refusal.' } } })),
+      { text: 'Steer with a nested successful-status reply.', reply: { status: 200, body: { error: {
+        code: 'invalid_message', message: 'Looks like a refusal.' } } } },
       { text: 'Steer through a failing gateway.', reply: { status: 500, body: { ok: false, sessionKey,
         action: 'steer_current_run', code: 'invalid_message', message: 'Looks like a refusal.' } } },
       { text: 'Steer through an unavailable gateway.', reply: { status: 503, body: { error: {
@@ -544,7 +551,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
       await row.waitFor({ state: 'hidden' });
       await tab.getByText(ambiguous.text, { exact: true }).waitFor();
     }
-    assert.equal(steers.length, 13);
+    assert.equal(steers.length, 17);
     // Text steering alone must not silently drop an attachment: use the labeled full-message fallback.
     attachmentSteeringEnabled = false;
     await tab.getByLabel('Choose files', { exact: true }).setInputFiles({
@@ -559,7 +566,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     json(heldCancel, { result: { ok: true } });
     await tab.getByText('Keep the attached plan.', { exact: true }).waitFor();
     await tab.waitForFunction(() => document.querySelector('textarea').value === '');
-    assert.equal(steers.length, 13, 'Unsupported attachment steering never sends a partial steer');
+    assert.equal(steers.length, 17, 'Unsupported attachment steering never sends a partial steer');
     assert.equal(cancellations.length, 5);
     let attachmentPostTimeout;
     try {
