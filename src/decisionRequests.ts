@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Public019Channel } from './public019';
+import type { SessionRecordEvent } from './types';
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json =>
@@ -65,6 +66,7 @@ function decodeRequest(value: unknown): DecisionRequest | undefined {
 
 export interface DecisionRequestTransport {
   readonly global?: boolean;
+  isInAgentTree?(sessionKey: string, row: DecisionRequest, signal: AbortSignal): Promise<boolean>;
   open(signal: AbortSignal): Promise<Public019Channel>;
   list(sessionKey: string, signal: AbortSignal): Promise<readonly string[]>;
   read(sessionKey: string, id: string, signal: AbortSignal): Promise<DecisionRequest | undefined>;
@@ -87,6 +89,20 @@ export function createDecisionRequestTransport(
   return {
     global: true,
     open,
+    async isInAgentTree(sessionKey, row, signal) {
+      const visited = new Set<string>();
+      let key = row.raiserSessionKey;
+      while (key && !visited.has(key)) {
+        if (key === sessionKey) return true;
+        visited.add(key);
+        const reply = await fetch(`/__chat/api/sessions/${encodeURIComponent(key)}`, { signal, cache: 'no-store' });
+        if (!reply.ok) return false;
+        const item = object((await reply.json()).item);
+        // Current topology is authoritative, including an explicit null parent.
+        key = text('currentParent' in item ? item.currentParent : item.topologyParent);
+      }
+      return false;
+    },
     async list(sessionKey, signal) {
       const reply = await fetch(path(sessionKey), { signal, cache: 'no-store' });
       if (reply.status === 404 || reply.status === 405) return [];
@@ -116,11 +132,13 @@ export function createDecisionRequestTransport(
   };
 }
 
-export function useDecisionRequests(transport: DecisionRequestTransport | undefined, sessionKey: string) {
+export function useDecisionRequests(transport: DecisionRequestTransport | undefined, sessionKey: string,
+  recordEvents: readonly SessionRecordEvent[] = []) {
   const [view, setView] = useState<{
     sessionKey: string;
     transport: DecisionRequestTransport;
     rows: readonly DecisionRequest[];
+    agentTree: ReadonlySet<string>;
     submit: (id: string, mode: 'choice' | 'text', value: string) => Promise<void>;
   }>();
   useEffect(() => {
@@ -129,6 +147,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
     const lifetime = new AbortController();
     const rows = new Map<string, DecisionRequest>();
     const pending = new Set<string>();
+    const agentTree = new Set<string>();
     const subscriptionId = 'chat-decision-requests';
     let hydration = true;
     let reading = false;
@@ -138,7 +157,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
 
     function publish() {
       if (!lifetime.signal.aborted) setView({ sessionKey, transport: source,
-        rows: [...rows.values()].sort((a, b) => a.raisedAt - b.raisedAt || a.id.localeCompare(b.id)), submit });
+        agentTree: new Set(agentTree), rows: [...rows.values()].sort((a, b) => a.raisedAt - b.raisedAt || a.id.localeCompare(b.id)), submit });
     }
 
     function store(row: DecisionRequest) {
@@ -176,7 +195,12 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
             try {
               const before = rows.get(id);
               const row = await source.read(sessionKey, id, lifetime.signal);
-              if (row) store(row);
+              if (row) {
+                if (row.raiserSessionKey === sessionKey || (!source.global && !row.raiserSessionKey) ||
+                    await source.isInAgentTree?.(sessionKey, row, lifetime.signal)) agentTree.add(id);
+                else agentTree.delete(id);
+                store(row);
+              }
               else if (before && rows.get(id) === before && !lifetime.signal.aborted) {
                 rows.delete(id);
                 publish();
@@ -269,5 +293,16 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
       closeConnection();
     };
   }, [transport, sessionKey]);
-  return view?.sessionKey === sessionKey && view.transport === transport ? view : undefined;
+  if (view?.sessionKey !== sessionKey || view.transport !== transport) return undefined;
+  // Only durable filing records in this conversation prove chat-local scope.
+  // A global Firehose notice is an invalidation, never filing evidence.
+  const filedRequests = new Set<string>();
+  const filedWork = new Set<string>();
+  for (const event of recordEvents) {
+    if (event.sessionKey !== sessionKey) continue;
+    if (event.kind === 'work_item.filed') filedWork.add(event.record.id);
+    if (event.kind === 'decision_request.filed') filedRequests.add(event.record.id);
+  }
+  return { ...view, rows: view.rows.filter(row => row.status !== 'open' || view.agentTree.has(row.id) ||
+    filedRequests.has(row.id) || Boolean(row.workItemId && filedWork.has(row.workItemId))) };
 }

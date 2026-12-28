@@ -2879,7 +2879,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   recoverySnapshot: ChatRecoverySnapshot;
 }) {
   const state = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot);
-  const decisions = useDecisionRequests(decisionRequests, state.sessionKey);
+  const decisions = useDecisionRequests(decisionRequests, state.sessionKey, state.recordEvents);
   const [pendingSendClock, setPendingSendClock] = useState(() => Date.now());
   const nextPendingSendDeadline = useMemo(() => {
     const deadlines = state.sends.flatMap(send => {
@@ -3502,7 +3502,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   }, [state.sends, state.sessionKey]);
   const transcript = useMemo(() => transcriptIndex(timeline), [timeline]);
   const eventPositions = useMemo(() => eventPlacements(
-    uncoveredRecordEvents(state.recordEvents ?? [], state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges), (decisions?.rows ?? []).filter(row => (row.raiserSessionKey === state.sessionKey || (!decisionRequests?.global && !row.raiserSessionKey)) &&
+    uncoveredRecordEvents(state.recordEvents ?? [], state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges), (decisions?.rows ?? []).filter(row => (row.status === 'open' || row.raiserSessionKey === state.sessionKey || (!decisionRequests?.global && !row.raiserSessionKey)) &&
       (!runtime.workItemPills || (row.answer && ['answered', 'ruled', 'consumed'].includes(row.status)))), state.records), [decisions, state.recordEvents, state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges, state.sessionKey, runtime.workItemPills, decisionRequests]);
   const pending = useMemo(() => placePending([...transcript.placements, ...eventPositions].sort((a, b) =>
     (itemTime(a.item) ?? Infinity) - (itemTime(b.item) ?? Infinity) ||

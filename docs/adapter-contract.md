@@ -30,7 +30,15 @@ and `rule` operations under the existing user identity. Agent-to-agent requests
 are excluded. The conversation-scoped routes remain available for existing clients.
 Requests without an asking conversation use the same direct read and answer route.
 
-Open requests lead the existing scrolling work strip, sharing its fold toggle and
+Open requests are scoped to the selected agent and its transitive descendants,
+using the raiser's session `currentParent` or `topologyParent` metadata. A durable
+`decision_request.filed` record in the selected chat, or a request linked to a
+`work_item.filed` record in that chat, also supplies local scope. Global Firehose
+receipt alone supplies no filing evidence. Missing or cyclic ancestry does not
+establish descent. Custom transports can implement `isInAgentTree`; existing
+conversation-scoped transports retain their scope contract.
+
+In-scope open requests lead the existing scrolling work strip, sharing its fold toggle and
 count. The rust question-mark pill opens a sheet with conciseAsk (or a shortened
 question), choices, supported Other/written answers and expandable Request details.
 Waiting on you work pills retain their existing behavior. Hosts without the work
