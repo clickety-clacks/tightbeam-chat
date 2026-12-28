@@ -199,6 +199,7 @@ export class WorkItemPills {
   /** A change may have been missed, so the items need their one read again. */
   private gap = false;
   private connection: WorkItemChangeConnection | undefined;
+  private readonly unavailableListeners = new Set<(id: string) => void>();
   /** Open search results, refreshed on any change to work this reader can see. */
   private search: { readonly onChange: () => void; connection?: WorkItemChangeConnection } | undefined;
   private connecting: Promise<void> | undefined;
@@ -348,6 +349,25 @@ export class WorkItemPills {
     this.publish();
   }
 
+  /** Calls `listener` with an item's ID whenever a read says the reader can no longer see it. */
+  onUnavailable(listener: (id: string) => void): () => void {
+    this.unavailableListeners.add(listener);
+    return () => { this.unavailableListeners.delete(listener); };
+  }
+
+  /** A read made elsewhere says the reader can no longer see this item: forget it, and say so. */
+  noteUnavailable(id: string): void {
+    if (this.lifetime.signal.aborted) return;
+    this.unavailable(id);
+    this.publish();
+  }
+
+  /** A read answered that the item is not there for this reader. */
+  private unavailable(id: string): void {
+    this.forget(id);
+    for (const listener of [...this.unavailableListeners]) listener(id);
+  }
+
   /**
    * Follow every work item change while search results are open, so the open query can be
    * read again: changes say only which item moved, never whether the reader can see it.
@@ -460,6 +480,7 @@ export class WorkItemPills {
     if (this.timer) clearTimeout(this.timer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.listeners.clear();
+    this.unavailableListeners.clear();
   }
 
   private want(id: string): boolean {
@@ -772,7 +793,7 @@ export class WorkItemPills {
         return this.options.transport.readItem(id, this.lifetime.signal);
       }).then((summary) => {
         if (this.lifetime.signal.aborted || this.filedLive.get(id) !== row) return;
-        if (!summary) { this.forget(id); return; }
+        if (!summary) { this.unavailable(id); return; }
         row.state = 'read';
         if (!this.entries.has(id)) {
           const changed = (this.early.get(id)?.changes ?? 0) !== seen;
@@ -797,7 +818,7 @@ export class WorkItemPills {
       entry.reading = false;
       if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
       if (summary) this.applyRead(entry, summary, seen);
-      else this.forget(id);
+      else this.unavailable(id);
       this.publish();
     }, () => {
       // Still marked; the interval bounds the next attempt.
@@ -822,7 +843,7 @@ export class WorkItemPills {
       if (connection !== this.connection) {
         restorePending();
       } else if (!summary) {
-        this.forget(id);
+        this.unavailable(id);
       } else {
         if (generation >= entry.activityGeneration && summary.rowVersion >= entry.summary.rowVersion) {
           if (summary.activeTurnSeqs === undefined) {

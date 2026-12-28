@@ -46,7 +46,7 @@ export function WorkItemViewerPage() {
 }
 
 function Viewer({ id, step, target }: { readonly id: string; readonly step?: string; readonly target: ChatTarget }) {
-  const { pills, transport, dispose } = useMemo(() => {
+  const { pills, transport, connected, dispose } = useMemo(() => {
     const host = browserHost(target);
     const transport = createWorkItemPillsTransport({ baseUrl: `${window.location.origin}/__chat`,
       fetch: (input, init) => host.fetch(input, init),
@@ -54,13 +54,22 @@ function Viewer({ id, step, target }: { readonly id: string; readonly step?: str
     const lifetime = new AbortController();
     // The page keeps this one item current the way Chat keeps a pill current: its changes are
     // followed, and it is read again when it changes while the page is shown.
+    // A read that finds the item gone for this reader clears it everywhere it is shown.
     const read = () => transport.readItem(id, lifetime.signal).then(summary => {
       if (summary) pills.setItems(new Map([[id, summary]]));
+      else pills.noteUnavailable(id);
     }, () => {});
     const pills: WorkItemPills = new WorkItemPills({ transport, refreshItems: () => { void read(); } });
-    void pills.watch([id]).catch(() => {}).then(read);
-    return { pills, transport, dispose: () => { lifetime.abort(); pills.dispose(); } };
+    // The viewer opens once its change socket is up (or could not be), so it follows the item live from the start.
+    const connected = pills.watch([id]).catch(() => {}).then(read);
+    return { pills, transport, connected, dispose: () => { lifetime.abort(); pills.dispose(); } };
   }, [id, target]);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void connected.then(() => { if (current) setReady(true); });
+    return () => { current = false; };
+  }, [connected]);
   const names = useMemo(() => new AgentNames(), [pills]);
   useEffect(() => {
     const visible = () => pills.setVisible(new Set([id]), pageShown());
@@ -69,6 +78,7 @@ function Viewer({ id, step, target }: { readonly id: string; readonly step?: str
     return () => { document.removeEventListener('visibilitychange', visible); dispose(); };
   }, [id, pills, dispose]);
   return <section className="tb-chat tb-chat-work-viewer-page" aria-label="Work item">
-    <WorkItemSheet id={id} pills={pills} transport={transport} names={names} focusStep={step} standalone />
+    {ready ? <WorkItemSheet id={id} pills={pills} transport={transport} names={names} focusStep={step} standalone />
+      : <p className="chat-entry-state" role="status">Connecting…</p>}
   </section>;
 }

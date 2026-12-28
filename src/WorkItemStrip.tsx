@@ -422,6 +422,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
   const [planSeen, setPlanSeen] = useState<WorkItemSummary>();
   // Once a read says the reader can no longer see the item, nothing read before may show its plan again.
   const unavailable = useRef(false);
+  const readOrder = useRef({ issued: 0, applied: 0 });
   const notePlan = useCallback((summary: WorkItemSummary) => {
     if (summary.id !== id || unavailable.current) return;
     setPlanSeen(previous => !previous || summary.rowVersion >= previous.rowVersion ? summary : previous);
@@ -437,11 +438,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     let handle: ReturnType<WorkItemPills['openSheet']> | undefined;
     let stopSessions: (() => void) | undefined;
     /** The bounded opening and recovery read. A visible cycle reuses facts covered by notices. */
-    let issued = 0;
-    let applied = 0;
     const readSheet = (again: boolean, stop?: AbortSignal) => {
-      // An answer older than one already shown never replaces it.
-      const order = ++issued;
+      // An answer older than one already shown, or than a read that found the item gone, never replaces it.
+      const order = ++readOrder.current.issued;
       const seen = pills.changesSeen(id);
       const generation = nextWorkItemActivityGeneration();
       const startedIn = sheetLive?.currentGeneration();
@@ -459,8 +458,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
         if (!again) opening = 'done';
         // A later read with any part that failed would show less than is shown: keep what is shown.
         if (again && tracked?.failed()) { sheetLive?.readFailed(startedIn); return; }
-        if (order < applied) return;
-        applied = order;
+        if (order < readOrder.current.applied) return;
+        readOrder.current.applied = order;
         setNow(Date.now());
         unavailable.current = !data;
         if (!data) setPlanSeen(undefined);
@@ -530,6 +529,16 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
       sheetLive?.dispose();
     };
   }, [attempt, id, names, pills, transport, notePlan]);
+  // Any read of this item that finds it gone for the reader, whoever made it, is final for
+  // what is shown: the plan and its confirmations go, and no read made before it comes back.
+  useEffect(() => pills.onUnavailable(other => {
+    if (other !== id) return;
+    readOrder.current.applied = ++readOrder.current.issued;
+    unavailable.current = true;
+    readNow.current = true;
+    setPlanSeen(undefined);
+    setState({ status: 'gone' });
+  }), [id, pills]);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);

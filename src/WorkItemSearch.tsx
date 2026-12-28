@@ -81,11 +81,19 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
   const [wanted, setWanted] = useState(1);
   useEffect(() => { setWanted(1); }, [trimmed, local]);
   const [results, setResults] = useState<Results>();
+  // A failed read is tried again, for the same page, when the reader asks.
+  const [retry, setRetry] = useState(0);
+  const tryAgain = () => {
+    // Shown as looking again while the same page is read once more.
+    if (latest.current?.failed) { latest.current = { ...latest.current, failed: false }; setResults(latest.current); }
+    setRetry(value => value + 1);
+  };
   const latest = useRef<Results | undefined>(undefined);
   const key = `${local ? 'local' : 'search'}\n${trimmed}\n${changed}`;
   useEffect(() => {
     if (!trimmed) return;
-    const have = latest.current?.key === key && !latest.current.failed ? latest.current.pages : [];
+    // Pages already read for this query stay; a retry continues from the page that failed.
+    const have = latest.current?.key === key ? latest.current.pages : [];
     if (have.length >= wanted || (have.length && !have[have.length - 1].older)) return;
     const read = local ? transport.listWorkItems : transport.searchWorkItems;
     if (!read) return;
@@ -111,7 +119,7 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
       }
     }, have.length ? 0 : SEARCH_SETTLE_MS);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [key, trimmed, local, wanted, transport]);
+  }, [key, trimmed, local, wanted, transport, retry]);
 
   // Only results read for the query in the field are shown or opened.
   const current = results && results.query === trimmed && results.key.startsWith(local ? 'local\n' : 'search\n') ? results : undefined;
@@ -125,10 +133,12 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
   }, [current, local, snapshot, trimmed]);
   const last = current?.pages[current.pages.length - 1];
   const older = last?.older;
-  const loadingOlder = Boolean(current && current.key === key && wanted > current.pages.length && older);
-  const incomplete = Boolean(older || current?.pages.some(page => page.partial));
-  const looking = Boolean(trimmed && !current && !(local && !transport.listWorkItems));
   const failed = Boolean(current?.failed);
+  const loadingOlder = Boolean(current && !failed && current.key === key && wanted > current.pages.length && older);
+  const incomplete = Boolean(older || current?.pages.some(page => page.partial));
+  // A first page being read, including again after a failure.
+  const firstPending = Boolean(current && !failed && current.key === key && !current.pages.length);
+  const looking = Boolean(trimmed && (!current || firstPending) && !(local && !transport.listWorkItems));
 
   const exactId = isWorkItemId(trimmed) ? trimmed : undefined;
   const states = new Map(snapshot.map(pill => [pill.id, pill.state]));
@@ -159,8 +169,9 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
           <span className="tb-chat-work-search-title">Open {formatVisibleIds(exactId)}</span>
         </button>}
         {looking && <p className="tb-chat-work-note" role="status">Looking…</p>}
-        {failed && <p className="tb-chat-work-box">The search could not be made. Try again in a moment.</p>}
-        {current && !failed && !items.length && !exactId && <p className="tb-chat-work-note">{incomplete
+        {failed && !current?.pages.length && <p className="tb-chat-work-box">The search could not be made.{' '}
+          <button type="button" onClick={tryAgain}>Try again</button></p>}
+        {current && !failed && !firstPending && !items.length && !exactId && <p className="tb-chat-work-note">{incomplete
           ? `No match for “${trimmed}” yet.` : `No work item you can read matches “${trimmed}”.`}</p>}
         {items.length > 0 && <>
           <p className="tb-chat-work-note">{incomplete
@@ -186,8 +197,12 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
             })}
           </ul>
         </>}
+        {failed && Boolean(current?.pages.length) && <p className="tb-chat-work-box" role="alert">Older {local ? 'work items' : 'matches'} could not be read.</p>}
         {current && older && <button type="button" className="tb-chat-work-search-more" disabled={loadingOlder}
-          onClick={() => setWanted(current.pages.length + 1)}>{loadingOlder ? 'Looking…' : local ? 'Look through older work items' : 'Show older matches'}</button>}
+          onClick={() => {
+            if (failed) tryAgain();
+            else setWanted(current.pages.length + 1);
+          }}>{loadingOlder ? 'Looking…' : failed ? 'Try again' : local ? 'Look through older work items' : 'Show older matches'}</button>}
       </div>
     </section>
   </div>;
