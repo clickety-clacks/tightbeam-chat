@@ -9,6 +9,10 @@
       {
         "title": "Clearer recovery when a steered message is refused",
         "description": "When a message sent to steer a running reply is clearly refused before it was delivered, you can now restore it to edit, or retry it, instead of being left unsure. If delivery is uncertain, Chat still waits to read back what happened."
+      },
+      {
+        "title": "Decision sheet no longer slides under the message box",
+        "description": "The sheet that opens from a decision pill now stays clear of the message box at the bottom, in both Tuner and standalone Chat."
       }
     ],
     "compatibleTightbeam": [
