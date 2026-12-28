@@ -102,7 +102,8 @@ function fixture({ version, plans }) {
   const legacy = !plans;
   const requests = [], fixtureErrors = [], sockets = new Set();
   // Test controls: search page size, one failed older search page, held item reads, late subscription readiness.
-  const controls = { searchPage: 100, failOlderSearch: 0, holdDetail: undefined, readyDelay: new Map() };
+  // detailGone: the item's own REST read says not found while the scoped cards read still returns it.
+  const controls = { searchPage: 100, failOlderSearch: 0, holdDetail: undefined, readyDelay: new Map(), detailGone: new Set() };
   const item = (id, title, plan, extra = {}) => ({ id, title, state: 'open', started: true, holders: [builder],
     failReason: null, createdAt: at + Number(id.slice(-2)), createdBySession: sessionKey, rowVersion: 1,
     waiting: { agent: false, event: false, time: false, userIds: [] },
@@ -112,7 +113,8 @@ function fixture({ version, plans }) {
     item(LONG, 'Sample: Long migration plan', longPlan()),
     item(LEGACY, 'Sample: Work without a plan', null),
     item(FOUND, 'Sample: Latency budget', { currentStepId: 'measure', updatedAt: at, updatedBySession: builder, updatedByUser: null,
-      steps: [step('baseline', 'Record the baseline', 'done'), step('measure', 'Measure the sample latency', 'pending'),
+      steps: [step('baseline', 'Record the baseline', 'done', { confirmations: [confirmation('attest', 'att_baseline',
+        { confirmedBySession: reviewer }, 'Baseline reviewed by the sample reviewer')] }), step('measure', 'Measure the sample latency', 'pending'),
         step('report', 'Report the findings', 'pending')] }, { createdBySession: reviewer }),
     // Matches searches too, but the reader cannot read it.
     item(HIDDEN, 'Sample: Hidden latency migration', { currentStepId: null, updatedAt: at, updatedBySession: builder, updatedByUser: null,
@@ -155,7 +157,7 @@ function fixture({ version, plans }) {
         assert.equal(searchParams.get('asUser'), principalKey, 'item reads are scoped to the reader');
         if (legacy && searchParams.has('activeTurnSeqs')) return json(response, { error: { code: 'invalid_filter' } }, 400);
         const id = decodeURIComponent(pathname.slice('/api/work-items/'.length));
-        const row = visible.has(id) && works.get(id);
+        const row = visible.has(id) && !controls.detailGone.has(id) && works.get(id);
         const reply = row ? [{ schemaVersion: 1, resource: 'work items', item: structuredClone(row) }, 200] : [{ error: { code: 'not_found' } }, 404];
         // A held read answers late with what was true when it was asked.
         if (row && controls.holdDetail?.id === id && !controls.holdDetail.held) {
@@ -186,6 +188,12 @@ function fixture({ version, plans }) {
         assert.equal(searchParams.get('asUser'), principalKey, 'lists are scoped to the reader');
         return json(response, { schemaVersion: 1, resource: 'work items', items: [...works.values()].filter(row => visible.has(row.id) &&
           (!searchParams.has('createdBySession') || row.createdBySession === searchParams.get('createdBySession'))), page });
+      }
+      const assignment = /^\/api\/assignments\/asg_(\d\d)$/.exec(pathname);
+      if (assignment) {
+        const id = wi(Number(assignment[1]));
+        return visible.has(id) ? json(response, { schemaVersion: 1, resource: 'assignments', item: { id: `asg_${assignment[1]}`,
+          state: 'open', workItemId: id, holderKey: builder, rowVersion: 2 } }) : json(response, { error: { code: 'not_found' } }, 404);
       }
       if (pathname === '/api/decision-requests') return json(response, { schemaVersion: 1, resource: 'decision requests', items: [], page });
       const session = /^\/api\/sessions\/([^/]+)(?:\/([a-z-]+))?$/.exec(pathname);
@@ -234,6 +242,24 @@ function fixture({ version, plans }) {
     .filter(([, filters]) => (filters.workItemId === id || (broad && !filters.workItemId && !filters.sessionKey)) &&
       (filters.classes ?? []).some(name => 'work_item.updated'.startsWith(name)))
     .map(([subscriptionId]) => ({ row, subscriptionId })) : []);
+  /** A change on the open viewer's own item subscription (assignments, wakes, questions), which reads its cards again. */
+  function sheetChange(id) {
+    for (const socketRow of sockets) for (const [subscriptionId, filters] of socketRow.subscriptions) {
+      if (filters.workItemId !== id || !(filters.classes ?? []).some(name => 'assignment.updated'.startsWith(name))) continue;
+      socketRow.socket.send(JSON.stringify({ type: 'change', schemaVersion: 2, subscriptionId, seq: ++socketRow.seq,
+        class: 'assignment.updated', resource: 'assignments', op: 'upsert', occurredAt: Date.now(),
+        refs: { workItemId: id, assignmentId: `asg_${id.slice(-2)}`, sessionKey: builder } }));
+    }
+  }
+  /** A turn of the item's agent starting or ending, on the open viewer's agent subscription; the viewer confirms it with a read of the item's activity. */
+  function turnChange(id, started, turnSeq = 77) {
+    for (const socketRow of sockets) for (const [subscriptionId, filters] of socketRow.subscriptions) {
+      if (filters.sessionKey !== builder || !(filters.classes ?? []).includes(started ? 'turn.started' : 'turn.ended')) continue;
+      socketRow.socket.send(JSON.stringify({ type: 'change', schemaVersion: 2, subscriptionId, seq: ++socketRow.seq,
+        class: started ? 'turn.started' : 'turn.ended', resource: 'turns', op: 'upsert', occurredAt: Date.now(),
+        refs: { workItemId: id, assignmentId: `asg_${id.slice(-2)}`, sessionKey: builder, turnSeq }, payload: { jobRef: null } }));
+    }
+  }
   /** A plan edit: the row changes, then an invalidation whose payload must not be trusted over REST. */
   function update(id, change, payload) {
     const row = works.get(id);
@@ -247,7 +273,7 @@ function fixture({ version, plans }) {
   const beat = setInterval(() => {
     for (const row of sockets) if (row.auth && row.socket.readyState === 1) row.socket.send(JSON.stringify({ type: 'heartbeat', seq: row.seq }));
   }, 1000);
-  return { gateway, firehose, works, visible, requests, fixtureErrors, sockets, workSubscriptions, update, controls,
+  return { gateway, firehose, works, visible, requests, fixtureErrors, sockets, workSubscriptions, update, sheetChange, turnChange, controls,
     stop: () => clearInterval(beat) };
 }
 
@@ -645,6 +671,36 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await shot(tab, 'privacy-embedded-cleared');
       gw.visible.add(PLAN);
       await context.close();
+
+      // An item opened from search, not a pill: the viewer's own read of it says not found while the
+      // scoped cards read still returns it, and the socket stays up. An ordinary refresh of the open
+      // viewer must not bring the plan back from cached cards.
+      const cardsContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const cardsTab = await openChat(cardsContext, origin, pageErrors);
+      await cardsTab.getByRole('button', { name: 'Search work items', exact: true }).click();
+      const finder = cardsTab.getByRole('dialog', { name: 'Find a work item', exact: true });
+      await finder.getByRole('searchbox').fill('latency budget');
+      await finder.locator(`.tb-chat-work-search-result[data-work-item="${FOUND}"]`).click();
+      const open = cardsTab.locator(`[role="dialog"][data-work-item-viewer="${FOUND}"]`);
+      await open.locator('.tb-chat-plan').waitFor();
+      await expand(open, 'baseline', /Baseline reviewed/);
+      await until(() => gw.workSubscriptions(FOUND, { broad: false }).length > 0, 'the open viewer follows its item');
+      gw.controls.detailGone.add(FOUND);
+      const readMark = gw.requests.length;
+      gw.update(FOUND, () => ({}));
+      await until(() => gw.requests.slice(readMark).some(row => row.path.startsWith(`/api/work-items/${FOUND}`)),
+        'the viewer reads the changed item');
+      await until(async () => (await cardsTab.locator('.tb-chat-plan').count()) === 0 &&
+        !(await cardsTab.locator('body').innerText()).includes('Baseline reviewed'), 'the read that finds it gone clears the plan');
+      const mark = gw.requests.length;
+      gw.sheetChange(FOUND);
+      await until(() => gw.requests.slice(mark).some(row => row.path.startsWith('/api/assignments/')), 'the ordinary refresh of the open viewer');
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      assert.equal(await cardsTab.locator('.tb-chat-plan').count(), 0, 'cards still returning the item do not restore its plan');
+      assert.ok(!(await cardsTab.locator('body').innerText()).includes('Baseline reviewed'), 'nor its confirmations');
+      await shot(cardsTab, 'privacy-cards-cycle');
+      gw.controls.detailGone.delete(FOUND);
+      await cardsContext.close();
 
       gw.controls.readyDelay.set(PLAN, 1500);
       const standalone = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
