@@ -585,16 +585,23 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     row && row.id === id && (!best || row.rowVersion > best.rowVersion) ? row : best, undefined)?.plan;
   const planKeys = planSessions(plan).filter(key => !names.get(key)).join('\n');
   const namesAsked = useRef(new Set<string>());
+  // Names are read for as long as the viewer is open; one arriving must not stop the others.
+  const namesLifetime = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
-    const controller = new AbortController();
+    const lifetime = new AbortController();
+    namesLifetime.current = lifetime;
+    return () => { lifetime.abort(); namesAsked.current.clear(); };
+  }, [names, transport]);
+  useEffect(() => {
+    const signal = namesLifetime.current?.signal;
+    if (!signal || signal.aborted) return;
     for (const key of planKeys ? planKeys.split('\n') : []) {
       if (namesAsked.current.has(key)) continue;
       namesAsked.current.add(key);
-      transport.readAgentName(key, controller.signal).then(found => {
+      transport.readAgentName(key, signal).then(found => {
         if (found) { names.set(key, found); setNamed(value => value + 1); }
       }, () => { namesAsked.current.delete(key); });
     }
-    return () => controller.abort();
   }, [planKeys, names, transport]);
 
   const copyId = async () => {
