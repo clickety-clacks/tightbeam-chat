@@ -5,6 +5,10 @@
       {
         "title": "Decision pills match the agent you are talking to",
         "description": "The decision pills above a conversation now show the open questions from the agent you are chatting with, the agents it started, and questions raised in that chat, instead of mixing in unrelated ones."
+      },
+      {
+        "title": "Clearer recovery when a steered message is refused",
+        "description": "When a message sent to steer a running reply is clearly refused before it was delivered, you can now restore it to edit, or retry it, instead of being left unsure. If delivery is uncertain, Chat still waits to read back what happened."
       }
     ],
     "compatibleTightbeam": [
