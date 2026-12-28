@@ -5,7 +5,7 @@ import type { WorkItemSummary } from './types';
 import { isWorkItemId } from './workItemId';
 import { planStepMatching } from './workItemPlan';
 import { workItemBaseState, type WorkItemPills } from './workItemPills';
-import { WorkItemSearchUnsupported, type WorkItemSearchTransport } from './workItemPillsTransport';
+import { WorkItemSearchUnsupported, type WorkItemPage, type WorkItemSearchTransport } from './workItemPillsTransport';
 
 const plain = (value: string): string => formatVisibleIds(stripProvenanceMarkup(value)).replace(/\s+/g, ' ').trim();
 const SEARCH_SETTLE_MS = 250;
@@ -22,16 +22,25 @@ function matchesLocally(item: WorkItemSummary, query: string): boolean {
   return words.every(word => text.includes(word));
 }
 
-type Found =
-  | { readonly status: 'idle' }
-  | { readonly status: 'looking' }
-  | { readonly status: 'failed' }
-  | { readonly status: 'found'; readonly items: readonly WorkItemSummary[]; readonly local: boolean };
+/** Pages read for one query: the shown results always belong to the query in the field. */
+interface Results {
+  /** Mode, query and change generation the pages were read for. */
+  readonly key: string;
+  readonly query: string;
+  readonly pages: readonly WorkItemPage[];
+  readonly failed: boolean;
+}
+
+/** Newest first, each item once. */
+function pageItems(pages: readonly WorkItemPage[]): WorkItemSummary[] {
+  const seen = new Set<string>();
+  return pages.flatMap(page => [...page.items].reverse()).filter(item => !seen.has(item.id) && Boolean(seen.add(item.id)));
+}
 
 /**
  * One way into the viewer: find a work item the reader can read by words in its title or
  * steps, an issue or pull request number, or its ID. On Gateways without search, the work
- * items this page already has are searched instead.
+ * items the reader can read are read a page at a time and matched here.
  */
 export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClose }: {
   readonly pills: WorkItemPills;
@@ -42,8 +51,7 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
   readonly onClose: () => void;
 }) {
   const snapshot = useSyncExternalStore(pills.subscribe, pills.getSnapshot, pills.getSnapshot);
-  const [searched, setFound] = useState<Found>({ status: 'idle' });
-  const [unsupported, setUnsupported] = useState(!transport.searchWorkItems);
+  const [local, setLocal] = useState(!transport.searchWorkItems);
   const input = useRef<HTMLInputElement>(null);
   const sheet = useRef<HTMLElement>(null);
   const titleId = useId();
@@ -52,9 +60,15 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
   useLayoutEffect(() => { input.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key !== 'Escape') return;
+      if (event.defaultPrevented) return;
+      if (event.key === 'Escape') { event.preventDefault(); onClose(); return; }
+      // Keyboard focus stays in search while it is open.
+      if (event.key !== 'Tab' || !sheet.current) return;
+      const stops = [...sheet.current.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]')];
+      const index = stops.indexOf(document.activeElement as HTMLElement);
+      const next = stops[(index + (event.shiftKey ? -1 : 1) + stops.length) % stops.length];
       event.preventDefault();
-      onClose();
+      next?.focus();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -63,27 +77,60 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
   // Results are read again when any work item changes, since an item can enter or leave them.
   const [changed, setChanged] = useState(0);
   useEffect(() => pills.watchSearch(() => setChanged(value => value + 1)), [pills]);
-  const local = useMemo(() => trimmed ? snapshot.map(pill => pill.summary).filter(item => matchesLocally(item, trimmed)) : [],
-    [snapshot, trimmed]);
+  // How many pages the reader has asked for; a new query starts again at one.
+  const [wanted, setWanted] = useState(1);
+  useEffect(() => { setWanted(1); }, [trimmed, local]);
+  const [results, setResults] = useState<Results>();
+  const latest = useRef<Results | undefined>(undefined);
+  const key = `${local ? 'local' : 'search'}\n${trimmed}\n${changed}`;
   useEffect(() => {
-    if (!trimmed || unsupported || !transport.searchWorkItems) { setFound({ status: 'idle' }); return; }
+    if (!trimmed) return;
+    const have = latest.current?.key === key && !latest.current.failed ? latest.current.pages : [];
+    if (have.length >= wanted || (have.length && !have[have.length - 1].older)) return;
+    const read = local ? transport.listWorkItems : transport.searchWorkItems;
+    if (!read) return;
     const controller = new AbortController();
-    setFound(previous => previous.status === 'found' ? previous : { status: 'looking' });
-    const timer = setTimeout(() => {
-      transport.searchWorkItems!(trimmed, controller.signal).then(items => {
-        if (!controller.signal.aborted) setFound({ status: 'found', items, local: false });
-      }, (error: unknown) => {
+    const publish = (next: Results) => { latest.current = next; setResults(next); };
+    // Typing and bursts of changes settle first; an older page the reader asked for is read at once.
+    const timer = setTimeout(async () => {
+      const pages = [...have];
+      try {
+        while (pages.length < wanted) {
+          const before = pages[pages.length - 1]?.older;
+          if (pages.length && !before) break;
+          const page = local ? await transport.listWorkItems!(before, controller.signal)
+            : await transport.searchWorkItems!(trimmed, before, controller.signal);
+          if (controller.signal.aborted) return;
+          pages.push(page);
+        }
+        publish({ key, query: trimmed, pages, failed: false });
+      } catch (error) {
         if (controller.signal.aborted) return;
-        if (error instanceof WorkItemSearchUnsupported) setUnsupported(true);
-        else setFound({ status: 'failed' });
-      });
-    }, SEARCH_SETTLE_MS);
+        if (error instanceof WorkItemSearchUnsupported) { setLocal(true); return; }
+        publish({ key, query: trimmed, pages, failed: true });
+      }
+    }, have.length ? 0 : SEARCH_SETTLE_MS);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [trimmed, unsupported, transport, changed]);
-  const found: Found = !trimmed ? { status: 'idle' } : unsupported ? { status: 'found', items: local, local: true } : searched;
+  }, [key, trimmed, local, wanted, transport]);
+
+  // Only results read for the query in the field are shown or opened.
+  const current = results && results.query === trimmed && results.key.startsWith(local ? 'local\n' : 'search\n') ? results : undefined;
+  const items = useMemo(() => {
+    if (!trimmed || !current) return local && trimmed ? snapshot.map(pill => pill.summary).filter(item => matchesLocally(item, trimmed)) : [];
+    const read = pageItems(current.pages);
+    if (!local) return read;
+    const seen = new Set<string>();
+    return [...snapshot.map(pill => pill.summary), ...read]
+      .filter(item => matchesLocally(item, trimmed) && !seen.has(item.id) && Boolean(seen.add(item.id)));
+  }, [current, local, snapshot, trimmed]);
+  const last = current?.pages[current.pages.length - 1];
+  const older = last?.older;
+  const loadingOlder = Boolean(current && current.key === key && wanted > current.pages.length && older);
+  const incomplete = Boolean(older || current?.pages.some(page => page.partial));
+  const looking = Boolean(trimmed && !current && !(local && !transport.listWorkItems));
+  const failed = Boolean(current?.failed);
 
   const exactId = isWorkItemId(trimmed) ? trimmed : undefined;
-  const items = found.status === 'found' ? found.items : [];
   const states = new Map(snapshot.map(pill => [pill.id, pill.state]));
   const open = (item: WorkItemSummary) => onOpen(item.id, planStepMatching(item.plan, trimmed)?.id);
 
@@ -106,17 +153,19 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
       </header>
       <div className="tb-chat-work-sheet-scroll tb-chat-work-search-body" aria-live="polite">
         {!trimmed && <p className="tb-chat-work-note">Search the work you can read by a phrase, an issue or pull request number, or a work item ID.</p>}
-        {trimmed && unsupported && <p className="tb-chat-work-note">Searching the work items in this conversation.</p>}
+        {trimmed && local && <p className="tb-chat-work-note">This Gateway cannot search, so the work items you can read are matched here, newest first.</p>}
         {exactId && !items.some(item => item.id === exactId) && <button type="button" className="tb-chat-work-search-result"
           onClick={() => onOpen(exactId, undefined)}>
           <span className="tb-chat-work-search-title">Open {formatVisibleIds(exactId)}</span>
         </button>}
-        {found.status === 'looking' && <p className="tb-chat-work-note" role="status">Looking…</p>}
-        {found.status === 'failed' && <p className="tb-chat-work-box">The search could not be made. Try again in a moment.</p>}
-        {found.status === 'found' && !items.length && !exactId &&
-          <p className="tb-chat-work-note">No work item you can read matches “{trimmed}”.</p>}
-        {found.status === 'found' && items.length > 0 && <>
-          <p className="tb-chat-work-note">{items.length} work {items.length === 1 ? 'item matches' : 'items match'} “{trimmed}”</p>
+        {looking && <p className="tb-chat-work-note" role="status">Looking…</p>}
+        {failed && <p className="tb-chat-work-box">The search could not be made. Try again in a moment.</p>}
+        {current && !failed && !items.length && !exactId && <p className="tb-chat-work-note">{incomplete
+          ? `No match for “${trimmed}” yet.` : `No work item you can read matches “${trimmed}”.`}</p>}
+        {items.length > 0 && <>
+          <p className="tb-chat-work-note">{incomplete
+            ? `${items.length} work ${items.length === 1 ? 'item matches' : 'items match'} “${trimmed}” so far`
+            : `${items.length} work ${items.length === 1 ? 'item matches' : 'items match'} “${trimmed}”`}</p>
           <ul className="tb-chat-work-search-results">
             {items.map(item => {
               const state = states.get(item.id) ?? workItemBaseState(item);
@@ -137,6 +186,8 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
             })}
           </ul>
         </>}
+        {current && older && <button type="button" className="tb-chat-work-search-more" disabled={loadingOlder}
+          onClick={() => setWanted(current.pages.length + 1)}>{loadingOlder ? 'Looking…' : local ? 'Look through older work items' : 'Show older matches'}</button>}
       </div>
     </section>
   </div>;

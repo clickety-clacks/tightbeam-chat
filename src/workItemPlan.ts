@@ -21,13 +21,16 @@ export interface PlanStepView {
 
 export type PlanRow =
   | { readonly kind: 'step'; readonly view: PlanStepView }
-  /** A run of sealed steps folded into one row; `key` is its first step's id. */
-  | { readonly kind: 'fold'; readonly key: string; readonly from: number; readonly to: number; readonly steps: readonly PlanStepView[] };
+  /**
+   * A run of sealed steps as one row; `key` is its first step's id. Closed, the row stands
+   * for them; open, they follow it, and the row closes them again.
+   */
+  | { readonly kind: 'fold'; readonly key: string; readonly open: boolean; readonly steps: readonly PlanStepView[] };
 
 /** Plans this long fold their runs of sealed steps. */
 export const PLAN_FOLD_MIN_STEPS = 50;
-/** The shortest run of sealed steps that folds. */
-export const PLAN_FOLD_MIN_RUN = 4;
+/** The shortest run of sealed steps that folds: any consecutive run. */
+export const PLAN_FOLD_MIN_RUN = 2;
 
 export function planStepViews(plan: WorkItemPlan): readonly PlanStepView[] {
   return plan.steps.map((step, index) => {
@@ -48,7 +51,8 @@ const folds = (view: PlanStepView) => view.mark === 'sealed' && !view.current &&
 /**
  * The list as shown. In a plan of fifty steps or more, runs of sealed steps fold into
  * one row so that the few that need a look are not buried. Plain ticks, failures, the
- * current step and steps not started never fold. A fold the reader opened stays open.
+ * current step and steps not started never fold. A fold the reader opened stays open
+ * until the reader closes it.
  */
 export function planRows(views: readonly PlanStepView[], unfolded: ReadonlySet<string>): readonly PlanRow[] {
   const rows: PlanRow[] = [];
@@ -57,8 +61,8 @@ export function planRows(views: readonly PlanStepView[], unfolded: ReadonlySet<s
     let end = at;
     if (foldable && folds(views[at])) while (end + 1 < views.length && folds(views[end + 1])) end += 1;
     const run = views.slice(at, end + 1);
-    if (run.length >= PLAN_FOLD_MIN_RUN && !unfolded.has(run[0].step.id)) {
-      rows.push({ kind: 'fold', key: run[0].step.id, from: run[0].n, to: run[run.length - 1].n, steps: run });
+    if (run.length >= PLAN_FOLD_MIN_RUN) {
+      rows.push({ kind: 'fold', key: run[0].step.id, open: unfolded.has(run[0].step.id), steps: run });
     } else for (const view of run) rows.push({ kind: 'step', view });
     at = end + 1;
   }
@@ -67,7 +71,7 @@ export function planRows(views: readonly PlanStepView[], unfolded: ReadonlySet<s
 
 /** The fold that hides a step, so it can be put back before the step is shown. */
 export function foldHiding(rows: readonly PlanRow[], stepId: string): string | undefined {
-  for (const row of rows) if (row.kind === 'fold' && row.steps.some(view => view.step.id === stepId)) return row.key;
+  for (const row of rows) if (row.kind === 'fold' && !row.open && row.steps.some(view => view.step.id === stepId)) return row.key;
   return undefined;
 }
 

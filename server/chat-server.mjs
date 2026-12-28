@@ -345,6 +345,14 @@ function pillWorkItem(value, principalKey) {
   };
 }
 
+function pillWorkItemPage(body, principalKey) {
+  if (!Array.isArray(body.items)) return undefined;
+  const cursor = textOrNull(body.page?.oldestCursor);
+  return { items: body.items.map((item) => pillWorkItem(item, principalKey)).filter(Boolean),
+    oldestCursor: cursor, hasOlder: body.page?.hasMoreBefore === true && cursor !== null,
+    ...(body.page?.partial === true ? { partial: true } : {}) };
+}
+
 // Each read keeps only the fields a pill or its sheet shows. Prompts, bodies and
 // histories that the Gateway sends with them never reach the browser.
 const WORK_ITEM_PILL_PROJECTIONS = {
@@ -427,9 +435,11 @@ const WORK_ITEM_PILL_PROJECTIONS = {
       options: (Array.isArray(row.options) ? row.options : [])
         .map((option) => typeof option === 'string' ? option : option?.label).filter((label) => typeof label === 'string'),
     })) } : undefined,
-  // Work items the reader can read that match a search, with their plans.
-  search: (body, principalKey) => Array.isArray(body.items) ? {
-    items: body.items.map((item) => pillWorkItem(item, principalKey)).filter(Boolean) } : undefined,
+  // One page of the work items the reader can read that match a search, with their plans,
+  // and where the next older page starts.
+  search: (body, principalKey) => pillWorkItemPage(body, principalKey),
+  // One page of the work items the reader can read, for searching them here on Gateways without search.
+  collection: (body, principalKey) => pillWorkItemPage(body, principalKey),
   'agent-questions': (body) => Array.isArray(body.items) ? {
     questions: body.items.filter((row) => row && typeof row.id === 'string').map((row) => ({
       id: row.id, question: textOrNull(row.question), assignmentId: textOrNull(row.assignmentId),
@@ -439,8 +449,8 @@ const WORK_ITEM_PILL_PROJECTIONS = {
 };
 
 // Every route makes exactly one Gateway read, for one item, agent, turn or wait,
-// for the reader's own questions, or for one search of the work items the reader can read.
-// None lists the org.
+// for the reader's own questions, or for one page of the work items the reader can read,
+// searched or not. Each is read as the reader; none lists the org.
 function parseWorkItemPillsTarget(pathname, routeParams, principalKey) {
   const asUser = `asUser=${encodeURIComponent(principalKey)}`;
   const dispatch = (verb, params) => ({ dispatch: { verb, asUser: principalKey, params } });
@@ -454,12 +464,21 @@ function parseWorkItemPillsTarget(pathname, routeParams, principalKey) {
       ...raisers.map((raiser) => ['raiserSessionKey', raiser])]);
     return { projection, path: `/api/decision-requests?${query}` };
   }
-  // One search of the work items the reader can read. Older Gateways refuse `q`;
-  // the browser then searches the work items it already has.
-  if (projection === 'search' && rest === undefined) {
-    const q = routeParams.length === 1 && routeParams[0][0] === 'q' ? routeParams[0][1].trim() : '';
-    if (!q) return undefined;
-    return { projection, searchable: true, path: `/api/work-items?${new URLSearchParams([['asUser', principalKey], ['q', q]])}` };
+  // One page of a search of the work items the reader can read, the latest page unless
+  // `before` names an older one. Older Gateways refuse `q`; the browser then reads the
+  // collection below, a page at a time, and matches it itself.
+  if ((projection === 'search' || projection === 'collection') && rest === undefined) {
+    const names = routeParams.map(([name]) => name);
+    const allowed = projection === 'search' ? ['q', 'before'] : ['before'];
+    if (names.some((name) => !allowed.includes(name)) || new Set(names).size !== names.length) return undefined;
+    const q = routeParams.find(([name]) => name === 'q')?.[1].trim() ?? '';
+    const before = routeParams.find(([name]) => name === 'before')?.[1];
+    if ((projection === 'search' && !q) || before === '') return undefined;
+    const query = new URLSearchParams([['asUser', principalKey]]);
+    if (q) query.set('q', q);
+    if (before) query.set('before', before);
+    else if (projection === 'collection') query.set('tail', 'true');
+    return { projection, searchable: projection === 'search', path: `/api/work-items?${query}` };
   }
   const includeActivity = projection === 'work-item' && routeParams.length === 1 &&
     routeParams[0][0] === 'activeTurnSeqs' && routeParams[0][1] === 'true';

@@ -420,8 +420,11 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
   const liveView = useSyncExternalStore(live?.subscribe ?? noLive, live?.getSnapshot ?? (() => NO_LIVE), live?.getSnapshot ?? (() => NO_LIVE));
   // The latest item read that carries the plan: the item read itself, not the card roster.
   const [planSeen, setPlanSeen] = useState<WorkItemSummary>();
+  // Once a read says the reader can no longer see the item, nothing read before may show its plan again.
+  const unavailable = useRef(false);
   const notePlan = useCallback((summary: WorkItemSummary) => {
-    if (summary.id === id) setPlanSeen(previous => !previous || summary.rowVersion >= previous.rowVersion ? summary : previous);
+    if (summary.id !== id || unavailable.current) return;
+    setPlanSeen(previous => !previous || summary.rowVersion >= previous.rowVersion ? summary : previous);
   }, [id]);
   const [, setNamed] = useState(0);
 
@@ -434,7 +437,11 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     let handle: ReturnType<WorkItemPills['openSheet']> | undefined;
     let stopSessions: (() => void) | undefined;
     /** The bounded opening and recovery read. A visible cycle reuses facts covered by notices. */
+    let issued = 0;
+    let applied = 0;
     const readSheet = (again: boolean, stop?: AbortSignal) => {
+      // An answer older than one already shown never replaces it.
+      const order = ++issued;
       const seen = pills.changesSeen(id);
       const generation = nextWorkItemActivityGeneration();
       const startedIn = sheetLive?.currentGeneration();
@@ -452,7 +459,11 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
         if (!again) opening = 'done';
         // A later read with any part that failed would show less than is shown: keep what is shown.
         if (again && tracked?.failed()) { sheetLive?.readFailed(startedIn); return; }
+        if (order < applied) return;
+        applied = order;
         setNow(Date.now());
+        unavailable.current = !data;
+        if (!data) setPlanSeen(undefined);
         setState(data ? { status: 'ready', data } : { status: 'gone' });
         if (data) {
           const running = data.groups.flatMap(({ steps: [step] }) =>
@@ -548,7 +559,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
   // The plan rides on every item read this dialog already makes: the pill, the sheet's own
   // read and live item updates. The newest of them wins. Gateways without plans send none.
   const sheetItem = state.status === 'ready' ? (liveView.data ?? state.data).item : undefined;
-  const plan = [pill?.summary, sheetItem, planSeen].reduce<WorkItemSummary | undefined>((best, row) =>
+  const plan = state.status === 'gone' ? undefined : [pill?.summary, sheetItem, planSeen].reduce<WorkItemSummary | undefined>((best, row) =>
     row && row.id === id && (!best || row.rowVersion > best.rowVersion) ? row : best, undefined)?.plan;
   const planKeys = planSessions(plan).filter(key => !names.get(key)).join('\n');
   const namesAsked = useRef(new Set<string>());

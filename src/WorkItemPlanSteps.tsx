@@ -130,37 +130,42 @@ export function WorkItemPlanSteps({ plan, name, now, focusStep, onFocused }: {
     setOpen(previous => previous === id ? null : id);
   };
 
+  const stepRow = (view: PlanStepView, inRun: boolean) => {
+    const expanded = open === view.step.id;
+    return <li key={view.step.id} className={`tb-chat-plan-step${expanded ? ' tb-chat-plan-step-open' : ''}`}
+      data-plan-step={view.step.id} data-mark={view.mark} data-current={view.current || undefined}
+      data-failed={view.failure !== null || undefined} data-run={inRun || undefined}>
+      <button type="button" className="tb-chat-plan-row" aria-expanded={expanded}
+        onClick={event => toggle(view.step.id, event.currentTarget)}>
+        <Mark mark={view.mark} failed={view.failure !== null} />
+        <span className="tb-chat-plan-name">{plain(view.step.title) || 'Untitled step'}
+          {view.failure !== null && <span className="tb-chat-plan-failure">{plain(view.failure)}</span>}</span>
+      </button>
+      {expanded && <StepDetail view={view} planBy={planBy} name={name} now={now} />}
+    </li>;
+  };
+
   if (!views.length) return <p className="tb-chat-work-box">This plan has no steps yet.</p>;
   return <div className="tb-chat-plan">
     <p className="tb-chat-plan-by">{planBy === 'You' ? 'Your plan' : planBy === 'The agent' ? 'The agent’s plan' : `${planBy}’s plan`}</p>
     <ol ref={list} className="tb-chat-plan-steps" aria-label="Steps">
-      {rows.map(row => {
-        if (row.kind === 'fold') {
-          const count = row.to - row.from + 1;
-          return <li key={`fold-${row.key}`} className="tb-chat-plan-fold">
-            <button type="button" className="tb-chat-plan-row" aria-label={`Steps ${row.from} to ${row.to}. Each was marked done and confirmed by someone else. Show these ${count} steps.`}
-              onClick={() => setUnfolded(previous => new Set([...previous, row.key]))}>
-              <span className="tb-chat-plan-n" aria-hidden="true" />
-              <Mark mark="sealed" folded />
-              <span className="tb-chat-plan-name">Steps {row.from}–{row.to}
-                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 9.5 12 5.5l4 4M8 14.5l4 4 4-4" /></svg></span>
-            </button>
-          </li>;
-        }
-        const { view } = row;
-        const expanded = open === view.step.id;
-        return <li key={view.step.id} className={`tb-chat-plan-step${expanded ? ' tb-chat-plan-step-open' : ''}`}
-          data-plan-step={view.step.id} data-mark={view.mark} data-current={view.current || undefined}
-          data-failed={view.failure !== null || undefined}>
-          <button type="button" className="tb-chat-plan-row" aria-expanded={expanded}
-            onClick={event => toggle(view.step.id, event.currentTarget)}>
-            <span className="tb-chat-plan-n">{view.n}</span>
-            <Mark mark={view.mark} failed={view.failure !== null} />
-            <span className="tb-chat-plan-name">{plain(view.step.title) || `Step ${view.n}`}
-              {view.failure !== null && <span className="tb-chat-plan-failure">{plain(view.failure)}</span>}</span>
+      {rows.flatMap(row => {
+        if (row.kind === 'step') return [stepRow(row.view, false)];
+        const count = row.steps.length;
+        const fold = <li key={`fold-${row.key}`} className={`tb-chat-plan-fold${row.open ? ' tb-chat-plan-fold-open' : ''}`}>
+          <button type="button" className="tb-chat-plan-row" aria-expanded={row.open}
+            aria-label={`${count} steps, each marked done and confirmed by someone else. ${row.open ? 'Hide' : 'Show'} these steps.`}
+            onClick={() => setUnfolded(previous => {
+              const next = new Set(previous);
+              if (row.open) next.delete(row.key); else next.add(row.key);
+              return next;
+            })}>
+            <Mark mark="sealed" folded />
+            <span className="tb-chat-plan-name">{count} confirmed steps
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 10l5 5 5-5" /></svg></span>
           </button>
-          {expanded && <StepDetail view={view} planBy={planBy} name={name} now={now} />}
         </li>;
+        return row.open ? [fold, ...row.steps.map(view => stepRow(view, true))] : [fold];
       })}
     </ol>
   </div>;
