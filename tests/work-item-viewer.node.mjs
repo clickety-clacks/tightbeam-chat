@@ -23,6 +23,7 @@ const { WebSocketServer } = require('ws');
 
 const evidence = process.env.WORK_ITEM_VIEWER_EVIDENCE ? path.resolve(process.env.WORK_ITEM_VIEWER_EVIDENCE) : undefined;
 if (evidence) await fs.mkdir(evidence, { recursive: true });
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function shot(tab, name) {
   if (!evidence) return;
   // Let sheets finish rising so the picture is what the reader sees.
@@ -106,7 +107,7 @@ function fixture({ version, plans }) {
   const requests = [], fixtureErrors = [], sockets = new Set();
   // Test controls: search page size, one failed older search page, held item reads, late subscription readiness.
   // detailGone: the item's own REST read says not found while the scoped cards read still returns it.
-  const controls = { searchPage: 100, failOlderSearch: 0, holdDetail: undefined, readyDelay: new Map(), detailGone: new Set(), turns: new Map() };
+  const controls = { searchPage: 100, failOlderSearch: 0, holdDetail: undefined, holdActivity: undefined, readyDelay: new Map(), detailGone: new Set(), turns: new Map() };
   const item = (id, title, plan, extra = {}) => ({ id, title, state: 'open', started: true, holders: [builder],
     failReason: null, createdAt: at + Number(id.slice(-2)), createdBySession: sessionKey, rowVersion: 1,
     waiting: { agent: false, event: false, time: false, userIds: [] },
@@ -160,6 +161,17 @@ function fixture({ version, plans }) {
         assert.equal(searchParams.get('asUser'), principalKey, 'item reads are scoped to the reader');
         if (legacy && searchParams.has('activeTurnSeqs')) return json(response, { error: { code: 'invalid_filter' } }, 400);
         const id = decodeURIComponent(pathname.slice('/api/work-items/'.length));
+        // A held activity read answers when released, with what is true then.
+        const activity = controls.holdActivity;
+        if (activity?.id === id && searchParams.has('activeTurnSeqs') && !activity.held) {
+          activity.held = true;
+          activity.release = () => {
+            const now = visible.has(id) && !controls.detailGone.has(id) && works.get(id);
+            json(response, ...(now ? [{ schemaVersion: 1, resource: 'work items', item: { ...structuredClone(now), activeTurnSeqs: [], running: false } }, 200]
+              : [{ error: { code: 'not_found' } }, 404]));
+          };
+          return;
+        }
         const row = visible.has(id) && !controls.detailGone.has(id) && works.get(id);
         const active = [...controls.turns].filter(([, item]) => item === id).map(([seq]) => seq);
         const reply = row ? [{ schemaVersion: 1, resource: 'work items', item: { ...structuredClone(row),
@@ -707,7 +719,55 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
         assert.equal(await turnTab.locator('.tb-chat-plan').count(), 0, `a later refresh does not restore the plan (${gw.requests.length - mark} reads)`);
         assert.ok(!(await turnTab.locator('body').innerText()).includes('Reviewed clean'), 'nor its confirmations');
         gw.controls.detailGone.delete(PLAN);
+        gw.controls.turns.delete(77);
         await turnContext.close();
+      }
+
+      // Before the viewer has opened: the pill's activity read for a new turn is still pending when the
+      // reader opens the pill, and the viewer waits for its subscriptions. The read then says not found
+      // while cards still hold the item. Neither the subscriptions settling nor the page coming back
+      // into view may open the viewer from those cards.
+      {
+        // Wide enough that every pill is in view, which is when a pill confirms its turns.
+        const raceContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const raceTab = await openChat(raceContext, origin, pageErrors);
+        const pill = raceTab.locator(`[data-work-item="${PLAN}"]`);
+        await pill.waitFor();
+        await until(() => gw.workSubscriptions(PLAN, { broad: false }).length > 0, 'the pill follows its item');
+        const activity = gw.controls.holdActivity = { id: PLAN };
+        gw.turnStarted(PLAN, 78);
+        await until(() => activity.held, 'the activity read is pending');
+        gw.controls.readyDelay.set(PLAN, 3000);
+        const subscribed = gw.requests.length;
+        await pill.click();
+        const open = raceTab.locator(`[role="dialog"][data-work-item-viewer="${PLAN}"]`);
+        await open.waitFor();
+        gw.controls.detailGone.add(PLAN);
+        activity.release();
+        const shown = async () => (await raceTab.locator('.tb-chat-plan').count()) > 0 || (await raceTab.locator('body').innerText()).includes('Reviewed clean');
+        // What the pill already knew may show at first; the read that finds the item gone clears it.
+        const released = gw.requests.length;
+        await until(async () => !await shown(), 'the pending read that finds it gone clears the viewer').catch(error => {
+          throw new Error(`${error.message}: requests after it ${JSON.stringify(gw.requests.slice(released).map(row => row.path.slice(0, 80)))}`); });
+        // Past the delayed readiness, watching all along that the plan never appears.
+        for (const end = Date.now() + 4500; Date.now() < end;) {
+          assert.ok(!await shown(), `the plan stays closed after the pending read finds it gone (${gw.requests.length - subscribed} requests)`);
+          await delay(150);
+        }
+        // Hidden, then shown again: a resumed opening must not read cards back into view either.
+        for (const state of ['hidden', 'visible']) await raceTab.evaluate(value => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+          Object.defineProperty(document, 'hidden', { configurable: true, get: () => value === 'hidden' });
+          document.dispatchEvent(new Event('visibilitychange'));
+        }, state);
+        await delay(1500);
+        assert.ok(!await shown(), 'coming back into view does not restore the plan or its confirmations');
+        await shot(raceTab, 'privacy-pending-opening');
+        gw.controls.readyDelay.delete(PLAN);
+        gw.controls.holdActivity = undefined;
+        gw.controls.detailGone.delete(PLAN);
+        gw.controls.turns.delete(78);
+        await raceContext.close();
       }
 
       // An item opened from search, not a pill: the viewer's own read of it says not found while the
