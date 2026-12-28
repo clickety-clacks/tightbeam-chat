@@ -31,13 +31,18 @@ are excluded. The conversation-scoped routes remain available for existing clien
 Requests without an asking conversation use the same direct read and answer route.
 
 Open requests are scoped to the selected agent and its transitive descendants.
-Scope starts from `currentRaiserSessionKey`, falling back to the original
-`raiserSessionKey`, so a request transferred from a retired agent remains visible
-to its current responsible agent. The original asking chat also keeps its filing
-scope. Answer history stays with the original raiser.
+Scope starts from the original `raiserSessionKey`; transferring current custody
+does not establish a filing or descendant relationship. Answer attribution and
+history also stay with that original raiser.
 `GET /__chat/api/decision-request-agents` projects the existing user-scoped Gateway
 `inspect` read into session keys, names and real `currentParent`/`spawnedBy` edges.
-An explicit null parent is preserved. `topologyParent` is never used because it
+An explicit null parent is preserved. When inspect omits a retired agent,
+the authenticated session-detail read recovers its original `spawnedBy` edge;
+these reads share the name-lookup cache and work across retired intermediate
+agents. The detail API does not expose real current-parent history for retired
+agents, so a relationship supported only by a historical reparent and absent
+from the original spawn chain cannot be established by these reads. Chat does
+not infer it from a custody transfer or synthetic topology fallback. `topologyParent` is never used because it
 can synthesize a Main relationship for agents that Main did not spawn. The graph
 is shared by ancestry and name lookups for the current hook lifetime and refreshed
 on reconnect, spawn and retirement notices. Those notices only re-evaluate

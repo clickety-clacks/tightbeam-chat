@@ -25,7 +25,6 @@ export interface DecisionRequest {
   answer?: string;
   answeredAt?: number;
   raiserSessionKey?: string;
-  currentRaiserSessionKey?: string;
   agentName?: string;
   note?: string;
   project?: string;
@@ -55,7 +54,6 @@ function decodeRequest(value: unknown): DecisionRequest | undefined {
   return { id, kind, status, question, raisedAt, options, artifacts,
     conciseAsk: text(row.conciseAsk) ?? text(context.conciseAsk),
     raiserSessionKey: text(row.raiserSessionKey) ?? (text(row.raiserId)?.startsWith('session:') ? String(row.raiserId).slice(8) : undefined),
-    currentRaiserSessionKey: text(row.currentRaiserSessionKey),
     agentName: text(row.raiserDisplayName) ?? text(row.raiserName),
     answeredAt: timestamp(row.answeredAt) ? row.answeredAt : timestamp(row.ruledAt) ? row.ruledAt : undefined,
     deadlineAt: timestamp(row.deadlineAt) ? row.deadlineAt : undefined,
@@ -83,11 +81,11 @@ export function createDecisionRequestTransport(
 ): DecisionRequestTransport {
   const path = (_sessionKey: string, id?: string) =>
     `/__chat/api/decision-requests${id ? '/' + encodeURIComponent(id) : ''}`;
-  type Scope = { agents?: Promise<Map<string, Json>>; graph?: Map<string, Json>; names: Map<string, Promise<string | undefined>>; work: Map<string, Promise<boolean>> };
+  type Scope = { agents?: Promise<Map<string, Json>>; graph?: Map<string, Json>; details: Map<string, Promise<Json | undefined>>; work: Map<string, Promise<boolean>> };
   const scopes = new WeakMap<AbortSignal, Scope>();
   function scope(signal: AbortSignal): Scope {
     let value = scopes.get(signal);
-    if (!value) { value = { work: new Map(), names: new Map() }; scopes.set(signal, value); }
+    if (!value) { value = { work: new Map(), details: new Map() }; scopes.set(signal, value); }
     return value;
   }
   function agents(signal: AbortSignal): Promise<Map<string, Json>> {
@@ -107,15 +105,23 @@ export function createDecisionRequestTransport(
       });
     return state.agents;
   }
-  async function agentName(key: string, signal: AbortSignal) {
+  function sessionDetail(key: string, signal: AbortSignal): Promise<Json | undefined> {
     const state = scope(signal);
-    const cached = text(state.graph?.get(key)?.displayName);
-    if (cached) return cached;
-    if (!state.names.has(key)) state.names.set(key,
+    if (!state.details.has(key)) state.details.set(key,
       fetch(`/__chat/api/sessions/${encodeURIComponent(key)}`, { signal, cache: 'no-store' })
-        .then(async reply => reply.ok ? text(object((await reply.json()).item).displayName) : undefined)
-        .catch(() => undefined));
-    return state.names.get(key);
+        .then(async reply => {
+          if (reply.status === 404) return undefined;
+          if (!reply.ok) throw new Error('Could not load the decision request agent.');
+          const item = object((await reply.json()).item);
+          return item;
+        }));
+    return state.details.get(key)!;
+  }
+  async function agentName(key: string, signal: AbortSignal) {
+    const cached = text(scope(signal).graph?.get(key)?.displayName);
+    if (cached) return cached;
+    try { return text((await sessionDetail(key, signal))?.displayName); }
+    catch { return undefined; }
   }
   return {
     global: true,
@@ -130,15 +136,20 @@ export function createDecisionRequestTransport(
       const graph = await agents(signal);
       if (row.raiserSessionKey) row.agentName = text(graph.get(row.raiserSessionKey)?.displayName) ?? row.agentName;
       const visited = new Set<string>();
-      let key = row.currentRaiserSessionKey ?? row.raiserSessionKey;
+      let key = row.raiserSessionKey;
       while (key && !visited.has(key)) {
         if (key === sessionKey) return true;
         visited.add(key);
         const item = graph.get(key);
-        if (!item) return false;
-        // inspect exposes the real spawn/reparent edge. Never use topologyParent:
-        // its Main fallback is a display relationship, not evidence of descent.
-        key = text('currentParent' in item ? item.currentParent : item.spawnedBy);
+        if (item) {
+          // Active inspect exposes the real spawn/reparent edge. Never use
+          // topologyParent: its Main fallback is not evidence of descent.
+          key = text('currentParent' in item ? item.currentParent : item.spawnedBy);
+        } else {
+          // inspect omits retired agents. Their authenticated detail retains
+          // the original spawn edge, independently of current custody.
+          key = text((await sessionDetail(key, signal))?.spawnedBy);
+        }
       }
       return false;
     },
@@ -227,7 +238,6 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
         raisedAt: before.raisedAt, note: row.note ?? before.note, project: row.project ?? before.project,
         workItemId: row.workItemId ?? before.workItemId, conciseAsk: row.conciseAsk ?? before.conciseAsk,
         raiserSessionKey: before.raiserSessionKey ?? row.raiserSessionKey,
-        currentRaiserSessionKey: row.currentRaiserSessionKey ?? before.currentRaiserSessionKey,
         answeredAt: row.answeredAt ?? before.answeredAt, agentName: row.agentName ?? before.agentName,
         answer: row.answer ?? before.answer, artifacts: row.artifacts.length ? row.artifacts : before.artifacts,
       } : row);
@@ -235,10 +245,15 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
     }
 
     async function inScope(row: DecisionRequest) {
-      return row.status !== 'open' || !source.global || row.raiserSessionKey === sessionKey ||
-        (row.currentRaiserSessionKey ?? row.raiserSessionKey) === sessionKey ||
-        await source.isInAgentTree?.(sessionKey, row, lifetime.signal) ||
-        await source.isFiledInChat?.(sessionKey, row, lifetime.signal);
+      if (row.status !== 'open' || !source.global || row.raiserSessionKey === sessionKey) return true;
+      let unavailable = false;
+      try { if (await source.isFiledInChat?.(sessionKey, row, lifetime.signal)) return true; }
+      catch { unavailable = true; }
+      try { if (await source.isInAgentTree?.(sessionKey, row, lifetime.signal)) return true; }
+      catch { unavailable = true; }
+      // Either independent source can prove scope even while the other retries.
+      if (unavailable) throw new Error('Could not confirm decision request scope.');
+      return false;
     }
 
     async function drain() {
