@@ -33,6 +33,18 @@ jobs:
         run: node --test tests/stop-turn.node.mjs
         env:
           CHAT_REPLAY_TOOLS: ${{ runner.temp }}/browser-tools
+      - name: Work item viewer Chromium journey
+        run: node --test tests/work-item-viewer.node.mjs
+        env:
+          CHAT_REPLAY_TOOLS: ${{ runner.temp }}/browser-tools
+          WORK_ITEM_VIEWER_EVIDENCE: ${{ runner.temp }}/work-item-viewer
+      - name: Keep the work item viewer screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: work-item-viewer-${{ github.sha }}
+          path: ${{ runner.temp }}/work-item-viewer
+          if-no-files-found: ignore
 
   install-without-api:
     # Installs a real published release from github.com with api.github.com blocked, as on a network
