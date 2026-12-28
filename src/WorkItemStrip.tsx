@@ -501,6 +501,18 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
       });
     }
     setLive(sheetLive);
+    // A read elsewhere that finds the item gone ends live updates here as a read of ours would:
+    // what they kept is dropped, so only a new, successful read (Try again or reopening) shows it.
+    const stopUnavailable = pills.onUnavailable(other => {
+      if (other !== id) return;
+      stopSessions?.();
+      handle?.close();
+      sheetLive?.dispose();
+      stopSessions = undefined;
+      handle = undefined;
+      sheetLive = undefined;
+      setLive(undefined);
+    });
     // With live updates, the opening read also makes no read while the page is
     // hidden: hidden mid-read, it stops, and runs again when the page is shown.
     let opening: 'waiting' | 'reading' | 'owed' | 'done' = 'waiting';
@@ -523,6 +535,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     void (handle?.ready ?? Promise.resolve()).catch(() => {}).then(startOpening);
     return () => {
       controller.abort();
+      stopUnavailable();
       document.removeEventListener('visibilitychange', visibility);
       stopSessions?.();
       handle?.close();
