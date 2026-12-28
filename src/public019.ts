@@ -1519,7 +1519,10 @@ export function createPublic019Transport(config: Public019Config): { transport: 
           result.deviceId === submission.deviceId && result.clientMessageId === submission.clientMessageId &&
           typeof result.messageId === 'string' && result.messageId) return { outcome: 'accepted', messageId: result.messageId };
         if (response.status < 500) {
-          if (result.ok === false && ['steer_unsupported', 'steer_attachments_unsupported', 'steer_turn_ended', 'steer_rejected', 'client_message_conflict', 'invalid_message', 'attachment_over_limit'].includes(String(result.code))) {
+          if (result.ok === false && ['steer_unsupported', 'steer_attachments_unsupported', 'steer_turn_ended', 'steer_rejected', 'client_message_conflict'].includes(String(result.code))) {
+            return { outcome: 'refused', reason: typeof result.message === 'string' ? result.message : String(result.code) };
+          }
+          if (response.status === 200 && result.ok === false && ['invalid_message', 'attachment_over_limit'].includes(String(result.code))) {
             return { outcome: 'refused', reason: typeof result.message === 'string' ? result.message : String(result.code) };
           }
           const failure = body.error && typeof body.error === 'object' ? record(body.error) : null;
