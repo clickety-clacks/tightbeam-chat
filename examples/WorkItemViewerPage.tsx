@@ -38,7 +38,7 @@ export function WorkItemViewerPage() {
 
   if (!id || !isWorkItemId(id)) return <main className="chat-entry-state">
     <p>{id ? 'This address does not name a work item.' : 'This page shows one work item.'}</p>
-    <p>Open a work item from Chat, or add <code>?wi=</code> and its ID to this address.</p>
+    <p>Open a work item from Chat, or use <code>/work-items/&lt;id&gt;</code> with its full ID.</p>
   </main>;
   if (page.status === 'loading') return <main className="chat-entry-state" aria-busy="true"><p role="status">Connecting…</p></main>;
   if (page.status === 'error') return <main className="chat-entry-state" role="alert"><p>Couldn’t open the work item.</p>
