@@ -55,7 +55,12 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
   const child = 'agent:example:child';
   const grandchild = 'agent:example:grandchild';
   const outsider = 'agent:example:other';
+  const retired = 'agent:example:retired';
+  const retiring = 'agent:example:retiring';
   const scopeRows = pillsEnabled ? [
+    request('dr_live_retirement', { kind: 'operator', raiserSessionKey: retiring, currentRaiserSessionKey: retiring }),
+    request('dr_retired_descendant', { raiserSessionKey: retired, currentRaiserSessionKey: outsider }),
+    request('dr_unrelated_custody', { raiserSessionKey: outsider, currentRaiserSessionKey: sessionKey }),
     request('dr_child', { raiserSessionKey: child }),
     request('dr_grandchild', { raiserSessionKey: grandchild }),
     request('dr_chat_filing', { raiserSessionKey: outsider, workItemId: 'wi_00000000-0000-4000-8000-000000000003' }),
@@ -63,7 +68,20 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
     request('dr_unrelated_work', { raiserSessionKey: outsider, workItemId: 'wi_00000000-0000-4000-8000-000000000004' }),
     request('dr_unrelated', { raiserSessionKey: outsider }),
   ] : [];
-  const rows = new Map([hydrated, ...scopeRows].map(row => [row.id, row]));
+  // Unrelated scope reads fail first: they must not prevent a later own pill.
+  const rows = new Map([...(pillsEnabled ? [scopeRows.find(row => row.id === 'dr_unrelated')] : []),
+    hydrated, ...scopeRows].map(row => [row.id, row]));
+  let failInspect = pillsEnabled;
+  let graphReads = 0;
+  let decisionLists = 0;
+  const subsetReads = [];
+  const agents = [
+    { sessionKey, displayName: agentName, spawnedBy: null, currentParent: null },
+    { sessionKey: child, displayName: 'Child planner', spawnedBy: sessionKey },
+    { sessionKey: grandchild, displayName: 'Nested planner', spawnedBy: child },
+    { sessionKey: outsider, displayName: 'Independent planner', spawnedBy: null },
+    { sessionKey: retiring, displayName: 'Retiring planner', spawnedBy: child },
+  ];
   const submissions = [];
   const detailReads = [];
   let decisionReadiness = 0;
@@ -82,13 +100,12 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
         const command = JSON.parse(Buffer.concat(chunks));
         const { verb, asUser, params } = command;
         assert.equal(asUser, principalKey);
-        if (verb === 'inspect') return json(response, { result: { sessions: [
-          { sessionKey, displayName: agentName, spawnedBy: null, currentParent: null },
-          { sessionKey: child, displayName: 'Child planner', spawnedBy: sessionKey },
-          { sessionKey: grandchild, displayName: 'Nested planner', spawnedBy: child },
-          { sessionKey: outsider, displayName: 'Independent planner', spawnedBy: null },
-        ] } });
+        if (verb === 'inspect') {
+          graphReads++;
+          return json(response, failInspect ? {} : { result: { sessions: agents } }, failInspect ? 503 : 200);
+        }
         if (verb === 'decision-requests') {
+          decisionLists++;
           // Global history includes answered rows so reopening Chat preserves one entry per ID.
           return json(response, { result: { decisionRequests: params.status === 'all'
             ? [...rows.values()] : hydrated.status === 'open' ? [hydrated] : [] } });
@@ -109,6 +126,7 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
       if (pathname.startsWith('/api/work-items/')) return json(response, { item: works.get(pathname.slice('/api/work-items/'.length)) });
       if (pathname === '/api/work-items') {
         const ids = searchParams.getAll('ids');
+        if (ids.length) subsetReads.push([...ids]);
         return json(response, { items: [...works.values()].filter(item =>
           (!ids.length || ids.includes(item.id)) && (!searchParams.has('createdBySession') ||
           item.createdBySession === searchParams.get('createdBySession'))), page });
@@ -132,9 +150,9 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
       }
       if (pathname.startsWith('/api/sessions/') && !pathname.slice('/api/sessions/'.length).includes('/')) {
         const key = decodeURIComponent(pathname.slice('/api/sessions/'.length));
-        const parents = { [child]: sessionKey, [grandchild]: child };
+        const parents = { [child]: sessionKey, [grandchild]: child, [retired]: child, [retiring]: child };
         return json(response, { schemaVersion: 1, resource: 'sessions', item: { sessionKey: key, rowVersion: 1, displayName: agentName,
-          spawnedBy: parents[key] ?? null, topologyParent: parents[key] ?? (key === outsider ? sessionKey : null), state: 'active' } });
+          spawnedBy: parents[key] ?? null, topologyParent: parents[key] ?? (key === outsider ? sessionKey : null), state: key === retired || (key === retiring && !agents.some(agent => agent.sessionKey === retiring)) ? 'retired' : 'active' } });
       }
       return json(response, {}, 404);
     } catch (error) {
@@ -224,15 +242,76 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
       const transcript = id => conversation.locator(`article[data-decision-request-id="${id}"]`);
       const first = pill(hydrated.id);
       await first.waitFor();
+      assert.ok(failInspect, 'own pill visible while inspect is unavailable');
+      await first.click();
+      const offlineSheet = tab.getByRole('dialog', { name: 'Choose a route', exact: true });
+      await offlineSheet.waitFor();
+      assert.match(await offlineSheet.locator('header').innerText(), /Sample planner/);
+      await offlineSheet.getByRole('button', { name: 'Close request', exact: true }).click();
+      await pill('dr_chat_filing').waitFor();
+      assert.ok(graphReads >= 1 && graphReads <= decisionLists, 'failed graph read is shared within hydration');
+      failInspect = false;
       // Initial hydration includes genuine descendants and work filed before the
       // loaded transcript, while Main fallback topology does not imply ancestry.
-      for (const id of ['dr_child', 'dr_grandchild', 'dr_chat_filing', 'dr_assignment_filing']) await pill(id).waitFor();
+      for (const id of ['dr_child', 'dr_grandchild', 'dr_chat_filing', 'dr_assignment_filing', 'dr_retired_descendant', 'dr_live_retirement']) await pill(id).waitFor();
       assert.equal(await pill('dr_unrelated').count(), 0);
+      assert.equal(await pill('dr_unrelated_custody').count(), 0, 'custody alone is not filing ancestry');
       assert.equal(await pill('dr_unrelated_work').count(), 0);
-      for (const row of scopeRows.filter(row => row.id !== 'dr_unrelated')) {
+      for (const row of scopeRows.filter(row => !['dr_unrelated', 'dr_unrelated_work', 'dr_unrelated_custody', 'dr_live_retirement'].includes(row.id))) {
         publish('changed', { ...row, status: 'withdrawn', rowVersion: 2 }, { scoped: true });
         await pill(row.id).waitFor({ state: 'detached' });
       }
+      const counts = () => ({ graph: graphReads, list: decisionLists, details: detailReads.length });
+      const scopeNotice = (eventClass, refs = {}, payload) => decisionSocket.send(JSON.stringify({
+        type: 'change', seq: ++sequence, subscriptionId, class: eventClass, refs, payload }));
+      // Operators remain open on retirement; only active inspect membership changes.
+      const retirementGraph = tab.waitForResponse(response => new URL(response.url()).pathname ===
+        '/__chat/api/decision-request-agents');
+      agents.splice(agents.findIndex(agent => agent.sessionKey === retiring), 1);
+      scopeNotice('session.retired', { sessionKey: retiring }, {
+        sessionKey: retiring, state: 'retired', spawnedBy: child });
+      await retirementGraph;
+      await pill('dr_live_retirement').waitFor();
+      // Routine session notices are not subscribed and must cause no reads even
+      // if a server forwards one. A subsequent graph change is a processing barrier.
+      const beforeRoutine = counts();
+      assert.ok(!decisionClasses.includes('session.') && !decisionClasses.includes('session.updated'));
+      scopeNotice('session.updated', { sessionKey });
+      agents.find(agent => agent.sessionKey === outsider).spawnedBy = sessionKey;
+      scopeNotice('session.spawned', { sessionKey: outsider });
+      await pill('dr_unrelated').waitFor();
+      assert.equal(decisionLists, beforeRoutine.list);
+      assert.equal(detailReads.length, beforeRoutine.details);
+      assert.equal(graphReads, beforeRoutine.graph + 1, 'one shared graph read, none for routine update');
+      agents.find(agent => agent.sessionKey === outsider).spawnedBy = null;
+      const beforeRetire = counts();
+      scopeNotice('session.retired', { sessionKey: outsider });
+      await pill('dr_unrelated').waitFor({ state: 'detached' });
+      assert.equal(decisionLists, beforeRetire.list);
+      assert.equal(detailReads.length, beforeRetire.details);
+      assert.equal(graphReads, beforeRetire.graph + 1);
+      const beforeFiling = counts();
+      const subsetsBefore = subsetReads.length;
+      const subsetResponse = tab.waitForResponse(response => response.url().includes('filed-work-items?') &&
+        response.url().includes(encodeURIComponent(foreignWork.id)));
+      foreignWork.createdBySession = sessionKey;
+      scopeNotice('session_record_event.created', { sessionKey }, {
+        eventId: 'work_item.filed:' + foreignWork.id, sessionKey,
+        kind: 'work_item.filed', at: raisedAt + 1000,
+        record: { type: 'work-item', id: foreignWork.id, workItemId: foreignWork.id, detail: foreignWork.title },
+        actorSessionKey: sessionKey, tiedAs: ['creator'], cause: null, noticeMessageIds: [] });
+      await subsetResponse;
+      assert.equal(decisionLists, beforeFiling.list);
+      assert.equal(detailReads.length, beforeFiling.details);
+      assert.equal(graphReads, beforeFiling.graph);
+      assert.deepEqual(subsetReads.slice(subsetsBefore), [[foreignWork.id]]);
+      await pill('dr_unrelated_work').waitFor();
+      publish('changed', { ...rows.get('dr_unrelated_work'), status: 'withdrawn', rowVersion: 2 }, { scoped: true });
+      await pill('dr_unrelated_work').waitFor({ state: 'detached' });
+      assert.equal(rows.get('dr_live_retirement').status, 'open');
+      await pill('dr_live_retirement').waitFor();
+      publish('changed', { ...rows.get('dr_live_retirement'), status: 'ruled', rowVersion: 2 }, { scoped: true });
+      await pill('dr_live_retirement').waitFor({ state: 'detached' });
       const workPill = tab.locator(`[data-work-item="${workId}"]`);
       await workPill.waitFor();
       assert.match(await workPill.innerText(), /Waiting on you/);
