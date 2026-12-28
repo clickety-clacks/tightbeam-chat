@@ -36,8 +36,10 @@ Open requests are scoped to the selected agent and its transitive descendants.
 An explicit null parent is preserved. `topologyParent` is never used because it
 can synthesize a Main relationship for agents that Main did not spawn. The graph
 is shared by ancestry and name lookups for the current hook lifetime and refreshed
-on reconnect and session changes. Transient failures retry without removing cards
-already shown.
+on reconnect, spawn and retirement notices. Those notices only re-evaluate
+held open rows against the graph; routine session updates do not trigger reads. Transient failures retry without removing cards
+already shown. Names use the cached graph when available and otherwise keep the
+request’s own name, so an unavailable graph does not block the chat’s own requests.
 
 A request linked to work created in this chat also supplies local scope. The
 adapter checks the existing `filed-work-items?ids=...` route, whose Gateway read
@@ -45,7 +47,8 @@ filters by `createdBySession`, independently of loaded transcript pages. Request
 linked through an assignment recover that work link through the existing
 user-authorized assignment read. Repeated links share a cached check. Live
 `session_record_event.created` notices for this conversation invalidate that
-filing evidence; decision lifecycle notices reread the request. Global Firehose
+filing evidence only for open requests linked to that event’s work item; other
+record events do not trigger reads. Decision lifecycle notices reread the request. Global Firehose
 receipt alone never establishes scope. A request filed directly by this chat's
 agent is covered by its raiser session key. Conversation-scoped custom transports
 (`global` absent or false) retain all their open rows without adopting either

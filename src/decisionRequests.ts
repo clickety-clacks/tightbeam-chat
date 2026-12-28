@@ -65,6 +65,7 @@ function decodeRequest(value: unknown): DecisionRequest | undefined {
 
 export interface DecisionRequestTransport {
   readonly global?: boolean;
+  invalidateScope?(signal: AbortSignal, workItemId?: string): void;
   isFiledInChat?(sessionKey: string, row: DecisionRequest, signal: AbortSignal): Promise<boolean>;
   isInAgentTree?(sessionKey: string, row: DecisionRequest, signal: AbortSignal): Promise<boolean>;
   open(signal: AbortSignal): Promise<Public019Channel>;
@@ -80,7 +81,7 @@ export function createDecisionRequestTransport(
 ): DecisionRequestTransport {
   const path = (_sessionKey: string, id?: string) =>
     `/__chat/api/decision-requests${id ? '/' + encodeURIComponent(id) : ''}`;
-  type Scope = { agents?: Promise<Map<string, Json>>; work: Map<string, Promise<boolean>> };
+  type Scope = { agents?: Promise<Map<string, Json>>; graph?: Map<string, Json>; work: Map<string, Promise<boolean>> };
   const scopes = new WeakMap<AbortSignal, Scope>();
   function scope(signal: AbortSignal): Scope {
     let value = scopes.get(signal);
@@ -94,19 +95,28 @@ export function createDecisionRequestTransport(
         if (!reply.ok) throw new Error('Could not load decision request agents.');
         const body = await reply.json();
         if (!Array.isArray(body.items)) throw new Error('Invalid decision request agents.');
-        return new Map<string, Json>(body.items.flatMap((value: unknown) => {
+        const graph = new Map<string, Json>(body.items.flatMap((value: unknown) => {
           const item = object(value);
           const key = text(item.sessionKey);
           return key ? [[key, item] as [string, Json]] : [];
         }));
+        state.graph = graph;
+        return graph;
       }).catch(error => { state.agents = undefined; throw error; });
     return state.agents;
   }
   return {
     global: true,
     open,
+    invalidateScope(signal, workItemId) {
+      const state = scope(signal);
+      if (workItemId) {
+        for (const key of state.work.keys()) if (key.endsWith(':' + workItemId)) state.work.delete(key);
+      } else state.agents = undefined;
+    },
     async isInAgentTree(sessionKey, row, signal) {
       const graph = await agents(signal);
+      if (row.raiserSessionKey) row.agentName = text(graph.get(row.raiserSessionKey)?.displayName) ?? row.agentName;
       const visited = new Set<string>();
       let key = row.raiserSessionKey;
       while (key && !visited.has(key)) {
@@ -138,7 +148,6 @@ export function createDecisionRequestTransport(
     async list(sessionKey, signal) {
       // Reconnect hydration revalidates shared parent/name and filing evidence.
       scopes.delete(signal);
-      await agents(signal);
       const reply = await fetch(path(sessionKey), { signal, cache: 'no-store' });
       if (reply.status === 404 || reply.status === 405) return [];
       if (!reply.ok) throw new Error('Could not load decision requests.');
@@ -152,7 +161,7 @@ export function createDecisionRequestTransport(
       if (!reply.ok) throw new Error('Could not load the decision request.');
       const row = decodeRequest((await reply.json()).item);
       if (!row || row.id !== id) throw new Error('Invalid decision request detail.');
-      if (row.raiserSessionKey) row.agentName = text((await agents(signal)).get(row.raiserSessionKey)?.displayName) ?? row.agentName;
+      if (row.raiserSessionKey) row.agentName = text(scope(signal).graph?.get(row.raiserSessionKey)?.displayName) ?? row.agentName;
       return row;
     },
     async submit(sessionKey, id, mode, value, signal) {
@@ -181,6 +190,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
     const lifetime = new AbortController();
     const rows = new Map<string, DecisionRequest>();
     const pending = new Set<string>();
+    const scopePending = new Set<string>();
     const agentTree = new Set<string>();
     const subscriptionId = 'chat-decision-requests';
     let hydration = true;
@@ -211,11 +221,17 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
       publish();
     }
 
+    async function inScope(row: DecisionRequest) {
+      return row.status !== 'open' || !source.global || row.raiserSessionKey === sessionKey ||
+        await source.isInAgentTree?.(sessionKey, row, lifetime.signal) ||
+        await source.isFiledInChat?.(sessionKey, row, lifetime.signal);
+    }
+
     async function drain() {
       if (reading || lifetime.signal.aborted) return;
       reading = true;
       try {
-        while (!lifetime.signal.aborted && (hydration || pending.size)) {
+        while (!lifetime.signal.aborted && (hydration || pending.size || scopePending.size)) {
           if (hydration) {
             hydration = false;
             // Recheck cards already open when disconnected, including those that have
@@ -230,9 +246,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
               const before = rows.get(id);
               const row = await source.read(sessionKey, id, lifetime.signal);
               if (row) {
-                if (row.status !== 'open' || !source.global || row.raiserSessionKey === sessionKey ||
-                    await source.isInAgentTree?.(sessionKey, row, lifetime.signal) ||
-                    await source.isFiledInChat?.(sessionKey, row, lifetime.signal)) agentTree.add(id);
+                if (await inScope(row)) agentTree.add(id);
                 else agentTree.delete(id);
                 store(row);
               }
@@ -242,6 +256,22 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
               }
             } catch (error) {
               pending.add(id);
+              throw error;
+            }
+          }
+          for (const id of scopePending) {
+            if (lifetime.signal.aborted) break;
+            scopePending.delete(id);
+            const row = rows.get(id);
+            if (!row || row.status !== 'open') continue;
+            try {
+              const included = await inScope(row);
+              if (rows.get(id) !== row) { scopePending.add(id); continue; }
+              if (included) agentTree.add(id);
+              else agentTree.delete(id);
+              publish();
+            } catch (error) {
+              scopePending.add(id);
               throw error;
             }
           }
@@ -309,9 +339,22 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
             watch(90_000);
             if (frame.type !== 'change' || frame.subscriptionId !== subscriptionId ||
                 typeof frame.class !== 'string') return;
-            if (frame.class.startsWith('session.') || (frame.class === 'session_record_event.created' &&
-                object(frame.refs).sessionKey === sessionKey)) {
-              hydration = true; void drain(); return;
+            if (frame.class === 'session.spawned' || frame.class === 'session.retired') {
+              source.invalidateScope?.(lifetime.signal);
+              for (const row of rows.values()) if (row.status === 'open') scopePending.add(row.id);
+              void drain(); return;
+            }
+            if (frame.class === 'session_record_event.created' && object(frame.refs).sessionKey === sessionKey) {
+              const event = object(frame.payload);
+              const workItemId = text(object(event.record).id);
+              if (event.kind === 'work_item.filed' && workItemId) {
+                source.invalidateScope?.(lifetime.signal, workItemId);
+                for (const row of rows.values()) {
+                  if (row.status === 'open' && row.workItemId === workItemId) scopePending.add(row.id);
+                }
+                void drain();
+              }
+              return;
             }
             if (!frame.class.startsWith('decision_request.')) return;
             const id = text(object(frame.refs).decisionRequestId);
@@ -320,7 +363,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
         }, close);
         channel.send({ type: 'subscribe', protocolVersion: 2, subscriptionId,
           // Scoped lifecycle notices require an exact class match at the Gateway.
-          filters: { classes: ['decision_request.', 'decision_request.changed', 'session.', 'session_record_event.created'] } });
+          filters: { classes: ['decision_request.', 'decision_request.changed', 'session.spawned', 'session.retired', 'session_record_event.created'] } });
       } catch { close(); }
     }
 
