@@ -473,8 +473,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
           if (sheetLive) handle?.setSessions(sheetLive.sessions());
         } else {
           // The item is gone for this reader; there is nothing more to keep current.
-          handle?.close();
-          sheetLive?.dispose();
+          end();
         }
       }, () => {
         if (stopped()) return;
@@ -503,10 +502,17 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
       });
     }
     setLive(sheetLive);
+    // With live updates, the opening read also makes no read while the page is
+    // hidden: hidden mid-read, it stops, and runs again when the page is shown.
+    let opening: 'waiting' | 'reading' | 'owed' | 'done' = 'waiting';
+    let openingStop: AbortController | undefined;
     // A read elsewhere that finds the item gone ends live updates here as a read of ours would:
     // what they kept is dropped, so only a new, successful read (Try again or reopening) shows it.
-    const stopUnavailable = pills.onUnavailable(other => {
-      if (other !== id) return;
+    // It is final for this opening too: a wait for the subscription, a read owed until the page
+    // is shown, or one in flight never starts or applies another read after it.
+    const end = () => {
+      opening = 'done';
+      controller.abort();
       stopSessions?.();
       handle?.close();
       sheetLive?.dispose();
@@ -514,13 +520,10 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
       handle = undefined;
       sheetLive = undefined;
       setLive(undefined);
-    });
-    // With live updates, the opening read also makes no read while the page is
-    // hidden: hidden mid-read, it stops, and runs again when the page is shown.
-    let opening: 'waiting' | 'reading' | 'owed' | 'done' = 'waiting';
-    let openingStop: AbortController | undefined;
+    };
+    const stopUnavailable = pills.onUnavailable(other => { if (other === id) end(); });
     const startOpening = () => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || opening === 'done') return;
       if (sheetLive && !pageShown()) { opening = 'owed'; return; }
       opening = 'reading';
       openingStop = sheetLive ? new AbortController() : undefined;
