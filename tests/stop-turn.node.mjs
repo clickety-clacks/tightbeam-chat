@@ -41,6 +41,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
   let receivedAttachmentPost;
   const attachmentPosted = new Promise(resolve => { receivedAttachmentPost = resolve; });
   let steeringEnabled = false, attachmentSteeringEnabled = true, steerOutcome = 'accepted';
+  let steerReply, expectedSteerContent = 'Narrow the current plan.';
   let restored = false, olderTurnReads = 0, refusedEventFeeds = 0, heldHistory, initialTurnReads = 0;
   let heldCancel, receivedCancel, eventRefused;
   const eventRefusal = new Promise(resolve => { eventRefused = resolve; });
@@ -106,12 +107,14 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
         steers.push(command);
         assert.equal(command.action, 'steer_current_run');
         assert.equal(command.turnSeq, 45);
+        if (steerReply === 'drop') return incoming.socket.destroy();
+        if (steerReply) return json(response, steerReply.body, steerReply.status);
         if (steerOutcome !== 'accepted') return json(response, { ok: false, sessionKey,
           action: command.action, status: 'running', code: steerOutcome,
           message: steerOutcome === 'steer_rejected' ? 'The harness declined this input.' : 'Delivery is uncertain.' });
-        assert.equal(command.content, 'Narrow the current plan.');
+        assert.equal(command.content, expectedSteerContent);
         return json(response, { ok: true, sessionKey, action: command.action, turnSeq: 45,
-          messageId: 'steered-1', deviceId: command.deviceId, clientMessageId: command.clientMessageId });
+          messageId: `steered-${steers.length}`, deviceId: command.deviceId, clientMessageId: command.clientMessageId });
       }
       if (p === '/version') return json(response, { server: 'tightbeam', version: '0.1.19', protocolVersion: 1 });
       if (p === '/agent/dispatch') {
@@ -442,6 +445,113 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
       op: 'upsert', refs: { sessionKey, messageId: recovered.id }, payload: recovered });
     await uncertain.waitFor({ state: 'hidden' });
     await tab.getByText('An uncertain steer.', { exact: true }).waitFor();
+    // Definite pre-dispatch validation refusals from the gateway: say why and let the person edit or retry.
+    let nextSeq = 108;
+    const publishSteered = command => {
+      const row = { ...steeredMessage, id: `steered-${steers.indexOf(command) + 1}`, seq: nextSeq, at: raisedAt + nextSeq,
+        content: command.content, deviceId: command.deviceId, clientMessageId: command.clientMessageId };
+      nextSeq++;
+      messages.push(row);
+      publish({ type: 'change', schemaVersion: 2, class: 'message.created', resource: 'messages',
+        op: 'upsert', refs: { sessionKey, messageId: row.id }, payload: row });
+    };
+    const steerWith = async (text, reply) => {
+      steerReply = reply;
+      await composer.fill(text);
+      await send.click();
+      await liveSteer.click();
+    };
+    const steerRefusals = [
+      { text: 'Steer with a malformed body.', reason: 'Steering content must be text.',
+        reply: { status: 400, body: { error: { code: 'invalid_message', message: 'Steering content must be text.' } } } },
+      { text: 'Steer the gateway refuses inline.', reason: 'The steering message is empty after trimming.',
+        reply: { status: 200, body: { ok: false, sessionKey, action: 'steer_current_run', code: 'invalid_message',
+          message: 'The steering message is empty after trimming.' } } },
+      { text: 'Steer with too much attached.', reason: 'Attachments exceed the steering limit.',
+        reply: { status: 200, body: { ok: false, sessionKey, action: 'steer_current_run', code: 'attachment_over_limit',
+          message: 'Attachments exceed the steering limit.' } } },
+    ];
+    for (const refusal of steerRefusals) {
+      const before = steers.length;
+      await steerWith(refusal.text, refusal.reply);
+      const row = tab.locator('[data-send-state="refused"]').filter({ hasText: refusal.text });
+      await row.waitFor();
+      assert.match(await row.getAttribute('aria-label'), /Your message was not sent/);
+      await row.getByText('Details', { exact: true }).click();
+      await row.getByText(refusal.reason, { exact: true }).waitFor();
+      await row.getByRole('button', { name: 'Retry message', exact: true }).waitFor();
+      await row.getByRole('button', { name: 'Restore text to the composer', exact: true }).waitFor();
+      assert.equal(await row.getByRole('button', { name: 'Check delivery', exact: true }).count(), 0);
+      assert.equal(steers.length, before + 1, 'A definite refusal is sent once');
+      assert.equal(cancellations.length, 4, 'A steer refusal never stops the running turn');
+      assert.equal(posts.length, 4, 'A steer refusal never queues a replacement');
+    }
+    steerReply = undefined;
+    // Edit: restore the refused text, correct it and steer again.
+    const malformed = tab.locator('[data-send-state="refused"]').filter({ hasText: steerRefusals[0].text });
+    await malformed.getByRole('button', { name: 'Restore text to the composer', exact: true }).click();
+    await tab.waitForFunction(text => document.querySelector('textarea').value === text, steerRefusals[0].text);
+    expectedSteerContent = 'Steer with a corrected body.';
+    await composer.fill(expectedSteerContent);
+    await send.click();
+    await liveSteer.click();
+    await tab.waitForFunction(() => document.querySelector('textarea').value === '');
+    assert.equal(steers.length, 7);
+    assert.equal(steers[6].content, 'Steer with a corrected body.');
+    publishSteered(steers[6]);
+    await tab.getByText('Steer with a corrected body.', { exact: true }).waitFor();
+    // Retry: resend the refused steer as it was, after the cause is fixed.
+    expectedSteerContent = steerRefusals[1].text;
+    const inline = tab.locator('[data-send-state="refused"]').filter({ hasText: steerRefusals[1].text });
+    await inline.getByRole('button', { name: 'Retry message', exact: true }).click();
+    for (let waited = 0; steers.length < 8 && waited < 5000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(steers.length, 8);
+    assert.equal(steers[7].content, steerRefusals[1].text);
+    assert.equal(steers[7].action, 'steer_current_run');
+    publishSteered(steers[7]);
+    await inline.waitFor({ state: 'hidden' });
+    await tab.getByText(steerRefusals[1].text, { exact: true }).waitFor();
+    assert.equal(cancellations.length, 4);
+    assert.equal(posts.length, 4);
+    // Anything less than a definite refusal stays readback-only: never resent, never queued.
+    const ambiguousSteers = [
+      { text: 'Steer with a flat bad-request reply.', reply: { status: 400, body: { ok: false, sessionKey,
+        action: 'steer_current_run', code: 'invalid_message', message: 'Looks like a refusal.' } } },
+      ...[201, 403].map(status => ({ text: `Steer with a flat attachment reply at status ${status}.`,
+        reply: { status, body: { ok: false, sessionKey, action: 'steer_current_run',
+          code: 'attachment_over_limit', message: 'Looks like a refusal.' } } })),
+      { text: 'Steer with a nested successful-status reply.', reply: { status: 200, body: { error: {
+        code: 'invalid_message', message: 'Looks like a refusal.' } } } },
+      { text: 'Steer through a failing gateway.', reply: { status: 500, body: { ok: false, sessionKey,
+        action: 'steer_current_run', code: 'invalid_message', message: 'Looks like a refusal.' } } },
+      { text: 'Steer through an unavailable gateway.', reply: { status: 503, body: { error: {
+        code: 'invalid_message', message: 'Looks like a refusal.' } } } },
+      { text: 'Steer with an unknown answer.', reply: { status: 200, body: { ok: false, sessionKey,
+        action: 'steer_current_run', code: 'steer_outcome_unrecognized', message: 'Looks like a refusal.' } } },
+      { text: 'Steer with an unknown bad request.', reply: { status: 400, body: { error: {
+        code: 'bad_request', message: 'Looks like a refusal.' } } } },
+      { text: 'Steer over a dropped connection.', reply: 'drop' },
+    ];
+    for (const ambiguous of ambiguousSteers) {
+      const before = steers.length;
+      await steerWith(ambiguous.text, ambiguous.reply);
+      const row = tab.locator('[data-send-state="uncertain"]').filter({ hasText: ambiguous.text });
+      await row.waitFor();
+      assert.equal(await row.getByRole('button', { name: 'Retry message', exact: true }).count(), 0);
+      assert.equal(await row.getByText('Looks like a refusal.').count(), 0, 'An ambiguous reply is not shown as a refusal');
+      await row.getByRole('button', { name: 'Check delivery', exact: true }).click();
+      await tab.waitForTimeout(1500);
+      assert.equal(steers.length, before + 1, `${ambiguous.text} is never retransmitted`);
+      assert.equal(cancellations.length, 4, `${ambiguous.text} never falls back to cancellation`);
+      assert.equal(posts.length, 4, `${ambiguous.text} never queues a duplicate`);
+      assert.equal(await tab.getByText('Queued', { exact: true }).count(), 0);
+      steerReply = undefined;
+      // Canonical readback settles it.
+      publishSteered(steers[before]);
+      await row.waitFor({ state: 'hidden' });
+      await tab.getByText(ambiguous.text, { exact: true }).waitFor();
+    }
+    assert.equal(steers.length, 17);
     // Text steering alone must not silently drop an attachment: use the labeled full-message fallback.
     attachmentSteeringEnabled = false;
     await tab.getByLabel('Choose files', { exact: true }).setInputFiles({
@@ -456,7 +566,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     json(heldCancel, { result: { ok: true } });
     await tab.getByText('Keep the attached plan.', { exact: true }).waitFor();
     await tab.waitForFunction(() => document.querySelector('textarea').value === '');
-    assert.equal(steers.length, 3, 'Unsupported attachment steering never sends a partial steer');
+    assert.equal(steers.length, 17, 'Unsupported attachment steering never sends a partial steer');
     assert.equal(cancellations.length, 5);
     let attachmentPostTimeout;
     try {
@@ -477,7 +587,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await tab.getByText('Queued', { exact: true }).waitFor();
     await tab.waitForFunction(() => document.querySelector('textarea').value === '');
     assert.equal(posts.length, 6);
-    const normalQueued = { ...queuedMessage, id: 'posted-6', seq: 108, rowVersion: 1, turnSeq: null,
+    const normalQueued = { ...queuedMessage, id: 'posted-6', seq: nextSeq, at: raisedAt + nextSeq, rowVersion: 1, turnSeq: null,
       content: posts[5].params.content, clientMessageId: posts[5].params.clientMessageId,
       deviceId: posts[5].params.deviceId };
     messages.push(normalQueued);

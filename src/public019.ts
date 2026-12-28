@@ -1518,8 +1518,17 @@ export function createPublic019Transport(config: Public019Config): { transport: 
           result.action === 'steer_current_run' && result.turnSeq === turnSeq &&
           result.deviceId === submission.deviceId && result.clientMessageId === submission.clientMessageId &&
           typeof result.messageId === 'string' && result.messageId) return { outcome: 'accepted', messageId: result.messageId };
-        if (result.ok === false && ['steer_unsupported', 'steer_attachments_unsupported', 'steer_turn_ended', 'steer_rejected', 'client_message_conflict'].includes(String(result.code))) {
-          return { outcome: 'refused', reason: typeof result.message === 'string' ? result.message : String(result.code) };
+        if (response.status < 500) {
+          if (result.ok === false && ['steer_unsupported', 'steer_attachments_unsupported', 'steer_turn_ended', 'steer_rejected', 'client_message_conflict'].includes(String(result.code))) {
+            return { outcome: 'refused', reason: typeof result.message === 'string' ? result.message : String(result.code) };
+          }
+          if (response.status === 200 && result.ok === false && ['invalid_message', 'attachment_over_limit'].includes(String(result.code))) {
+            return { outcome: 'refused', reason: typeof result.message === 'string' ? result.message : String(result.code) };
+          }
+          const failure = body.error && typeof body.error === 'object' ? record(body.error) : null;
+          if (response.status === 400 && failure?.code === 'invalid_message') {
+            return { outcome: 'refused', reason: typeof failure.message === 'string' ? failure.message : 'invalid_message' };
+          }
         }
         return { outcome: 'uncertain', reason: 'Steering delivery could not be confirmed.' };
       } catch { return { outcome: 'uncertain', reason: 'Steering acknowledgement was unavailable.' }; }
