@@ -1,5 +1,19 @@
 [
   {
+    "version": "v0.1.168",
+    "items": [
+      {
+        "title": "Decisions show as pills you can open",
+        "description": "Questions waiting for your decision now appear as pills alongside work items in the strip above the conversation. Tapping one opens the question in a sheet where you can read it in full and answer it."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.167",
     "items": [
       {
