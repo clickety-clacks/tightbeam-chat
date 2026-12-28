@@ -1,4 +1,5 @@
-import { DecisionRequestCard } from './DecisionRequestCard';
+import { DecisionRequestSheet } from './DecisionRequestSheet';
+import { DecisionRequestCard, shortQuestion } from './DecisionRequestCard';
 import { useDecisionRequests, type DecisionRequest, type DecisionRequestTransport } from './decisionRequests';
 import { newUuid } from './uuid';
 import { composerModelText } from './runningModel';
@@ -345,7 +346,7 @@ function messageSourceLabel(record: CanonicalMessage, defaultLabel: string): str
 
 function itemTime(item: TimelineItem): number | undefined {
   if (item.kind === 'tool') return item.call.startedAt;
-  if (item.kind === 'decision-request') return item.request.raisedAt;
+  if (item.kind === 'decision-request') return item.request.answeredAt ?? item.request.raisedAt;
   if (item.kind === 'record-event') return item.event.at;
   if (item.kind === 'activity' || item.kind === 'activity-fold' || item.kind === 'overflow' || item.kind === 'turn-tool') return undefined;
   const value = item.kind === 'transition' ? item.record.createdAt
@@ -3092,9 +3093,19 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const overlayWasOpen = useRef(false);
   const [workItemsShown, setWorkItemsShown] = useState(false);
   const [openedWorkItem, setOpenedWorkItem] = useState<{ id: string; trigger: HTMLElement }>();
-  const workItemOpen = openedWorkItem !== undefined && overlay === null;
+  const [openedDecision, setOpenedDecision] = useState<{ id: string; trigger: HTMLElement }>();
+  const selectedDecision = decisions?.rows.find(row => row.id === openedDecision?.id && row.status === 'open');
+  const closeDecision = useCallback(() => {
+    setOpenedDecision(undefined);
+    if (openedDecision?.trigger.isConnected) openedDecision.trigger.focus({ preventScroll: true });
+    else composer.current?.focusAtEnd();
+  }, [openedDecision]);
+  useEffect(() => {
+    if (openedDecision && !selectedDecision) closeDecision();
+  }, [openedDecision, selectedDecision, closeDecision]);
+  const workItemOpen = (openedWorkItem !== undefined || selectedDecision !== undefined) && overlay === null;
   const openWorkItem = useCallback((id: string, trigger: HTMLElement) => {
-    if (!overlayRef.current) setOpenedWorkItem({ id, trigger });
+    if (!overlayRef.current) { setOpenedDecision(undefined); setOpenedWorkItem({ id, trigger }); }
   }, []);
   const closeWorkItem = useCallback(() => {
     setOpenedWorkItem(undefined);
@@ -3110,7 +3121,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const [workItemsFolded, setWorkItemsFolded] = useState(false);
   const setOverlayState = useCallback((next: ChatOverlay | null) => {
     overlayRef.current = next;
-    if (next) setOpenedWorkItem(undefined);
+    if (next) { setOpenedWorkItem(undefined); setOpenedDecision(undefined); }
     setOverlay(next);
   }, []);
 
@@ -3491,7 +3502,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   }, [state.sends, state.sessionKey]);
   const transcript = useMemo(() => transcriptIndex(timeline), [timeline]);
   const eventPositions = useMemo(() => eventPlacements(
-    uncoveredRecordEvents(state.recordEvents ?? [], state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges), decisions?.rows ?? [], state.records), [decisions, state.recordEvents, state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges]);
+    uncoveredRecordEvents(state.recordEvents ?? [], state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges), (decisions?.rows ?? []).filter(row => (row.raiserSessionKey === state.sessionKey || (!decisionRequests?.global && !row.raiserSessionKey)) &&
+      (!runtime.workItemPills || (row.answer && ['answered', 'ruled', 'consumed'].includes(row.status)))), state.records), [decisions, state.recordEvents, state.records, state.hasOlder, state.conversationHistoryFloor, state.conversationHistoryRanges, state.sessionKey, runtime.workItemPills, decisionRequests]);
   const pending = useMemo(() => placePending([...transcript.placements, ...eventPositions].sort((a, b) =>
     (itemTime(a.item) ?? Infinity) - (itemTime(b.item) ?? Infinity) ||
     (a.item.kind === 'record-event' && b.item.kind === 'record-event' ? a.item.event.eventId.localeCompare(b.item.event.eventId) : 0)), tools),
@@ -4198,6 +4210,13 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   }, [timeline, state.canceledTurns]);
   const renderItem = useCallback((item: TimelineItem) => {
         if (item.kind === 'decision-request' && decisions) {
+          if (item.request.answer && ['answered', 'ruled', 'consumed'].includes(item.request.status)) return <article
+            key={item.request.id} className="tb-chat-bubble tb-chat-bubble-human" data-decision-request-id={item.request.id}>
+            <div className="tb-chat-bubble-body"><p className="tb-chat-decision-asked">{formatVisibleIds(item.request.conciseAsk ?? shortQuestion(item.request.question))}</p>
+              <MarkdownBody content={item.request.answer} /></div>
+            <div className="tb-chat-bubble-meta"><span className="tb-chat-bubble-sender" aria-hidden="true">You</span>
+            {item.request.answeredAt !== undefined && <time className="tb-chat-time" dateTime={new Date(item.request.answeredAt).toISOString()}>{new Date(item.request.answeredAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>}</div>
+          </article>;
           return <DecisionRequestCard key={item.request.id} request={item.request} agentName={agentName}
             submit={decisions.submit} renderMarkdown={content => <MarkdownBody content={content} />} />;
         }
@@ -4481,9 +4500,20 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       sessionNotFoundText={sessionNotFoundText} connectionDetails={connectionDetails} />}
     {runtime.workItemPills && <WorkItems pills={runtime.workItemPills.pills} transport={runtime.workItemPills.transport}
       folded={workItemsFolded} fetchFailed={!showOutageNotice && state.workItemPillsFetchFailed} onShown={setWorkItemsShown}
-      openId={workItemOpen ? openedWorkItem.id : undefined} onOpen={openWorkItem} onClose={closeWorkItem}
+      decisionCount={decisions?.rows.filter(row => row.status === 'open').length}
+      decisions={decisions?.rows.filter(row => row.status === 'open').map(row => <button key={row.id} type="button"
+        className="tb-chat-work-pill tb-chat-decision-pill" data-decision-request-id={row.id}
+        title={row.conciseAsk ?? row.question} onClick={event => { setOpenedWorkItem(undefined); setOpenedDecision({ id: row.id, trigger: event.currentTarget }); }}>
+        <span className="tb-chat-decision-disc" aria-hidden="true">?</span>
+        <span className="tb-chat-work-pill-text"><span className="tb-chat-work-pill-title">{formatVisibleIds(row.conciseAsk ?? shortQuestion(row.question))}</span>
+          {row.raiserSessionKey !== state.sessionKey && row.agentName && <span className="tb-chat-work-pill-state">{row.agentName}</span>}</span>
+      </button>)}
+      openId={workItemOpen ? openedWorkItem?.id : undefined} onOpen={openWorkItem} onClose={closeWorkItem}
       mentioned={mentionedWorkItemIds}
       onInsert={!host.composerHidden || (host.draftInsertRequested && host.ready) ? insertWorkItemId : undefined} />}
+    {selectedDecision && overlay === null && <DecisionRequestSheet key={selectedDecision.id} request={selectedDecision}
+      agentName={selectedDecision.agentName ?? (selectedDecision.raiserSessionKey === state.sessionKey ? agentName : '')}
+      submit={decisions!.submit} renderMarkdown={content => <MarkdownBody content={content} />} onClose={closeDecision} />}
     {overlay && <ReleaseNotesDialog overlay={overlay} entries={bundledNotes} onClose={closeOverlay}
       onOpenReleaseNotes={openReleaseNotes} onBack={backToSettings}
       submitterAttributionEnabled={submitterAttributionEnabled === true}

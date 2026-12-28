@@ -92,7 +92,9 @@ const NO_MENTIONS: readonly string[] = [];
 const STRIP_SCROLL_SETTLE_MS = 400;
 
 /** The strip above the message box. It is absent while there is nothing to show. */
-export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, mentioned = NO_MENTIONS }: {
+export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, mentioned = NO_MENTIONS, decisions, decisionCount = 0 }: {
+  readonly decisions?: ReactNode;
+  readonly decisionCount?: number;
   readonly pills: WorkItemPills;
   /** Work items the loaded messages mention, most recent first; their pills lead the strip. */
   readonly mentioned?: readonly string[];
@@ -120,7 +122,7 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, men
   const elements = useRef(new Map<string, HTMLElement>());
   const inView = useRef(new Set<string>());
   const observer = useRef<IntersectionObserver | undefined>(undefined);
-  const shown = snapshot.length > 0;
+  const shown = snapshot.length + decisionCount > 0;
 
   const report = useCallback(() => {
     pills.setVisible(new Set(inView.current), pageShown());
@@ -179,7 +181,8 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, men
 
   if (!stripShown) return null;
   const running = snapshot.some((pill) => pill.state === 'working');
-  const label = `${closed ? 'Show' : 'Hide'} ${snapshot.length} work ${snapshot.length === 1 ? 'item' : 'items'}`;
+  const count = snapshot.length + decisionCount;
+  const label = decisionCount ? `${closed ? 'Show' : 'Hide'} ${count} decisions and work items` : `${closed ? 'Show' : 'Hide'} ${count} work ${count === 1 ? 'item' : 'items'}`;
   return <div className={`tb-chat-work-items tb-chat-work-strip${closed ? ' tb-chat-work-strip-closed' : ''}`}>
     {fetchFailed && <span className="tb-chat-work-fetch-failed" role="status">Couldn’t load work items</span>}
     {shown && <button type="button" className="tb-chat-work-toggle" aria-expanded={!closed} aria-label={label} title={label}
@@ -195,11 +198,12 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, men
         writeHidden(!closed);
       }}>
       <Icon name="layers" />
-      {closed && <span>{snapshot.length}</span>}
+      {closed && <span>{count}</span>}
       {closed && running && <span className="tb-chat-work-toggle-running" aria-hidden="true" />}
     </button>}
     {shown && !closed && <div ref={scroller} className="tb-chat-work-scroller" role="group" aria-label="Work items"
       onPointerDown={() => { pressed.current = true; }} onScroll={() => { scrolledAt.current = performance.now(); }}>
+      {decisions}
       {ordered.map((pill) => <Pill key={pill.id} pill={pill} onOpen={onOpen} register={register} />)}
     </div>}
   </div>;
@@ -591,7 +595,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
 }
 
 /** Strip and sheet together, for one opened conversation. */
-export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, onOpen, onClose, onInsert, mentioned }: {
+export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, onOpen, onClose, onInsert, mentioned, decisions, decisionCount }: {
+  readonly decisions?: ReactNode;
+  readonly decisionCount?: number;
   readonly pills: WorkItemPills;
   readonly mentioned?: readonly string[];
   readonly transport: SheetReads;
@@ -605,7 +611,7 @@ export function WorkItems({ pills, transport, folded, fetchFailed, onShown, open
 }) {
   const names = useMemo(() => new AgentNames(), [pills]);
   return <>
-    <WorkItemStrip pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} mentioned={mentioned} />
+    <WorkItemStrip decisions={decisions} decisionCount={decisionCount} pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} mentioned={mentioned} />
     {openId !== undefined && <WorkItemSheet key={openId} id={openId} pills={pills} transport={transport}
       names={names} onClose={onClose} onInsert={onInsert} />}
   </>;

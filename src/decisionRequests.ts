@@ -23,6 +23,9 @@ export interface DecisionRequest {
   raisedAt: number;
   deadlineAt?: number;
   answer?: string;
+  answeredAt?: number;
+  raiserSessionKey?: string;
+  agentName?: string;
   note?: string;
   project?: string;
   assignmentId?: string;
@@ -50,6 +53,9 @@ function decodeRequest(value: unknown): DecisionRequest | undefined {
   });
   return { id, kind, status, question, raisedAt, options, artifacts,
     conciseAsk: text(row.conciseAsk) ?? text(context.conciseAsk),
+    raiserSessionKey: text(row.raiserSessionKey) ?? (text(row.raiserId)?.startsWith('session:') ? String(row.raiserId).slice(8) : undefined),
+    agentName: text(row.raiserDisplayName) ?? text(row.raiserName),
+    answeredAt: timestamp(row.answeredAt) ? row.answeredAt : timestamp(row.ruledAt) ? row.ruledAt : undefined,
     deadlineAt: timestamp(row.deadlineAt) ? row.deadlineAt : undefined,
     note: text(row.note) ?? text(context.note), project: text(context.project),
     assignmentId: text(row.assignmentId), workItemId: text(row.workItemId) ?? text(context.workItemId),
@@ -58,6 +64,7 @@ function decodeRequest(value: unknown): DecisionRequest | undefined {
 }
 
 export interface DecisionRequestTransport {
+  readonly global?: boolean;
   open(signal: AbortSignal): Promise<Public019Channel>;
   list(sessionKey: string, signal: AbortSignal): Promise<readonly string[]>;
   read(sessionKey: string, id: string, signal: AbortSignal): Promise<DecisionRequest | undefined>;
@@ -69,9 +76,16 @@ export function createDecisionRequestTransport(
   fetch: (input: string, init: RequestInit) => Promise<Response>,
   open: DecisionRequestTransport['open'],
 ): DecisionRequestTransport {
-  const path = (sessionKey: string, id?: string) =>
-    `/__chat/api/sessions/${encodeURIComponent(sessionKey)}/decision-requests${id ? '/' + encodeURIComponent(id) : ''}`;
+  const path = (_sessionKey: string, id?: string) =>
+    `/__chat/api/decision-requests${id ? '/' + encodeURIComponent(id) : ''}`;
+  const names = new Map<string, Promise<string | undefined>>();
+  async function agentName(sessionKey: string, signal: AbortSignal) {
+    if (!names.has(sessionKey)) names.set(sessionKey, fetch(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}`, { signal, cache: 'no-store' })
+      .then(async reply => reply.ok ? text(object((await reply.json()).item).displayName) : undefined).catch(() => { names.delete(sessionKey); return undefined; }));
+    return names.get(sessionKey);
+  }
   return {
+    global: true,
     open,
     async list(sessionKey, signal) {
       const reply = await fetch(path(sessionKey), { signal, cache: 'no-store' });
@@ -87,6 +101,7 @@ export function createDecisionRequestTransport(
       if (!reply.ok) throw new Error('Could not load the decision request.');
       const row = decodeRequest((await reply.json()).item);
       if (!row || row.id !== id) throw new Error('Invalid decision request detail.');
+      if (row.raiserSessionKey) row.agentName = await agentName(row.raiserSessionKey, signal) ?? row.agentName;
       return row;
     },
     async submit(sessionKey, id, mode, value, signal) {
@@ -136,6 +151,8 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
       rows.set(row.id, before ? { ...before, ...row,
         raisedAt: before.raisedAt, note: row.note ?? before.note, project: row.project ?? before.project,
         workItemId: row.workItemId ?? before.workItemId, conciseAsk: row.conciseAsk ?? before.conciseAsk,
+        raiserSessionKey: before.raiserSessionKey ?? row.raiserSessionKey,
+        answeredAt: row.answeredAt ?? before.answeredAt, agentName: row.agentName ?? before.agentName,
         answer: row.answer ?? before.answer, artifacts: row.artifacts.length ? row.artifacts : before.artifacts,
       } : row);
       publish();
@@ -219,7 +236,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
         stop = channel.listen(value => {
           if (connection.signal.aborted) return;
           const frame = object(value);
-          if (frame.type === 'error') { close(); return; }
+          if (frame.type === 'error' || frame.type === 'reload_required') { close(); return; }
           if (frame.type === 'subscription_ready' && frame.subscriptionId === subscriptionId && !ready) {
             ready = true;
             retry = 1000;

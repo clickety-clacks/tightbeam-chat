@@ -46,7 +46,7 @@ function json(response, payload, status = 200) {
   response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
 }
 
-test('answers inline decision requests and follows Firehose updates in the open conversation', { timeout: 60_000 }, async () => {
+for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' : 'inline'} decision requests and follows Firehose updates in the open conversation`, { timeout: 60_000 }, async () => {
   const hydrated = request('dr_hydrated', {
     conciseAsk: 'Choose a route', deadlineAt, assignmentId: 'asg_route', workItemId: 'wi_route',
     context: { project: 'Route planning', note: 'Bring the **printed schedule**.',
@@ -54,7 +54,11 @@ test('answers inline decision requests and follows Firehose updates in the open 
   });
   const rows = new Map([[hydrated.id, hydrated]]);
   const submissions = [];
+  const detailReads = [];
+  let decisionReadiness = 0;
   const fixtureErrors = [];
+  const workId = 'wi_00000000-0000-4000-8000-000000000001';
+  const work = { id: workId, title: 'Route: Prepare itinerary', state: 'open', started: true, holders: [sessionKey], waiting: { agent: false, event: false, time: false, userIds: [principalKey] }, createdAt: raisedAt, rowVersion: 1 };
   const gateway = http.createServer(async (incoming, response) => {
     const { pathname, searchParams } = new URL(incoming.url, 'http://fixture.invalid');
     try {
@@ -65,18 +69,24 @@ test('answers inline decision requests and follows Firehose updates in the open 
         const { verb, asUser, params } = command;
         assert.equal(asUser, principalKey);
         if (verb === 'decision-requests') {
-          // Snapshot of the requests present before opening Chat. New rows arrive via the Firehose.
-          return json(response, { result: { decisionRequests: hydrated.status === 'open' ? [hydrated] : [] } });
+          // Global history includes answered rows so reopening Chat preserves one entry per ID.
+          return json(response, { result: { decisionRequests: params.status === 'all'
+            ? [...rows.values()] : hydrated.status === 'open' ? [hydrated] : [] } });
         }
         const row = rows.get(params.requestId);
         assert.ok(row, `Unknown request ${params.requestId}`);
-        if (verb === 'decision-request') return json(response, { result: { decisionRequest: row } });
+        if (verb === 'decision-request') {
+          detailReads.push(row.id);
+          return json(response, { result: { decisionRequest: row } });
+        }
         assert.equal(verb, 'answer');
         assert.equal(row.status, 'open');
         submissions.push(command);
         Object.assign(row, { status: 'answered', answer: params.answer, rowVersion: 2 });
         return json(response, { result: row });
       }
+      if (pathname === '/api/work-items/' + workId) return json(response, { item: work });
+      if (pathname === '/api/work-items') return json(response, { items: [work], page });
       if (pathname === '/version') return json(response, { server: 'tightbeam', version: '0.1.19', protocolVersion: 1 });
       for (const resource of ['messages', 'record events', 'tool calls', 'turn events', 'turns']) {
         if (!pathname.endsWith('/' + resource.replaceAll(' ', '-'))) continue;
@@ -86,6 +96,10 @@ test('answers inline decision requests and follows Firehose updates in the open 
           content: 'The route plan is ready.', at: raisedAt - 1000,
         }, { id: 'message-2', seq: 2, rowVersion: 1, sessionKey, role: 'assistant',
           content: 'Later route update. ' + 'The station remains open. '.repeat(60), at: raisedAt + 500,
+        }] : pillsEnabled && resource === 'record events' ? [{
+          eventId: `work_item.filed:${workId}`, sessionKey, kind: 'work_item.filed', at: raisedAt,
+          record: { type: 'work-item', id: workId, workItemId: workId, detail: work.title },
+          actorSessionKey: sessionKey, tiedAs: ['creator'], cause: null, noticeMessageIds: [],
         }] : [];
         return json(response, { schemaVersion: 1, resource: resource === 'messages' ? 'transcript messages' : resource, items,
           page: initialHistory ? { ...page, oldestCursor: 'message-1', newestCursor: 'message-1' } : page });
@@ -117,6 +131,7 @@ test('answers inline decision requests and follows Firehose updates in the open 
             fixtureErrors.push(new Error('Incorrect decision request subscription'));
             return;
           }
+          decisionReadiness++;
           decisionSocket = socket;
           decisionClasses = frame.filters.classes;
           sequence = 0;
@@ -152,7 +167,7 @@ test('answers inline decision requests and follows Firehose updates in the open 
       releaseInfo: { tag: 'fixture', sourceCommit: 'fixture' },
       environment: { HOME: scratch, TIGHTBEAM_BASE_DIR: scratch, CHAT_PUBLIC_ORIGIN: origin,
         CHAT_DEFAULT_GATEWAY_ORIGIN: gatewayOrigin, CHAT_DEFAULT_SESSION_KEY: sessionKey,
-        CHAT_DEFAULT_PRINCIPAL_KEY: principalKey, CHAT_WORK_ITEM_PILLS: '0' },
+        CHAT_DEFAULT_PRINCIPAL_KEY: principalKey, CHAT_WORK_ITEM_PILLS: pillsEnabled ? '1' : '0' },
     });
     await close(reservation);
     await listen(chat, chatPort);
@@ -162,7 +177,7 @@ test('answers inline decision requests and follows Firehose updates in the open 
     tab.setDefaultTimeout(8000);
     const pageErrors = [];
     tab.on('pageerror', error => pageErrors.push(error));
-    const decisionRoute = `/__chat/api/sessions/${encodeURIComponent(sessionKey)}/decision-requests`;
+    const decisionRoute = '/__chat/api/decision-requests';
     const hydrateAfterSubscribe = tab.waitForResponse(response =>
       new URL(response.url()).pathname === decisionRoute && Boolean(decisionSocket));
     await tab.goto(origin);
@@ -171,6 +186,92 @@ test('answers inline decision requests and follows Firehose updates in the open 
     await conversation.getByText('The route plan is ready.').waitFor({ state: 'attached' });
     const releaseNotes = tab.getByRole('button', { name: "Close What's new", exact: true });
     if (await releaseNotes.count()) await releaseNotes.click();
+
+    if (pillsEnabled) {
+      const pill = id => tab.locator(`button.tb-chat-decision-pill[data-decision-request-id="${id}"]`);
+      const transcript = id => conversation.locator(`article[data-decision-request-id="${id}"]`);
+      const first = pill(hydrated.id);
+      await first.waitFor();
+      const workPill = tab.locator(`[data-work-item="${workId}"]`);
+      await workPill.waitFor();
+      assert.match(await workPill.innerText(), /Waiting on you/);
+      assert.equal(await transcript(hydrated.id).count(), 0);
+      assert.equal(await first.locator('.tb-chat-decision-disc').innerText(), '?');
+      assert.equal(await first.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(163, 85, 62)');
+      const scroller = tab.locator('.tb-chat-work-scroller');
+      assert.equal(await scroller.count(), 1);
+      assert.deepEqual(await scroller.locator(':scope > button').evaluateAll(els => els.map(el => el.dataset.decisionRequestId ?? el.dataset.workItem)), [hydrated.id, workId]);
+      assert.ok(await scroller.evaluate(el => el.scrollWidth > el.clientWidth));
+      await tab.getByRole('button', { name: 'Hide 2 decisions and work items', exact: true }).click();
+      await tab.getByRole('button', { name: 'Show 2 decisions and work items', exact: true }).click();
+      await first.click();
+      const sheet = tab.getByRole('dialog', { name: 'Choose a route', exact: true });
+      await sheet.waitFor();
+      assert.equal(await sheet.getByRole('heading', { name: 'Choose a route' }).count(), 1);
+      assert.ok(await sheet.getByRole('button', { name: 'Send answer' }).isDisabled());
+      await sheet.getByText('Request details', { exact: true }).click();
+      await sheet.getByText(question, { exact: true }).waitFor();
+      await sheet.getByText('printed schedule', { exact: true }).waitFor();
+      assert.equal(await sheet.getByRole('link', { name: 'Route map' }).getAttribute('href'), evidenceLink);
+      assert.doesNotMatch(await sheet.innerText(), /Your answer will appear|Needs you|Decision request|Answer saved/);
+      await sheet.getByRole('radio', { name: /Take the northern route/ }).check();
+      await sheet.getByRole('button', { name: 'Send answer' }).click();
+      await first.waitFor({ state: 'detached' });
+      await sheet.waitFor({ state: 'detached' });
+      await transcript(hydrated.id).waitFor({ state: 'attached' });
+      assert.equal(await transcript(hydrated.id).count(), 1);
+      assert.match(await transcript(hydrated.id).getAttribute('class'), /tb-chat-bubble-human/);
+      assert.match(await transcript(hydrated.id).innerText(), /Choose a route/);
+      assert.ok((await transcript(hydrated.id).innerText()).replace(/\s+/g, ' ').includes(option.replace(/\s+/g, ' ')));
+      assert.equal(submissions[0].params.answer, option);
+      assert.doesNotMatch(await transcript(hydrated.id).innerText(), /Decision answered|Answer saved/);
+      // A repeated change must reconcile the same ordinary message, never append it twice.
+      publish('changed', { ...hydrated }, { scoped: true });
+      const external = request('dr_elsewhere', { conciseAsk: 'Choose a departure time' });
+      publish('filed', external);
+      await pill(external.id).waitFor();
+      publish('changed', { ...external, status: 'answered', answer: 'Leave at sunrise', answeredAt: raisedAt + 1000, rowVersion: 2 }, { scoped: true });
+      await pill(external.id).waitFor({ state: 'detached' });
+      await transcript(external.id).waitFor({ state: 'attached' });
+      assert.equal(await transcript(hydrated.id).count(), 1);
+      assert.equal(await transcript(external.id).count(), 1);
+      assert.match(await transcript(external.id).innerText(), /Leave at sunrise/);
+      // A lost backlog notice must reconcile an answer made elsewhere without a per-ID change.
+      const missed = request('dr_missed', { conciseAsk: 'Choose a connection' });
+      publish('filed', missed);
+      await pill(missed.id).waitFor();
+      rows.set(missed.id, { ...missed, status: 'answered', answer: 'Use the direct train', rowVersion: 2 });
+      const readinessBeforeLoss = decisionReadiness;
+      const readsBeforeLoss = detailReads.filter(id => id === missed.id).length;
+      decisionSocket.send(JSON.stringify({ type: 'reload_required', reason: 'backlog_overflow' }));
+      await pill(missed.id).waitFor({ state: 'detached' });
+      await transcript(missed.id).waitFor({ state: 'attached' });
+      assert.ok(decisionReadiness > readinessBeforeLoss, 'fresh subscription readiness after backlog loss');
+      assert.ok(detailReads.filter(id => id === missed.id).length > readsBeforeLoss, 'missed decision reread after readiness');
+      assert.equal(await transcript(missed.id).count(), 1);
+      assert.match(await transcript(missed.id).innerText(), /Use the direct train/);
+      const written = request('dr_written', { conciseAsk: 'Any travel notes?', options: [] });
+      publish('filed', written);
+      await pill(written.id).click();
+      const writtenSheet = tab.getByRole('dialog', { name: written.conciseAsk });
+      await writtenSheet.getByRole('textbox', { name: 'Your answer' }).fill(answer);
+      await writtenSheet.getByRole('button', { name: 'Send answer' }).click();
+      await pill(written.id).waitFor({ state: 'detached' });
+      await transcript(written.id).waitFor({ state: 'attached' });
+      assert.equal(await transcript(written.id).count(), 1);
+      await tab.reload();
+      await transcript(hydrated.id).waitFor({ state: 'attached' });
+      await transcript(external.id).waitFor({ state: 'attached' });
+      await transcript(written.id).waitFor({ state: 'attached' });
+      for (const id of [hydrated.id, external.id, missed.id, written.id]) {
+        assert.equal(await transcript(id).count(), 1);
+        assert.equal(await pill(id).count(), 0);
+      }
+      assert.equal(submissions.length, 2);
+      assert.deepEqual(pageErrors, []);
+      assert.deepEqual(fixtureErrors, []);
+      return;
+    }
 
     const card = name => conversation.getByRole('article', { name, exact: true });
     const initial = card('Choose a route');
@@ -267,7 +368,7 @@ test('answers inline decision requests and follows Firehose updates in the open 
     const foreign = request('dr_foreign', { conciseAsk: 'Another conversation', raiserSessionKey: 'agent:example:other' });
     const foreignRead = tab.waitForResponse(response => new URL(response.url()).pathname === decisionRoute + '/' + foreign.id);
     publish('filed', foreign);
-    assert.equal((await foreignRead).status(), 404);
+    assert.equal((await foreignRead).status(), 200);
 
     const legacy = request('dr_legacy', { raisedAt: raisedAt + 1000 });
     publish('filed', legacy);
@@ -283,11 +384,11 @@ test('answers inline decision requests and follows Firehose updates in the open 
     assert.equal(await custom.count(), 0);
     await live.getByRole('radio', { name: 'Other', exact: true }).check();
     await live.getByRole('button', { name: 'Send answer' }).click();
-    await live.getByRole('status').getByText(`Answered · ${answer}`, { exact: true }).waitFor();
+    await conversation.locator('[data-decision-request-id=dr_legacy].tb-chat-bubble-human').waitFor({ state: 'attached' });
 
     await initial.getByRole('radio', { name: /Take the northern route/ }).check();
     await initial.getByRole('button', { name: 'Send answer' }).click();
-    await initial.getByRole('status').waitFor();
+    await conversation.locator('[data-decision-request-id=dr_hydrated].tb-chat-bubble-human').waitFor({ state: 'attached' });
     assert.equal(await initial.getByRole('button', { name: 'Send answer' }).count(), 0);
     assert.deepEqual(submissions, [
       { verb: 'answer', asUser: principalKey, params: { requestId: legacy.id, answer } },
@@ -315,9 +416,11 @@ test('answers inline decision requests and follows Firehose updates in the open 
       new URL(response.url()).pathname === decisionRoute + '/' + transferred.id);
     publish('changed', { ...transferred, currentRaiserSessionKey: foreign.raiserSessionKey, rowVersion: 2 },
       { scoped: true });
-    assert.equal((await transferRead).status(), 404);
-    await previousCard.waitFor({ state: 'detached' });
-    await initial.getByRole('status').waitFor();
+    assert.equal((await transferRead).status(), 200);
+    // Responsibility transfers retain the original asking conversation.
+    await previousCard.getByRole('button', { name: 'Send answer', exact: true }).waitFor();
+    assert.equal(await previousCard.count(), 1);
+    await conversation.locator('[data-decision-request-id=dr_hydrated].tb-chat-bubble-human').waitFor({ state: 'attached' });
 
     assert.equal(submissions.length, 2);
     assert.deepEqual(pageErrors, []);
