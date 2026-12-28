@@ -487,6 +487,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     if (reads && pills.sheetSupported()) {
       sheetLive = new WorkItemSheetLive({ id, reads, names,
         onItem: (summary, seen) => { pills.acceptItem(summary, seen); notePlan(summary); },
+        // Authoritative: other reads that still return the item (its cards) do not bring it back.
+        onUnavailable: () => pills.noteUnavailable(id),
         changesSeen: () => pills.changesSeen(id),
         onRead: (signal) => { void readSheet(true, signal); },
         itemTitle: (other) => pills.getSnapshot().find(pill => pill.id === other)?.title });
