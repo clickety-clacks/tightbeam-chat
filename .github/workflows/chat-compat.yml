@@ -211,6 +211,30 @@ jobs:
           exit "$status"
         env:
           COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
+      - name: Open the work item viewer against it
+        # A Gateway without plans keeps the current-state view and searches the reader's own list;
+        # one with plans shows them. Keeps its screenshots. One retry, as above.
+        run: |
+          set +e
+          status=1
+          for attempt in 1 2; do
+            command="node scripts/compat/viewer.mjs tightbeam chat-app compat-result/viewer-attempt-$attempt ${{ matrix.version }}"
+            if node scripts/compat/viewer.mjs tightbeam chat-app "compat-result/viewer-attempt-$attempt" "${{ matrix.version }}"; then
+              status=0
+              break
+            else
+              status=$?
+            fi
+          done
+          evidence="compat-result/viewer-attempt-$attempt"
+          if [ "$status" -eq 0 ]; then
+            if jq -e '.passed == true' "$evidence/result.json"; then status=0; else status=$?; fi
+          fi
+          node scripts/compat/receipt.mjs compat-result/receipts/viewer.json "$GITHUB_SHA" "$command" "$RUNNER_OS" "$RUNNER_ARCH" "$status" "$evidence"
+          exit "$status"
+        env:
+          CHAT_REPLAY_TOOLS: ${{ github.workspace }}/tools
+          COMPAT_TOOLS_BIN: ${{ github.workspace }}/tools/node_modules/.bin
       - name: Replay live work item pills in Chromium and WebKit
         run: |
           set +e
