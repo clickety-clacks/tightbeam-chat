@@ -15,10 +15,14 @@ type PageState =
 
 const pageShown = () => document.visibilityState === 'visible';
 
-/** The work item viewer on a page of its own, at /work-item?wi=<id>, optionally &step=<step id>. */
+/** The work item viewer on a page of its own, at /work-items/<id>, optionally ?step=<step id>. */
 export function WorkItemViewerPage() {
   const query = new URLSearchParams(window.location.search);
-  const id = query.get('wi')?.trim() ?? '';
+  const pathId = /^\/work-items\/([^/]+)$/.exec(window.location.pathname)?.[1];
+  let id = query.get('wi')?.trim() ?? '';
+  if (pathId) {
+    try { id = decodeURIComponent(pathId); } catch { id = pathId; }
+  }
   const step = query.get('step')?.trim() || undefined;
   const [page, setPage] = useState<PageState>({ status: 'loading' });
 

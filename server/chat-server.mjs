@@ -1759,8 +1759,9 @@ export function createChatServer({
       return;
     }
     const tunerPage = parsedRequest.pathname === '/tuner' || parsedRequest.pathname === '/tuner.html';
-    // The work item viewer on a page of its own: /work-item?wi=<id>, optionally &step=<step id>.
-    const viewerPage = parsedRequest.pathname === '/work-item' || parsedRequest.pathname === '/work-item.html';
+    // The work item viewer, including the legacy query-based address.
+    const viewerPage = parsedRequest.pathname === '/work-item' || parsedRequest.pathname === '/work-item.html' ||
+      /^\/work-items\/[^/]+$/.test(parsedRequest.pathname);
     serveAsset(request, response, publicDir, tunerPage ? '/tuner.html' : viewerPage ? '/work-item.html' : undefined);
   }).on('close', () => summaries?.close()).on('upgrade', (request, socket, head) => {
     const parsedRequest = new URL(request.url ?? '/', 'http://chat.invalid');

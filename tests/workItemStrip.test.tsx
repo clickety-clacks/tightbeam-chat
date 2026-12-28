@@ -1174,7 +1174,7 @@ describe('work item IDs in messages and the composer', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     vi.useFakeTimers();
     try {
-      expect(caption.textContent).toBe('wi_0000');
+      expect(caption.textContent).toBe('wi_0000 · Copy ID');
       await act(async () => { fireEvent.click(caption); });
       expect(writeText).toHaveBeenCalledExactlyOnceWith(id);
       if (succeeds) {
@@ -1185,10 +1185,10 @@ describe('work item IDs in messages and the composer', () => {
         expect(status.textContent).toBe('Copied');
         act(() => { vi.advanceTimersByTime(1); });
         expect(status.textContent).toBe('');
-        expect(caption.textContent).toBe('wi_0000');
+        expect(caption.textContent).toBe('wi_0000 · Copy ID');
       } else {
         expect(status.textContent).toBe('');
-        expect(caption.textContent).toBe('wi_0000');
+        expect(caption.textContent).toBe('wi_0000 · Copy ID');
         expect(within(dialog).getByText(id).tagName).toBe('CODE');
       }
       expect(composer.value).toBe('Keep my draft');
