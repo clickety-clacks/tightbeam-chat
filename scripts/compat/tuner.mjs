@@ -202,6 +202,12 @@ async function send(page, text, agent) {
   await page.type(text);
   await delay(200);
   await page.key('Enter', 'Enter', 13, 0, '\r');
+  await until(() => page.evaluate(`(() => {
+    const menu = document.querySelector('.tb-chat [role=menu][aria-label="The agent is working"]');
+    const queue = [...(menu?.querySelectorAll('[role=menuitem]') ?? [])].find(item => item.textContent.trim() === 'Queue');
+    if (queue) { queue.click(); return true; }
+    return document.querySelector('.tb-chat textarea')?.value === '';
+  })()`), 10_000, 'direct send or Queue choice');
 }
 const closeChatDialogs = page => page.evaluate(`[...document.querySelectorAll('.tb-chat [role=dialog] button')]
   .find(b => /close/i.test(b.getAttribute('aria-label') ?? ''))?.click()`);
