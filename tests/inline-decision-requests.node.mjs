@@ -222,7 +222,8 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
       assert.equal(await transcript(hydrated.id).count(), 1);
       assert.match(await transcript(hydrated.id).getAttribute('class'), /tb-chat-bubble-human/);
       assert.match(await transcript(hydrated.id).innerText(), /Choose a route/);
-      assert.ok((await transcript(hydrated.id).innerText()).includes(option));
+      assert.ok((await transcript(hydrated.id).innerText()).replace(/\s+/g, ' ').includes(option.replace(/\s+/g, ' ')));
+      assert.equal(submissions[0].params.answer, option);
       assert.doesNotMatch(await transcript(hydrated.id).innerText(), /Decision answered|Answer saved/);
       // A repeated change must reconcile the same ordinary message, never append it twice.
       publish('changed', { ...hydrated }, { scoped: true });
