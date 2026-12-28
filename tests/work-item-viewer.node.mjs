@@ -103,7 +103,7 @@ function fixture({ version, plans }) {
   const requests = [], fixtureErrors = [], sockets = new Set();
   // Test controls: search page size, one failed older search page, held item reads, late subscription readiness.
   // detailGone: the item's own REST read says not found while the scoped cards read still returns it.
-  const controls = { searchPage: 100, failOlderSearch: 0, holdDetail: undefined, readyDelay: new Map(), detailGone: new Set() };
+  const controls = { searchPage: 100, failOlderSearch: 0, holdDetail: undefined, readyDelay: new Map(), detailGone: new Set(), turns: new Map() };
   const item = (id, title, plan, extra = {}) => ({ id, title, state: 'open', started: true, holders: [builder],
     failReason: null, createdAt: at + Number(id.slice(-2)), createdBySession: sessionKey, rowVersion: 1,
     waiting: { agent: false, event: false, time: false, userIds: [] },
@@ -158,7 +158,10 @@ function fixture({ version, plans }) {
         if (legacy && searchParams.has('activeTurnSeqs')) return json(response, { error: { code: 'invalid_filter' } }, 400);
         const id = decodeURIComponent(pathname.slice('/api/work-items/'.length));
         const row = visible.has(id) && !controls.detailGone.has(id) && works.get(id);
-        const reply = row ? [{ schemaVersion: 1, resource: 'work items', item: structuredClone(row) }, 200] : [{ error: { code: 'not_found' } }, 404];
+        const active = [...controls.turns].filter(([, item]) => item === id).map(([seq]) => seq);
+        const reply = row ? [{ schemaVersion: 1, resource: 'work items', item: { ...structuredClone(row),
+          ...(searchParams.has('activeTurnSeqs') ? { activeTurnSeqs: active, running: active.length > 0 } : {}) } }, 200]
+          : [{ error: { code: 'not_found' } }, 404];
         // A held read answers late with what was true when it was asked.
         if (row && controls.holdDetail?.id === id && !controls.holdDetail.held) {
           const hold = controls.holdDetail;
@@ -186,9 +189,14 @@ function fixture({ version, plans }) {
             oldestCursor: items[0]?.id ?? null, newestCursor: items.at(-1)?.id ?? null } });
         }
         assert.equal(searchParams.get('asUser'), principalKey, 'lists are scoped to the reader');
+        // As the pills fixture does, a plan-capable Gateway's filed list carries each item's running turns.
         return json(response, { schemaVersion: 1, resource: 'work items', items: [...works.values()].filter(row => visible.has(row.id) &&
-          (!searchParams.has('createdBySession') || row.createdBySession === searchParams.get('createdBySession'))), page });
+          (!searchParams.has('createdBySession') || row.createdBySession === searchParams.get('createdBySession')))
+          .map(row => legacy ? row : { ...row, activeTurnSeqs: [...controls.turns].filter(([, item]) => item === row.id).map(([seq]) => seq) }), page });
       }
+      const turn = /^\/api\/turns\/(\d+)$/.exec(pathname);
+      if (turn && controls.turns.has(Number(turn[1]))) return json(response, { schemaVersion: 1, resource: 'turns',
+        item: { seq: Number(turn[1]), sessionKey: builder, status: 'running', jobRef: controls.turns.get(Number(turn[1])), rowVersion: 1 } });
       const assignment = /^\/api\/assignments\/asg_(\d\d)$/.exec(pathname);
       if (assignment) {
         const id = wi(Number(assignment[1]));
@@ -251,13 +259,14 @@ function fixture({ version, plans }) {
         refs: { workItemId: id, assignmentId: `asg_${id.slice(-2)}`, sessionKey: builder } }));
     }
   }
-  /** A turn of the item's agent starting or ending, on the open viewer's agent subscription; the viewer confirms it with a read of the item's activity. */
-  function turnChange(id, started, turnSeq = 77) {
+  /** A turn of the item's agent starting on the item's pill subscription; Chat confirms it with an activity read of the item. */
+  function turnStarted(id, turnSeq) {
+    controls.turns.set(turnSeq, id);
     for (const socketRow of sockets) for (const [subscriptionId, filters] of socketRow.subscriptions) {
-      if (filters.sessionKey !== builder || !(filters.classes ?? []).includes(started ? 'turn.started' : 'turn.ended')) continue;
+      if (subscriptionId !== `work-item:${id}`) continue;
       socketRow.socket.send(JSON.stringify({ type: 'change', schemaVersion: 2, subscriptionId, seq: ++socketRow.seq,
-        class: started ? 'turn.started' : 'turn.ended', resource: 'turns', op: 'upsert', occurredAt: Date.now(),
-        refs: { workItemId: id, assignmentId: `asg_${id.slice(-2)}`, sessionKey: builder, turnSeq }, payload: { jobRef: null } }));
+        class: 'turn.started', resource: 'turns', op: 'upsert', occurredAt: Date.now(),
+        refs: { workItemId: id, assignmentId: `asg_${id.slice(-2)}`, sessionKey: builder, turnSeq }, payload: { jobRef: id } }));
     }
   }
   /** A plan edit: the row changes, then an invalidation whose payload must not be trusted over REST. */
@@ -273,7 +282,7 @@ function fixture({ version, plans }) {
   const beat = setInterval(() => {
     for (const row of sockets) if (row.auth && row.socket.readyState === 1) row.socket.send(JSON.stringify({ type: 'heartbeat', seq: row.seq }));
   }, 1000);
-  return { gateway, firehose, works, visible, requests, fixtureErrors, sockets, workSubscriptions, update, sheetChange, turnChange, controls,
+  return { gateway, firehose, works, visible, requests, fixtureErrors, sockets, workSubscriptions, update, sheetChange, turnStarted, controls,
     stop: () => clearInterval(beat) };
 }
 
@@ -671,6 +680,32 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await shot(tab, 'privacy-embedded-cleared');
       gw.visible.add(PLAN);
       await context.close();
+
+      // A pill's open viewer: the activity read confirming a newly noticed turn says not found, the
+      // socket stays up, and an ordinary refresh follows with cards that still hold the item.
+      {
+        const turnContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+        const turnTab = await openChat(turnContext, origin, pageErrors);
+        await turnTab.locator(`[data-work-item="${PLAN}"]`).click();
+        const open = turnTab.locator(`[role="dialog"][data-work-item-viewer="${PLAN}"]`);
+        await open.locator('.tb-chat-plan').waitFor();
+        await expand(open, 'outline', /Reviewed clean/);
+        await until(() => gw.workSubscriptions(PLAN, { broad: false }).length > 0, 'the pill follows its item');
+        gw.controls.detailGone.add(PLAN);
+        const readMark = gw.requests.length;
+        gw.turnStarted(PLAN, 77);
+        await until(() => gw.requests.slice(readMark).some(row => row.path.startsWith(`/api/work-items/${PLAN}`) && row.path.includes('activeTurnSeqs')),
+          'the turn is confirmed with an activity read');
+        await until(async () => (await turnTab.locator('.tb-chat-plan').count()) === 0 &&
+          !(await turnTab.locator('body').innerText()).includes('Reviewed clean'), 'the activity read that finds it gone clears the plan');
+        const mark = gw.requests.length;
+        gw.sheetChange(PLAN);
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        assert.equal(await turnTab.locator('.tb-chat-plan').count(), 0, `a later refresh does not restore the plan (${gw.requests.length - mark} reads)`);
+        assert.ok(!(await turnTab.locator('body').innerText()).includes('Reviewed clean'), 'nor its confirmations');
+        gw.controls.detailGone.delete(PLAN);
+        await turnContext.close();
+      }
 
       // An item opened from search, not a pill: the viewer's own read of it says not found while the
       // scoped cards read still returns it, and the socket stays up. An ordinary refresh of the open
