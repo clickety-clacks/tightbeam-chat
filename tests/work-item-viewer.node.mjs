@@ -90,7 +90,7 @@ function longPlan() {
   for (let n = 1; n <= 60; n++) {
     const id = `long-${n}`, title = `Long plan step ${n}`;
     const sealed = { confirmations: [confirmation('conditionFact', `fact_${n}`, { confirmedByProcess: 'sample-ci' }, 'Checks passed')] };
-    if (n === 21) steps.push(step(id, title, 'done'));
+    if (n === 21 || n === 38) steps.push(step(id, title, 'done'));
     else if (n === 31) steps.push(step(id, title, 'failed', { failureReason: 'The sample migration failed' }));
     else if (n < 41) steps.push(step(id, title, 'done', sealed));
     else steps.push(step(id, title, 'pending'));
@@ -101,8 +101,10 @@ function longPlan() {
 function fixture({ version, plans }) {
   const legacy = !plans;
   const requests = [], fixtureErrors = [], sockets = new Set();
+  // Test controls: search page size, one failed older search page, held item reads, late subscription readiness.
+  const controls = { searchPage: 100, failOlderSearch: 0, holdDetail: undefined, readyDelay: new Map() };
   const item = (id, title, plan, extra = {}) => ({ id, title, state: 'open', started: true, holders: [builder],
-    failReason: null, createdAt: at, createdBySession: sessionKey, rowVersion: 1,
+    failReason: null, createdAt: at + Number(id.slice(-2)), createdBySession: sessionKey, rowVersion: 1,
     waiting: { agent: false, event: false, time: false, userIds: [] },
     ...(plans ? { plan } : {}), ...extra });
   const works = new Map([
@@ -154,16 +156,32 @@ function fixture({ version, plans }) {
         if (legacy && searchParams.has('activeTurnSeqs')) return json(response, { error: { code: 'invalid_filter' } }, 400);
         const id = decodeURIComponent(pathname.slice('/api/work-items/'.length));
         const row = visible.has(id) && works.get(id);
-        return row ? json(response, { schemaVersion: 1, resource: 'work items', item: row }) : json(response, { error: { code: 'not_found' } }, 404);
+        const reply = row ? [{ schemaVersion: 1, resource: 'work items', item: structuredClone(row) }, 200] : [{ error: { code: 'not_found' } }, 404];
+        // A held read answers late with what was true when it was asked.
+        if (row && controls.holdDetail?.id === id && !controls.holdDetail.held) {
+          const hold = controls.holdDetail;
+          hold.held = true;
+          setTimeout(() => { hold.answeredAt = Date.now(); json(response, ...reply); }, hold.ms);
+          return;
+        }
+        return json(response, ...reply);
       }
       if (pathname === '/api/work-items') {
         if (searchParams.has('q')) {
           assert.equal(searchParams.get('asUser'), principalKey, 'search is scoped to the reader');
           if (legacy) return json(response, { error: { code: 'invalid_filter', message: 'Unknown filter q' } }, 400);
           const words = searchParams.get('q').toLowerCase().split(/\s+/).filter(Boolean);
-          const items = [...works.values()].filter(row => visible.has(row.id) && words.every(word =>
-            [row.id, row.title, ...(row.plan?.steps ?? []).map(entry => entry.title)].join(' ').toLowerCase().includes(word)));
-          return json(response, { schemaVersion: 1, resource: 'work items', items, page });
+          const matches = [...works.values()].filter(row => visible.has(row.id) && words.every(word =>
+            [row.id, row.title, ...(row.plan?.steps ?? []).map(entry => entry.title)].join(' ').toLowerCase().includes(word)))
+            .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+          // Ascending pages, the latest by default; `before` is the oldest ID of the page already read.
+          const before = searchParams.get('before');
+          if (before && controls.failOlderSearch > 0) { controls.failOlderSearch--; return json(response, { error: { code: 'unavailable' } }, 503); }
+          const end = before ? matches.findIndex(row => row.id === before) : matches.length;
+          const items = matches.slice(Math.max(0, end - controls.searchPage), end);
+          const more = end - items.length > 0;
+          return json(response, { schemaVersion: 1, resource: 'work items', items, page: { hasMoreBefore: more, hasMoreAfter: Boolean(before),
+            oldestCursor: items[0]?.id ?? null, newestCursor: items.at(-1)?.id ?? null } });
         }
         assert.equal(searchParams.get('asUser'), principalKey, 'lists are scoped to the reader');
         return json(response, { schemaVersion: 1, resource: 'work items', items: [...works.values()].filter(row => visible.has(row.id) &&
@@ -202,16 +220,19 @@ function fixture({ version, plans }) {
           ...(frame.sessionKey ? { sessionKey: frame.sessionKey } : {}) }));
       } else if (frame.type === 'subscribe') {
         row.subscriptions.set(frame.subscriptionId, frame.filters ?? {});
-        socket.send(JSON.stringify({ type: 'subscription_ready', subscriptionId: frame.subscriptionId }));
+        const ready = () => socket.readyState === 1 && socket.send(JSON.stringify({ type: 'subscription_ready', subscriptionId: frame.subscriptionId }));
+        const late = controls.readyDelay.get(frame.filters?.workItemId);
+        if (late) setTimeout(ready, late); else ready();
       } else if (frame.type === 'unsubscribe') {
         row.subscriptions.delete(frame.subscriptionId);
         socket.send(JSON.stringify({ type: 'subscription_removed', subscriptionId: frame.subscriptionId }));
       }
     });
   });
-  /** Work item subscriptions on unselected (viewer principal) sockets. */
-  const workSubscriptions = id => [...sockets].flatMap(row => row.auth && !row.auth.sessionKey ? [...row.subscriptions]
-    .filter(([, filters]) => filters.workItemId === id && (filters.classes ?? []).some(name => 'work_item.updated'.startsWith(name)))
+  /** Work item subscriptions on unselected (viewer principal) sockets: the item's own, or a broad one with no item. */
+  const workSubscriptions = (id, { broad = true } = {}) => [...sockets].flatMap(row => row.auth && !row.auth.sessionKey ? [...row.subscriptions]
+    .filter(([, filters]) => (filters.workItemId === id || (broad && !filters.workItemId && !filters.sessionKey)) &&
+      (filters.classes ?? []).some(name => 'work_item.updated'.startsWith(name)))
     .map(([subscriptionId]) => ({ row, subscriptionId })) : []);
   /** A plan edit: the row changes, then an invalidation whose payload must not be trusted over REST. */
   function update(id, change, payload) {
@@ -226,7 +247,7 @@ function fixture({ version, plans }) {
   const beat = setInterval(() => {
     for (const row of sockets) if (row.auth && row.socket.readyState === 1) row.socket.send(JSON.stringify({ type: 'heartbeat', seq: row.seq }));
   }, 1000);
-  return { gateway, firehose, works, visible, requests, fixtureErrors, sockets, workSubscriptions, update,
+  return { gateway, firehose, works, visible, requests, fixtureErrors, sockets, workSubscriptions, update, controls,
     stop: () => clearInterval(beat) };
 }
 
@@ -274,11 +295,15 @@ const shownSteps = viewer => viewer.locator('.tb-chat-plan-steps > li').evaluate
   expanded: row.querySelector('button')?.getAttribute('aria-expanded') === 'true' })));
 
 const rowOf = (viewer, id) => viewer.locator(`li[data-plan-step="${id}"]`);
-async function expand(viewer, id) {
+async function expand(viewer, id, settled) {
   const row = rowOf(viewer, id);
   await row.locator('button.tb-chat-plan-row').click();
-  await row.locator('.tb-chat-plan-detail').waitFor();
-  return (await row.locator('.tb-chat-plan-detail').innerText()).replace(/\s+/g, ' ').trim();
+  const detail = row.locator('.tb-chat-plan-detail');
+  await detail.waitFor();
+  const text = async () => (await detail.innerText()).replace(/\s+/g, ' ').trim();
+  // Agent names arrive from the roster after the step opens.
+  if (settled) await until(async () => settled.test(await text()), `step ${id} reads ${settled}`);
+  return text();
 }
 async function collapse(viewer, id) {
   const row = rowOf(viewer, id);
@@ -320,7 +345,7 @@ async function checkShortPlan(viewer, label) {
   for (const hidden of ['backed', 'records', 'att_', 'dr_sample', 'fact_', principalKey, builder, reviewer])
     assert.ok(!text.includes(hidden), `${label}: "${hidden}" stays off screen`);
 
-  const outline = await expand(viewer, 'outline');
+  const outline = await expand(viewer, 'outline', /Confirmed by Sample reviewer\./);
   assert.match(outline, /Sample builder marked this step done/);
   assert.match(outline, /Confirmed by Sample reviewer\./);
   assert.match(outline, /Reviewed clean: the outline matches the ask/);
@@ -335,9 +360,9 @@ async function checkShortPlan(viewer, label) {
   assert.match(checks, /marked this step done.*It failed\./);
   assert.match(await expand(viewer, 'approve'), /Confirmed by your reply\./);
   const audit = await expand(viewer, 'audit');
-  assert.match(audit, /Confirmed/, `${label}: a private confirmation still reads as confirmed`);
+  assert.match(audit, /marked this step done at [^.]+\. Confirmed\.$/, `${label}: a private confirmation reads exactly "Confirmed."`);
   assert.ok(!/Nobody else/.test(audit) && !audit.includes('att_private_source'), `${label}: no private identity or source ID`);
-  assert.match(await expand(viewer, 'open-pr'), /Sample builder is on this step now\./);
+  assert.match(await expand(viewer, 'open-pr', /Sample builder is on this step now\./), /Sample builder is on this step now\./);
   assert.match(await expand(viewer, 'merge'), /has not started this step\./);
   await collapse(viewer, 'merge');
 }
@@ -403,9 +428,9 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
 
       // Fifty steps or more: sealed runs fold; the plain tick, failure, current and unstarted steps stay in view.
       let rows = await shownSteps(viewer);
-      assert.deepEqual(rows.filter(row => row.fold).map(row => row.name), ['20 confirmed steps', '9 confirmed steps', '9 confirmed steps']);
+      assert.deepEqual(rows.filter(row => row.fold).map(row => row.name), ['20 confirmed steps', '9 confirmed steps', '6 confirmed steps', '2 confirmed steps']);
       const visibleSteps = rows.filter(row => !row.fold).map(row => row.step);
-      assert.deepEqual(visibleSteps, ['long-21', 'long-31', ...Array.from({ length: 20 }, (_, index) => `long-${41 + index}`)]);
+      assert.deepEqual(visibleSteps, ['long-21', 'long-31', 'long-38', ...Array.from({ length: 20 }, (_, index) => `long-${41 + index}`)]);
       assert.equal(rows.find(row => row.step === 'long-21').mark, 'done');
       assert.equal(rows.find(row => row.step === 'long-31').failure, 'The sample migration failed');
       assert.ok(rows.find(row => row.step === 'long-41').current);
@@ -421,6 +446,13 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await fold.tap();
       rows = await shownSteps(viewer);
       assert.equal(rows.filter(row => /^long-(2[2-9]|30)$/.test(row.step ?? '')).length, 0);
+      // A run of just two sealed steps folds too, and reopens.
+      const pair = viewer.locator('li.tb-chat-plan-fold').nth(3).locator('button');
+      await pair.tap();
+      rows = await shownSteps(viewer);
+      assert.deepEqual(rows.filter(row => row.step === 'long-39' || row.step === 'long-40').map(row => row.mark), ['sealed', 'sealed']);
+      await pair.tap();
+      assert.equal((await shownSteps(viewer)).filter(row => row.step === 'long-39').length, 0);
       await viewer.getByRole('button', { name: 'Close work item', exact: true }).tap();
       await viewer.waitFor({ state: 'detached' });
 
@@ -498,8 +530,8 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await tab.locator(`[data-work-item="${PLAN}"]`).tap();
       const viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${PLAN}"]`);
       await viewer.locator('.tb-chat-plan').waitFor();
-      await until(() => gw.workSubscriptions(PLAN).length > 0, 'a work_item. subscription for the open item');
-      for (const { row } of gw.workSubscriptions(PLAN)) {
+      await until(() => gw.workSubscriptions(PLAN, { broad: false }).length > 0, 'a work_item. subscription for the open item');
+      for (const { row } of gw.workSubscriptions(PLAN, { broad: false })) {
         assert.equal(row.auth.asUser, principalKey);
         assert.equal(row.auth.sessionKey, undefined, 'the viewer subscribes without a selected session');
       }
@@ -524,7 +556,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       for (const row of [...gw.sockets]) if (row.auth && !row.auth.sessionKey) row.socket.terminate();
       gw.update(PLAN, row => ({ plan: { ...row.plan, steps: row.plan.steps.map(entry => entry.id === 'merge'
         ? { ...entry, status: 'failed', failureReason: 'The merge queue rejected the sample' } : entry) } }));
-      await until(() => gw.workSubscriptions(PLAN).length > 0, 'resubscribed after reconnect', 15_000);
+      await until(() => gw.workSubscriptions(PLAN, { broad: false }).length > 0, 'resubscribed after reconnect', 15_000);
       await until(async () => (await rowOf(viewer, 'merge').locator('.tb-chat-plan-failure').count()) === 1,
         'the missed change is read back after reconnect', 15_000);
       assert.equal(await rowOf(viewer, 'merge').locator('.tb-chat-plan-failure').innerText(), 'The merge queue rejected the sample');
@@ -536,12 +568,103 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await standalone.goto(`${origin}/work-item?wi=${PLAN}`);
       const page = standalone.locator(`section[data-work-item-viewer="${PLAN}"]`);
       await page.locator('.tb-chat-plan').waitFor();
-      await until(() => gw.workSubscriptions(PLAN).some(({ row }) => !row.auth.sessionKey), 'standalone subscribed');
+      await until(() => gw.workSubscriptions(PLAN, { broad: false }).some(({ row }) => !row.auth.sessionKey), 'standalone subscribed');
       gw.update(PLAN, row => ({ plan: { ...row.plan, currentStepId: 'release' } }));
       await until(async () => (await rowOf(page, 'release').getAttribute('data-current')) === 'true', 'standalone follows changes');
       await shot(standalone, 'standalone-live');
       await standalone.close();
       await context.close();
+    }
+
+    // Search: older pages, a failed older page retried at the same place, focus kept in the field,
+    // and open results read again when a work item changes.
+    {
+      gw.controls.searchPage = 2;
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const tab = await openChat(context, origin, pageErrors);
+      await tab.getByRole('button', { name: 'Search work items', exact: true }).click();
+      const finder = tab.getByRole('dialog', { name: 'Find a work item', exact: true });
+      const field = finder.getByRole('searchbox', { name: 'Search work items' });
+      const focused = () => tab.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+      await field.pressSequentially('sample');
+      const results = finder.locator('.tb-chat-work-search-result[data-work-item]');
+      const shown = () => results.evaluateAll(rows => rows.map(row => row.dataset.workItem).sort());
+      await until(async () => (await results.count()) === 2, 'the latest page of matches');
+      assert.deepEqual(await shown(), [LEGACY, FOUND].sort());
+      assert.equal(await focused(), 'Search work items', 'focus stays in the search field while results arrive');
+      const olderReads = () => gw.requests.filter(row => row.path.includes('q=sample') && row.path.includes('before='))
+        .map(row => new URL(row.path, 'http://fixture.invalid').searchParams.get('before'));
+      gw.controls.failOlderSearch = 1;
+      await finder.getByRole('button', { name: 'Show older matches' }).click();
+      await finder.getByText('Older matches could not be read.').waitFor();
+      assert.deepEqual(await shown(), [LEGACY, FOUND].sort(), 'earlier results stay after a failed older page');
+      await shot(tab, 'search-older-failed');
+      await finder.getByRole('button', { name: 'Try again' }).click();
+      await until(async () => (await results.count()) === 4, 'older matches after retry');
+      assert.deepEqual(await shown(), [PLAN, LONG, LEGACY, FOUND].sort());
+      const cursors = olderReads();
+      assert.ok(cursors.length >= 2 && cursors.at(-1) === cursors.at(-2) && cursors.at(-1) === LEGACY, `retry reads the same page: ${cursors}`);
+
+      await field.fill('');
+      await field.pressSequentially('latency');
+      await until(async () => JSON.stringify(await shown()) === JSON.stringify([FOUND]), 'one latency match');
+      // A work item edit that brings an item into the results: the broad work_item. listener reads the search again.
+      await until(() => gw.workSubscriptions(LEGACY).some(({ subscriptionId, row }) => !row.subscriptions.get(subscriptionId).workItemId),
+        'a broad work item subscription while search is open');
+      gw.update(LEGACY, () => ({ title: 'Sample: Latency follow-up' }));
+      await until(async () => (await shown()).includes(LEGACY), 'open results refresh after a work item edit');
+      assert.equal(await field.inputValue(), 'latency');
+      assert.equal(await focused(), 'Search work items', 'focus stays in the search field when results refresh');
+      gw.update(LEGACY, () => ({ title: 'Sample: Work without a plan' }));
+      await until(async () => !(await shown()).includes(LEGACY), 'an item that no longer matches leaves the results');
+      await shot(tab, 'search-live-refresh');
+      gw.controls.searchPage = 100;
+      await context.close();
+    }
+
+    // Privacy: once the reader can no longer read the item, the open viewer clears its plan and
+    // confirmations, embedded and standalone, and a late answer read before that never brings them back.
+    {
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      const tab = await openChat(context, origin, pageErrors);
+      await tab.locator(`[data-work-item="${PLAN}"]`).click();
+      const viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${PLAN}"]`);
+      await viewer.locator('.tb-chat-plan').waitFor();
+      await expand(viewer, 'outline', /Reviewed clean/);
+      gw.visible.delete(PLAN);
+      gw.update(PLAN, () => ({}));
+      await until(async () => (await tab.locator('.tb-chat-plan').count()) === 0 &&
+        !(await tab.locator('body').innerText()).includes('Reviewed clean'), 'embedded viewer clears an unavailable item');
+      await shot(tab, 'privacy-embedded-cleared');
+      gw.visible.add(PLAN);
+      await context.close();
+
+      gw.controls.readyDelay.set(PLAN, 1500);
+      const standalone = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+      standalone.on('pageerror', error => pageErrors.push(error));
+      await standalone.goto(`${origin}/work-item?wi=${PLAN}`);
+      const page = standalone.locator(`section[data-work-item-viewer="${PLAN}"]`);
+      await page.locator('.tb-chat-plan').waitFor({ timeout: 10_000 });
+      await expand(page, 'outline', /Reviewed clean/);
+      gw.controls.readyDelay.delete(PLAN);
+      // An update whose read is answered late, with the item as it was, then the item goes away.
+      const hold = gw.controls.holdDetail = { id: PLAN, ms: 2500 };
+      gw.update(PLAN, () => ({}));
+      await until(() => hold.held, 'a read of the item held');
+      gw.visible.delete(PLAN);
+      gw.update(PLAN, () => ({}));
+      // Reconnect too: its read finds the item gone.
+      for (const row of [...gw.sockets]) if (row.auth && !row.auth.sessionKey) row.socket.terminate();
+      await until(async () => (await standalone.locator('.tb-chat-plan').count()) === 0 &&
+        !(await standalone.locator('body').innerText()).includes('Reviewed clean'), 'standalone clears an unavailable item', 15_000);
+      await until(() => hold.answeredAt, 'the held read answered', 10_000);
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      assert.equal(await standalone.locator('.tb-chat-plan').count(), 0, 'a late older answer does not bring the plan back');
+      assert.ok(!(await standalone.locator('body').innerText()).includes('Reviewed clean'));
+      await shot(standalone, 'privacy-standalone-cleared');
+      gw.controls.holdDetail = undefined;
+      gw.visible.add(PLAN);
+      await standalone.context().close();
     }
 
     // Clearance: standalone Chat on a short phone and a desktop, and host mode with the host's own composer.
