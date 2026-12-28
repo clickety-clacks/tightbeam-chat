@@ -1,5 +1,19 @@
 [
   {
+    "version": "v0.1.167",
+    "items": [
+      {
+        "title": "Steer or queue while an agent is working",
+        "description": "While an agent is running, Send now offers Steer Current Turn and Queue. Steer adds your message to the reply in progress; Queue holds it, labelled as queued, until the agent is ready for it. Where the gateway or agent cannot steer, the first choice says Stop then send instead. Sending to an idle agent is unchanged."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.166",
     "items": [
       {
