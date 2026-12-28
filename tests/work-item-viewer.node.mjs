@@ -26,7 +26,10 @@ if (evidence) await fs.mkdir(evidence, { recursive: true });
 async function shot(tab, name) {
   if (!evidence) return;
   // Let sheets finish rising so the picture is what the reader sees.
-  await tab.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))));
+  // Endless ones, such as a working pill's pulse, never finish, so those are left running.
+  await tab.evaluate(() => Promise.race([new Promise(resolve => setTimeout(resolve, 3000)), Promise.all(document.getAnimations()
+    .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+    .map(animation => animation.finished.catch(() => {})))]));
   await tab.screenshot({ path: path.join(evidence, `${name}.png`) });
 }
 
