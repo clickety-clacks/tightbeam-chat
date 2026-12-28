@@ -765,6 +765,13 @@ const MessageLink: NonNullable<Components['a']> = ({ node, href, children, ...pr
     if (onWebLinkClick(url)) event.preventDefault();
   } : undefined}>{children}</a>;
 };
+/** A work item ID in a notice, opening the viewer as message links do. */
+function WorkItemIdLink({ id }: { readonly id: string }) {
+  const open = useContext(WorkItemLinkContext);
+  if (!open) return null;
+  return <a href={`#${id}`} className="tb-chat-notice-work-item" data-work-item-id={id} aria-haspopup="dialog"
+    onClick={(event) => { event.preventDefault(); open(id, event.currentTarget); }}>{formatVisibleIds(id)}</a>;
+}
 /** A notice's text with each work item ID it names opening the viewer, as message links do. */
 function NoticeText({ text }: { readonly text: string }) {
   const open = useContext(WorkItemLinkContext);
@@ -776,10 +783,7 @@ function NoticeText({ text }: { readonly text: string }) {
     if (!isWorkItemId(token)) continue;
     const index = match.index!;
     if (index > offset) parts.push(formatVisibleIds(text.slice(offset, index)));
-    parts.push(<a key={index} href={`#${token}`} data-work-item-id={token} aria-haspopup="dialog" onClick={(event) => {
-      event.preventDefault();
-      open(token, event.currentTarget);
-    }}>{formatVisibleIds(token)}</a>);
+    parts.push(<WorkItemIdLink key={index} id={token} />);
     offset = index + token.length;
   }
   if (offset < text.length) parts.push(formatVisibleIds(text.slice(offset)));
@@ -4274,6 +4278,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             aria-label={`${presentation.label}: ${presentation.text}, ${recordId}`}
             title={`${presentation.text} · ${recordId}`}>
             <ActivityPillContents presentation={presentation} />
+            {isWorkItemId(item.event.record.workItemId ?? '') && <WorkItemIdLink id={item.event.record.workItemId!} />}
           </div>;
         }
         if (item.kind === 'tool' || item.kind === 'turn-tool') {
