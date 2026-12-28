@@ -9,9 +9,10 @@ import {
 import { workItemBaseState, type WorkItemPill, type WorkItemPills, type WorkItemPillState } from './workItemPills';
 import { isWorkItemId } from './workItemId';
 import { orderByMention } from './workItemMentions';
-import type { WorkItemCloseReason, WorkItemSummary } from './types';
+import type { WorkItemCloseReason, WorkItemPlan, WorkItemSummary } from './types';
 import { agoText, clockText, untilText } from './workItemTime';
 import { WorkItemSheetLive, type WorkItemSheetLiveReads, type WorkItemSheetLiveView } from './workItemSheetLive';
+import { WorkItemPlanSteps } from './WorkItemPlanSteps';
 import './workItemPills.css';
 
 const words: Readonly<Record<WorkItemPillState, string>> = {
@@ -91,8 +92,13 @@ const NO_MENTIONS: readonly string[] = [];
 /** A strip scrolled this recently is still being scrolled by the reader. */
 const STRIP_SCROLL_SETTLE_MS = 400;
 
+const touchStrip = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' &&
+  window.matchMedia('(hover: none), (pointer: coarse)').matches;
+
 /** The strip above the message box. It is absent while there is nothing to show. */
-export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, mentioned = NO_MENTIONS, decisions, decisionCount = 0 }: {
+export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, mentioned = NO_MENTIONS, decisions, decisionCount = 0, onSearch }: {
+  /** Work item search. Its button sits beyond the leftmost pill: shown with a mouse, revealed on touch by swiping right. */
+  readonly onSearch?: (trigger: HTMLElement) => void;
   readonly decisions?: ReactNode;
   readonly decisionCount?: number;
   readonly pills: WorkItemPills;
@@ -119,6 +125,19 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, men
     if (!folded) setExpandedWhileFolded(false);
   }, [folded]);
   const scroller = useRef<HTMLDivElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const spacer = useRef<HTMLSpanElement>(null);
+  /** Where the strip rests: at its start with a mouse; on touch, with the search button just out of view to the left. */
+  const rest = useCallback(() => {
+    const box = scroller.current;
+    const button = searchButton.current;
+    if (!box) return;
+    if (spacer.current) spacer.current.style.width = '0px';
+    if (!button || !touchStrip()) { box.scrollLeft = 0; return; }
+    const hide = button.offsetWidth + (parseFloat(getComputedStyle(box).columnGap) || 0);
+    if (spacer.current) spacer.current.style.width = `${Math.max(0, box.clientWidth + hide - box.scrollWidth)}px`;
+    box.scrollLeft = hide;
+  }, []);
   const elements = useRef(new Map<string, HTMLElement>());
   const inView = useRef(new Set<string>());
   const observer = useRef<IntersectionObserver | undefined>(undefined);
@@ -167,8 +186,15 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, men
     const box = scroller.current;
     if (!leader || !box || pressed.current || box.contains(document.activeElement) ||
       performance.now() - scrolledAt.current < STRIP_SCROLL_SETTLE_MS) return;
-    box.scrollLeft = 0;
-  }, [leader]);
+    rest();
+  }, [leader, rest]);
+  const searchable = Boolean(onSearch);
+  useLayoutEffect(() => {
+    if (closed || !searchable) return;
+    rest();
+    window.addEventListener('resize', rest);
+    return () => window.removeEventListener('resize', rest);
+  }, [closed, searchable, shown, rest]);
   useEffect(() => {
     const release = () => { pressed.current = false; };
     window.addEventListener('pointerup', release);
@@ -203,8 +229,13 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, men
     </button>}
     {shown && !closed && <div ref={scroller} className="tb-chat-work-scroller" role="group" aria-label="Work items"
       onPointerDown={() => { pressed.current = true; }} onScroll={() => { scrolledAt.current = performance.now(); }}>
+      {onSearch && <button ref={searchButton} type="button" className="tb-chat-work-search-button" aria-label="Search work items"
+        title="Search work items" onClick={(event) => onSearch(event.currentTarget)}>
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20.5 20.5" /></svg>
+      </button>}
       {decisions}
       {ordered.map((pill) => <Pill key={pill.id} pill={pill} onOpen={onOpen} register={register} />)}
+      {onSearch && <span ref={spacer} className="tb-chat-work-strip-spacer" aria-hidden="true" />}
     </div>}
   </div>;
 }
@@ -340,14 +371,36 @@ function viaLive(transport: WorkItemSheetTransport, live: WorkItemSheetLive) {
   return { reads, covered, failed: () => failed, reusedCovered: () => reusedCovered };
 }
 
-/** Everything here is read only because the reader tapped this one pill, or because a notice named a record it shows. */
-export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }: {
+/** Agents a plan names, so each can be named once rather than shown by key. */
+function planSessions(plan: WorkItemPlan | undefined): readonly string[] {
+  if (!plan) return [];
+  const keys = new Set<string>();
+  if (plan.updatedBySession) keys.add(plan.updatedBySession);
+  for (const step of plan.steps) {
+    if (step.updatedBySession) keys.add(step.updatedBySession);
+    for (const row of step.confirmations) if (row.bySession) keys.add(row.bySession);
+  }
+  return [...keys];
+}
+
+/**
+ * The work item viewer. Embedded in Chat it is a dialog that the reader closes with its x;
+ * standalone it is the page itself. Both are this one component. With a plan it shows the
+ * plan's steps; on Gateways without plans, and for items with none, the current state.
+ * Everything here is read only because the reader opened this one item, or because a notice
+ * named a record it shows.
+ */
+export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, focusStep, standalone = false }: {
   readonly id: string;
   readonly pills: WorkItemPills;
   readonly transport: SheetReads;
   readonly names: AgentNames;
-  readonly onClose: () => void;
+  /** Absent on the standalone page, which has nothing to return to. */
+  readonly onClose?: () => void;
   readonly onInsert?: (id: string) => boolean;
+  /** A plan step to open the viewer at. */
+  readonly focusStep?: string;
+  readonly standalone?: boolean;
 }) {
   const snapshot = useSyncExternalStore(pills.subscribe, pills.getSnapshot, pills.getSnapshot);
   const pill = snapshot.find((row) => row.id === id);
@@ -365,6 +418,12 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   // Open work stays current from notices while the dialog is open, when the connection can carry its subscriptions.
   const [live, setLive] = useState<WorkItemSheetLive>();
   const liveView = useSyncExternalStore(live?.subscribe ?? noLive, live?.getSnapshot ?? (() => NO_LIVE), live?.getSnapshot ?? (() => NO_LIVE));
+  // The latest item read that carries the plan: the item read itself, not the card roster.
+  const [planSeen, setPlanSeen] = useState<WorkItemSummary>();
+  const notePlan = useCallback((summary: WorkItemSummary) => {
+    if (summary.id === id) setPlanSeen(previous => !previous || summary.rowVersion >= previous.rowVersion ? summary : previous);
+  }, [id]);
+  const [, setNamed] = useState(0);
 
   useEffect(() => {
     if (!readNow.current) return;
@@ -417,7 +476,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     };
     if (reads && pills.sheetSupported()) {
       sheetLive = new WorkItemSheetLive({ id, reads, names,
-        onItem: (summary, seen) => pills.acceptItem(summary, seen),
+        onItem: (summary, seen) => { pills.acceptItem(summary, seen); notePlan(summary); },
         changesSeen: () => pills.changesSeen(id),
         onRead: (signal) => { void readSheet(true, signal); },
         itemTitle: (other) => pills.getSnapshot().find(pill => pill.id === other)?.title });
@@ -459,7 +518,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
       handle?.close();
       sheetLive?.dispose();
     };
-  }, [attempt, id, names, pills, transport]);
+  }, [attempt, id, names, pills, transport, notePlan]);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
@@ -471,6 +530,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   }, [copyFeedback]);
   useLayoutEffect(() => { closeButton.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
+    if (!onClose) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (event.key === 'Escape') { event.preventDefault(); onClose(); return; }
@@ -484,6 +544,35 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  // The plan is read with the item once on opening, and again whenever a newer version of
+  // the item is seen than the one its plan came from. Gateways without plans send none.
+  const planSource = pill && (!planSeen || pill.summary.rowVersion > planSeen.rowVersion) ? pill.summary : planSeen;
+  const plan = planSource?.plan;
+  const observedVersion = Math.max(state.status === 'ready' ? (liveView.data ?? state.data).item.rowVersion : -1, pill?.summary.rowVersion ?? -1);
+  const planAsked = useRef(-2);
+  useEffect(() => {
+    const have = planSource?.rowVersion ?? -1;
+    const wanted = Math.max(observedVersion, planSource ? have : -1);
+    if ((planSource && observedVersion <= have) || planAsked.current >= wanted) return;
+    planAsked.current = wanted;
+    const controller = new AbortController();
+    transport.readItem(id, controller.signal).then(summary => { if (summary) notePlan(summary); }, () => {});
+    return () => controller.abort();
+  }, [id, transport, notePlan, observedVersion, planSource]);
+  const planKeys = planSessions(plan).filter(key => !names.get(key)).join('\n');
+  const namesAsked = useRef(new Set<string>());
+  useEffect(() => {
+    const controller = new AbortController();
+    for (const key of planKeys ? planKeys.split('\n') : []) {
+      if (namesAsked.current.has(key)) continue;
+      namesAsked.current.add(key);
+      transport.readAgentName(key, controller.signal).then(found => {
+        if (found) { names.set(key, found); setNamed(value => value + 1); }
+      }, () => { namesAsked.current.delete(key); });
+    }
+    return () => controller.abort();
+  }, [planKeys, names, transport]);
 
   const copyId = async () => {
     try {
@@ -539,11 +628,11 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
   const shortId = formatVisibleIds(id);
   const copied = copyFeedback?.status === 'copied';
   const lead = shown === 'you' ? 'The next move is yours.' : undefined;
-  return <div className="tb-chat-work-items tb-chat-work-layer">
-    <button type="button" className="tb-chat-work-scrim" aria-label="Close work item" tabIndex={-1} onClick={onClose} />
-    <section ref={sheet} className="tb-chat-work-sheet" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-      <button ref={closeButton} type="button" className="tb-chat-modal-close" aria-label="Close work item" onClick={onClose}>×</button>
-      <div className="tb-chat-work-sheet-scroll" tabIndex={0}>
+  const body = <section ref={sheet} className={`tb-chat-work-sheet tb-chat-work-viewer${plan ? ' tb-chat-work-viewer-plan' : ''}`}
+      {...(standalone ? { 'aria-labelledby': titleId } : { role: 'dialog', 'aria-modal': true, 'aria-labelledby': titleId })}
+      data-work-item-viewer={id}>
+      {onClose && <button ref={closeButton} type="button" className="tb-chat-modal-close" aria-label="Close work item" onClick={onClose}>×</button>}
+      <div className="tb-chat-work-sheet-scroll" tabIndex={0} data-plan-scroll>
         <header>
           <div className="tb-chat-work-sheet-meta">
             <span className="tb-chat-work-chip" data-state={shown}><Icon name={shown} />
@@ -580,22 +669,29 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert }
               <When since={question.raisedAt} until={question.deadlineAt} untilLabel="Answer by" now={now} />
               <p className="tb-chat-work-note">Asked by {plain(question.asker)}</p>
             </div>)}
-            {groups.map((group, index) => <div key={index}>
-              {groups.length > 1 && <p className="tb-chat-work-group">{plain(group.agent)}</p>}
-              <ol className="tb-chat-work-chain">{group.steps.map((step, at) => <Step key={at} step={step} now={now}
-                groupAgent={groups.length > 1 && at === 0 ? plain(group.agent) : undefined} />)}</ol>
-            </div>)}
-            {data.moreHolders > 0 && <p className="tb-chat-work-note">{data.moreHolders} more {data.moreHolders === 1 ? 'agent has' : 'agents have'} this work.</p>}
-            {groups.length === 0 && ended && <p className="tb-chat-work-box">{ended}{item?.failReason && ` ${plain(item.failReason)}`}</p>}
+            {!plan && <>
+              {groups.map((group, index) => <div key={index}>
+                {groups.length > 1 && <p className="tb-chat-work-group">{plain(group.agent)}</p>}
+                <ol className="tb-chat-work-chain">{group.steps.map((step, at) => <Step key={at} step={step} now={now}
+                  groupAgent={groups.length > 1 && at === 0 ? plain(group.agent) : undefined} />)}</ol>
+              </div>)}
+              {data.moreHolders > 0 && <p className="tb-chat-work-note">{data.moreHolders} more {data.moreHolders === 1 ? 'agent has' : 'agents have'} this work.</p>}
+              {groups.length === 0 && ended && <p className="tb-chat-work-box">{ended}{item?.failReason && ` ${plain(item.failReason)}`}</p>}
+            </>}
           </>}
+          {plan && <WorkItemPlanSteps plan={plan} name={key => names.get(key)} now={now} focusStep={focusStep} />}
         </div>
       </div>
-    </section>
+    </section>;
+  if (standalone) return <div className="tb-chat-work-items tb-chat-work-standalone">{body}</div>;
+  return <div className="tb-chat-work-items tb-chat-work-layer tb-chat-work-viewer-layer">
+    <button type="button" className="tb-chat-work-scrim" aria-label="Close work item" tabIndex={-1} onClick={onClose} />
+    {body}
   </div>;
 }
 
 /** Strip and sheet together, for one opened conversation. */
-export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, onOpen, onClose, onInsert, mentioned, decisions, decisionCount }: {
+export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, openStep, onOpen, onClose, onInsert, mentioned, decisions, decisionCount, onSearch }: {
   readonly decisions?: ReactNode;
   readonly decisionCount?: number;
   readonly pills: WorkItemPills;
@@ -605,14 +701,18 @@ export function WorkItems({ pills, transport, folded, fetchFailed, onShown, open
   readonly onShown: (shown: boolean) => void;
   readonly fetchFailed?: boolean;
   readonly openId?: string;
+  /** A plan step to open the viewer at. */
+  readonly openStep?: string;
   readonly onOpen: (id: string, trigger: HTMLElement) => void;
   readonly onClose: () => void;
   readonly onInsert?: (id: string) => boolean;
+  /** Open work item search; its button sits beyond the leftmost pill. */
+  readonly onSearch?: (trigger: HTMLElement) => void;
 }) {
   const names = useMemo(() => new AgentNames(), [pills]);
   return <>
-    <WorkItemStrip decisions={decisions} decisionCount={decisionCount} pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} mentioned={mentioned} />
-    {openId !== undefined && <WorkItemSheet key={openId} id={openId} pills={pills} transport={transport}
-      names={names} onClose={onClose} onInsert={onInsert} />}
+    <WorkItemStrip decisions={decisions} decisionCount={decisionCount} pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} mentioned={mentioned} onSearch={onSearch} />
+    {openId !== undefined && <WorkItemSheet key={`${openId}\n${openStep ?? ''}`} id={openId} pills={pills} transport={transport}
+      names={names} onClose={onClose} onInsert={onInsert} focusStep={openStep} />}
   </>;
 }

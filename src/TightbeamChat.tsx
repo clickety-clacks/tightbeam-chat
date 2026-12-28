@@ -28,6 +28,7 @@ import { firstAfterTime, getIndex, indexValues, putIndex, type RecordIndex } fro
 import { getHostComposerSnapshot, HostComposerBridge, subscribeHostComposer } from './hostComposer';
 import { ReleaseNotesDialog, type ChatOverlay } from './ReleaseNotesDialog';
 import { WorkItems } from './WorkItemStrip';
+import { WorkItemSearch } from './WorkItemSearch';
 import { appendWorkItemId, isWorkItemId } from './workItemId';
 import { mentionedWorkItems } from './workItemMentions';
 import { MessageThumbs, ThumbReplyBody, useThumbPlacement } from './MessageThumbs';
@@ -764,6 +765,26 @@ const MessageLink: NonNullable<Components['a']> = ({ node, href, children, ...pr
     if (onWebLinkClick(url)) event.preventDefault();
   } : undefined}>{children}</a>;
 };
+/** A notice's text with each work item ID it names opening the viewer, as message links do. */
+function NoticeText({ text }: { readonly text: string }) {
+  const open = useContext(WorkItemLinkContext);
+  if (!open || !text.includes('wi_')) return <>{formatVisibleIds(text)}</>;
+  const parts: ReactNode[] = [];
+  let offset = 0;
+  for (const match of text.matchAll(/[A-Za-z0-9_-]+/g)) {
+    const token = match[0];
+    if (!isWorkItemId(token)) continue;
+    const index = match.index!;
+    if (index > offset) parts.push(formatVisibleIds(text.slice(offset, index)));
+    parts.push(<a key={index} href={`#${token}`} data-work-item-id={token} aria-haspopup="dialog" onClick={(event) => {
+      event.preventDefault();
+      open(token, event.currentTarget);
+    }}>{formatVisibleIds(token)}</a>);
+    offset = index + token.length;
+  }
+  if (offset < text.length) parts.push(formatVisibleIds(text.slice(offset)));
+  return <>{parts}</>;
+}
 const markdownUrlTransform: UrlTransform = (url, key) =>
   key === 'href' && tunerUrl.test(url) ? url : defaultUrlTransform(url);
 /** The host's fold languages, and whether the Markdown being rendered is the reader's own. */
@@ -3092,7 +3113,10 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const handledSettingsRevision = useRef(0);
   const overlayWasOpen = useRef(false);
   const [workItemsShown, setWorkItemsShown] = useState(false);
-  const [openedWorkItem, setOpenedWorkItem] = useState<{ id: string; trigger: HTMLElement }>();
+  const [openedWorkItem, setOpenedWorkItem] = useState<{ id: string; trigger: HTMLElement; step?: string; fromSearch?: true }>();
+  // Work item search, and what was typed in it; closing a viewer opened from search returns to it.
+  const [workItemSearch, setWorkItemSearch] = useState<{ trigger: HTMLElement }>();
+  const [workItemQuery, setWorkItemQuery] = useState('');
   const [openedDecision, setOpenedDecision] = useState<{ id: string; trigger: HTMLElement }>();
   const selectedDecision = decisions?.rows.find(row => row.id === openedDecision?.id && row.status === 'open');
   const closeDecision = useCallback(() => {
@@ -3105,12 +3129,31 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   }, [openedDecision, selectedDecision, closeDecision]);
   const workItemOpen = (openedWorkItem !== undefined || selectedDecision !== undefined) && overlay === null;
   const openWorkItem = useCallback((id: string, trigger: HTMLElement) => {
-    if (!overlayRef.current) { setOpenedDecision(undefined); setOpenedWorkItem({ id, trigger }); }
+    if (!overlayRef.current) { setOpenedDecision(undefined); setWorkItemSearch(undefined); setOpenedWorkItem({ id, trigger }); }
   }, []);
   const closeWorkItem = useCallback(() => {
     setOpenedWorkItem(undefined);
-    openedWorkItem?.trigger.focus({ preventScroll: true });
+    // The x returns to wherever the viewer was opened from: the search, or the pill or ID.
+    if (openedWorkItem?.fromSearch) setWorkItemSearch({ trigger: openedWorkItem.trigger });
+    else openedWorkItem?.trigger.focus({ preventScroll: true });
   }, [openedWorkItem]);
+  const openWorkItemSearch = useCallback((trigger: HTMLElement) => {
+    if (overlayRef.current) return;
+    setOpenedDecision(undefined);
+    setOpenedWorkItem(undefined);
+    setWorkItemSearch({ trigger });
+  }, []);
+  const closeWorkItemSearch = useCallback(() => {
+    setWorkItemSearch(undefined);
+    if (workItemSearch?.trigger.isConnected) workItemSearch.trigger.focus({ preventScroll: true });
+    else composer.current?.focusAtEnd();
+  }, [workItemSearch]);
+  const openFromSearch = useCallback((id: string, step: string | undefined) => {
+    const trigger = workItemSearch?.trigger;
+    if (!trigger) return;
+    setWorkItemSearch(undefined);
+    setOpenedWorkItem({ id, trigger, fromSearch: true, ...(step ? { step } : {}) });
+  }, [workItemSearch]);
   const insertWorkItemId = useCallback((id: string): boolean => {
     const inserted = getHostComposerSnapshot(hostBridge).composerHidden
       ? hostBridge?.requestDraftInsert(state.sessionKey, id)
@@ -3121,7 +3164,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   const [workItemsFolded, setWorkItemsFolded] = useState(false);
   const setOverlayState = useCallback((next: ChatOverlay | null) => {
     overlayRef.current = next;
-    if (next) { setOpenedWorkItem(undefined); setOpenedDecision(undefined); }
+    if (next) { setOpenedWorkItem(undefined); setOpenedDecision(undefined); setWorkItemSearch(undefined); }
     setOverlay(next);
   }, []);
 
@@ -4274,7 +4317,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           return <div role="separator" aria-orientation="horizontal" key={record.id} ref={element => reading.registerRow(record.id, element)}
             data-record-key={record.id} data-scroll-key={record.id}
             className="tb-chat-transition tb-chat-transition-marker" aria-label={`Transition: ${gist}`}>
-            {gist}
+            <NoticeText text={transitionGist(record, projection.compactionsDuringFailedTurn.has(record.id))} />
           </div>;
         }
         if (item.kind === 'bubble') {
@@ -4503,14 +4546,18 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       decisionCount={decisions?.rows.filter(row => row.status === 'open').length}
       decisions={decisions?.rows.filter(row => row.status === 'open').map(row => <button key={row.id} type="button"
         className="tb-chat-work-pill tb-chat-decision-pill" data-decision-request-id={row.id}
-        title={row.conciseAsk ?? row.question} onClick={event => { setOpenedWorkItem(undefined); setOpenedDecision({ id: row.id, trigger: event.currentTarget }); }}>
+        title={row.conciseAsk ?? row.question} onClick={event => { setOpenedWorkItem(undefined); setWorkItemSearch(undefined); setOpenedDecision({ id: row.id, trigger: event.currentTarget }); }}>
         <span className="tb-chat-decision-disc" aria-hidden="true">?</span>
         <span className="tb-chat-work-pill-text"><span className="tb-chat-work-pill-title">{formatVisibleIds(row.conciseAsk ?? shortQuestion(row.question))}</span>
           {row.raiserSessionKey !== state.sessionKey && row.agentName && <span className="tb-chat-work-pill-state">{row.agentName}</span>}</span>
       </button>)}
-      openId={workItemOpen ? openedWorkItem?.id : undefined} onOpen={openWorkItem} onClose={closeWorkItem}
+      openId={workItemOpen ? openedWorkItem?.id : undefined} openStep={openedWorkItem?.step} onOpen={openWorkItem} onClose={closeWorkItem}
+      onSearch={openWorkItemSearch}
       mentioned={mentionedWorkItemIds}
       onInsert={!host.composerHidden || (host.draftInsertRequested && host.ready) ? insertWorkItemId : undefined} />}
+    {runtime.workItemPills && workItemSearch && overlay === null && <WorkItemSearch pills={runtime.workItemPills.pills}
+      transport={runtime.workItemPills.transport} query={workItemQuery} onQuery={setWorkItemQuery}
+      onOpen={openFromSearch} onClose={closeWorkItemSearch} />}
     {selectedDecision && overlay === null && <DecisionRequestSheet key={selectedDecision.id} request={selectedDecision}
       agentName={selectedDecision.agentName ?? (selectedDecision.raiserSessionKey === state.sessionKey ? agentName : '')}
       submit={decisions!.submit} renderMarkdown={content => <MarkdownBody content={content} />} onClose={closeDecision} />}

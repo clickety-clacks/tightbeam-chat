@@ -277,9 +277,59 @@ function pillWaiting(value, principalKey) {
   return { agent, event, time, you: Boolean(principalKey) && value.userIds.includes(principalKey) };
 }
 
+// Who wrote or confirmed part of a plan. An agent is kept by its session key, which the
+// browser names the way it names holders; a user is only ever said to be the reader or
+// another person, and a process only that it was automated. No user id reaches the browser.
+function planAuthor(session, user, principalKey, process) {
+  const bySession = textOrNull(session);
+  const byUser = textOrNull(user);
+  return {
+    bySession,
+    byYou: !bySession && Boolean(byUser) && byUser === principalKey,
+    byPerson: !bySession && Boolean(byUser) && byUser !== principalKey,
+    ...(process === undefined ? {} : { byProcess: !bySession && !byUser && Boolean(textOrNull(process)) }),
+  };
+}
+
+const PLAN_STEP_STATUSES = new Set(['pending', 'done', 'failed']);
+const PLAN_CONFIRMATION_KINDS = new Set(['attest', 'conditionFact', 'decisionRequest']);
+
+// The work item's plan, as the plan contract describes it: ordered steps an agent wrote,
+// the current step, each step's done or failed mark and who other than its agent confirmed it.
+// Older Gateways send no plan; an unusable one is left out rather than shown in part.
+function pillPlan(value, principalKey) {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.steps)) return undefined;
+  const steps = [];
+  const ids = new Set();
+  for (const step of value.steps) {
+    const id = textOrNull(step?.id);
+    if (!id || ids.has(id) || typeof step.title !== 'string') return undefined;
+    ids.add(id);
+    const author = planAuthor(step.updatedBySession, step.updatedByUser, principalKey);
+    steps.push({
+      id, title: step.title, status: PLAN_STEP_STATUSES.has(step.status) ? step.status : 'pending',
+      failureReason: textOrNull(step.failureReason), updatedAt: numberOrNull(step.updatedAt),
+      updatedBySession: author.bySession, updatedByYou: author.byYou, updatedByPerson: author.byPerson,
+      confirmations: (Array.isArray(step.confirmations) ? step.confirmations : [])
+        .filter((row) => row && typeof row === 'object' && PLAN_CONFIRMATION_KINDS.has(row.sourceType))
+        .map((row) => ({
+          kind: row.sourceType, at: numberOrNull(row.confirmedAt), summary: textOrNull(row.summary),
+          ...planAuthor(row.confirmedBySession, row.confirmedByUser, principalKey, row.confirmedByProcess),
+        })),
+    });
+  }
+  const author = planAuthor(value.updatedBySession, value.updatedByUser, principalKey);
+  const current = textOrNull(value.currentStepId);
+  return {
+    currentStepId: current && ids.has(current) ? current : null, updatedAt: numberOrNull(value.updatedAt),
+    updatedBySession: author.bySession, updatedByYou: author.byYou, updatedByPerson: author.byPerson, steps,
+  };
+}
+
 function pillWorkItem(value, principalKey) {
   if (!value || typeof value !== 'object' || typeof value.id !== 'string' || typeof value.title !== 'string') return undefined;
   const waiting = pillWaiting(value.waiting, principalKey);
+  const plan = pillPlan(value.plan, principalKey);
   return {
     id: value.id, title: value.title, state: textOrNull(value.state), started: value.started === true,
     holders: textList(value.holders), failReason: textOrNull(value.failReason),
@@ -289,6 +339,7 @@ function pillWorkItem(value, principalKey) {
     ...(typeof value.running === 'boolean' ? { running: value.running } : {}),
     ...(waiting ? { waiting } : {}),
     ...('closeReason' in value ? { closeReason: textOrNull(value.closeReason) } : {}),
+    ...(plan ? { plan } : {}),
     createdAt: numberOrNull(value.createdAt), rowVersion: numberOrNull(value.rowVersion),
   };
 }
@@ -375,6 +426,9 @@ const WORK_ITEM_PILL_PROJECTIONS = {
       options: (Array.isArray(row.options) ? row.options : [])
         .map((option) => typeof option === 'string' ? option : option?.label).filter((label) => typeof label === 'string'),
     })) } : undefined,
+  // Work items the reader can read that match a search, with their plans.
+  search: (body, principalKey) => Array.isArray(body.items) ? {
+    items: body.items.map((item) => pillWorkItem(item, principalKey)).filter(Boolean) } : undefined,
   'agent-questions': (body) => Array.isArray(body.items) ? {
     questions: body.items.filter((row) => row && typeof row.id === 'string').map((row) => ({
       id: row.id, question: textOrNull(row.question), assignmentId: textOrNull(row.assignmentId),
@@ -384,7 +438,8 @@ const WORK_ITEM_PILL_PROJECTIONS = {
 };
 
 // Every route makes exactly one Gateway read, for one item, agent, turn or wait,
-// or for the reader's own questions. None lists the org.
+// for the reader's own questions, or for one search of the work items the reader can read.
+// None lists the org.
 function parseWorkItemPillsTarget(pathname, routeParams, principalKey) {
   const asUser = `asUser=${encodeURIComponent(principalKey)}`;
   const dispatch = (verb, params) => ({ dispatch: { verb, asUser: principalKey, params } });
@@ -397,6 +452,13 @@ function parseWorkItemPillsTarget(pathname, routeParams, principalKey) {
     const query = new URLSearchParams([['asUser', principalKey], ['kind', 'agent'], ['status', 'open'], ['limit', '50'],
       ...raisers.map((raiser) => ['raiserSessionKey', raiser])]);
     return { projection, path: `/api/decision-requests?${query}` };
+  }
+  // One search of the work items the reader can read. Older Gateways refuse `q`;
+  // the browser then searches the work items it already has.
+  if (projection === 'search' && rest === undefined) {
+    const q = routeParams.length === 1 && routeParams[0][0] === 'q' ? routeParams[0][1].trim() : '';
+    if (!q) return undefined;
+    return { projection, searchable: true, path: `/api/work-items?${new URLSearchParams([['asUser', principalKey], ['q', q]])}` };
   }
   const includeActivity = projection === 'work-item' && routeParams.length === 1 &&
     routeParams[0][0] === 'activeTurnSeqs' && routeParams[0][1] === 'true';
@@ -427,7 +489,7 @@ async function serveWorkItemPills(response, gateway, target, principalKey) {
     ? await gatewayRequest(gateway, '/agent/dispatch', { method: 'POST',
       headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(target.dispatch)) })
     : await gatewayRequest(gateway, target.path);
-  if (target.includeActivity && reply.status === 400) {
+  if ((target.includeActivity || target.searchable) && reply.status === 400) {
     try {
       if (JSON.parse(reply.body.toString('utf8'))?.error?.code === 'invalid_filter') {
         writeJson(response, 400, { error: { code: 'invalid_filter' } });
@@ -1677,7 +1739,9 @@ export function createChatServer({
       return;
     }
     const tunerPage = parsedRequest.pathname === '/tuner' || parsedRequest.pathname === '/tuner.html';
-    serveAsset(request, response, publicDir, tunerPage ? '/tuner.html' : undefined);
+    // The work item viewer on a page of its own: /work-item?wi=<id>, optionally &step=<step id>.
+    const viewerPage = parsedRequest.pathname === '/work-item' || parsedRequest.pathname === '/work-item.html';
+    serveAsset(request, response, publicDir, tunerPage ? '/tuner.html' : viewerPage ? '/work-item.html' : undefined);
   }).on('close', () => summaries?.close()).on('upgrade', (request, socket, head) => {
     const parsedRequest = new URL(request.url ?? '/', 'http://chat.invalid');
     if (parsedRequest.pathname.startsWith('/__chat/')) {

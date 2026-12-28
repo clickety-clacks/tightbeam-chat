@@ -7,9 +7,19 @@ import type {
   WorkItemChange, WorkItemChangeConnection, WorkItemLiveTransport, WorkItemNoticeRefs, WorkItemTurn,
 } from './workItemPills';
 import type { WorkItemSheetLiveTransport } from './workItemSheetLive';
+import type { WorkItemSummary } from './types';
+
+/** The Gateway cannot search work items; search the ones the page already has instead. */
+export class WorkItemSearchUnsupported extends Error {}
+
+export interface WorkItemSearchTransport {
+  /** Work items the reader can read that match, with their plans. Throws WorkItemSearchUnsupported on Gateways without search. */
+  searchWorkItems(query: string, signal: AbortSignal): Promise<readonly WorkItemSummary[]>;
+}
 
 /** The open dialog's own reads are optional: without them it keeps its opening read, as before. */
-export type WorkItemPillsTransport = WorkItemLiveTransport & WorkItemSheetTransport & Partial<WorkItemSheetLiveTransport>;
+export type WorkItemPillsTransport = WorkItemLiveTransport & WorkItemSheetTransport & Partial<WorkItemSheetLiveTransport>
+  & Partial<WorkItemSearchTransport>;
 
 export interface WorkItemPillsTransportConfig {
   /** Approved host route; no credentials, query, or fragment. */
@@ -40,17 +50,19 @@ function noticeRefs(refs: Row): WorkItemNoticeRefs {
   return out;
 }
 
-export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfig): WorkItemPillsTransport & WorkItemSheetLiveTransport {
+export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfig): WorkItemPillsTransport & WorkItemSheetLiveTransport & WorkItemSearchTransport {
   const base = config.baseUrl.replace(/\/$/, '');
   const responseTimeoutMs = config.responseTimeoutMs ?? 15_000;
   const heartbeatTimeoutMs = config.heartbeatTimeoutMs ?? 45_000;
 
-  async function read(path: string, signal: AbortSignal, includeActivity = false): Promise<Row | undefined> {
+  async function read(path: string, signal: AbortSignal, includeActivity = false, search = false): Promise<Row | undefined> {
     const response = await config.fetch(`${base}/api/${path}`, { method: 'GET', signal, cache: 'no-store' });
     if (response.status === 404) return undefined;
-    if (includeActivity && response.status === 400) {
+    if ((includeActivity || search) && response.status === 400) {
       const body: unknown = await response.json().catch(() => undefined);
-      if (isRow(body) && isRow(body.error) && body.error.code === 'invalid_filter') throw new WorkItemActivityUnsupported();
+      if (isRow(body) && isRow(body.error) && body.error.code === 'invalid_filter') {
+        throw search ? new WorkItemSearchUnsupported() : new WorkItemActivityUnsupported();
+      }
     }
     if (!response.ok) throw new Error(`Work item read failed with HTTP ${response.status}.`);
     const body: unknown = await response.json();
@@ -68,6 +80,12 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
       const path = one('work-item', id) + (includeActivity ? '?activeTurnSeqs=true' : '');
       const body = await read(path, signal, includeActivity);
       return body && decodeWorkItemSummary(body.item);
+    },
+    async searchWorkItems(query, signal) {
+      const body = usable(await read(`pills/search?${new URLSearchParams({ q: query })}`, signal, false, true));
+      return rows(body.items).flatMap((row) => {
+        try { return [decodeWorkItemSummary(row)]; } catch { return []; }
+      });
     },
     async readTurn(seq, signal): Promise<WorkItemTurn | undefined> {
       const body = await read(one('turn', String(seq)), signal);

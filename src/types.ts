@@ -164,9 +164,55 @@ export interface WorkItemSummary {
   readonly holders: readonly string[];
   readonly failReason: string | null;
   readonly closeReason?: WorkItemCloseReason;
+  /** The steps an agent wrote for the item. Absent when there is no plan, and on Gateways without plans. */
+  readonly plan?: WorkItemPlan;
   readonly createdAt: number;
   readonly rowVersion: number;
 }
+
+/**
+ * Who wrote or confirmed part of a plan: an agent by its session key (named as holders are
+ * named, never shown raw), the reader, or another person. Users are never identified.
+ */
+export interface WorkItemPlanAuthor {
+  readonly bySession: string | null;
+  readonly byYou: boolean;
+  readonly byPerson: boolean;
+}
+
+/** One confirmation of a step by a record other than its agent's own note. */
+export interface WorkItemPlanConfirmation extends WorkItemPlanAuthor {
+  /** The record that confirmed it: a review or other attest, a recorded fact such as a passed check or a release, or a reply to a question. */
+  readonly kind: 'attest' | 'conditionFact' | 'decisionRequest';
+  readonly at: number | null;
+  /** Automated, with no agent or person behind it. */
+  readonly byProcess: boolean;
+  readonly summary: string | null;
+}
+
+export interface WorkItemPlanStep {
+  /** Stable within the item, independent of order and title. */
+  readonly id: string;
+  readonly title: string;
+  readonly status: 'pending' | 'done' | 'failed';
+  readonly failureReason: string | null;
+  readonly updatedAt: number | null;
+  /** Who last marked the step; usually the agent working it. */
+  readonly updatedBySession: string | null;
+  readonly updatedByYou: boolean;
+  readonly updatedByPerson: boolean;
+  readonly confirmations: readonly WorkItemPlanConfirmation[];
+}
+
+export interface WorkItemPlan {
+  readonly currentStepId: string | null;
+  readonly updatedAt: number | null;
+  readonly updatedBySession: string | null;
+  readonly updatedByYou: boolean;
+  readonly updatedByPerson: boolean;
+  readonly steps: readonly WorkItemPlanStep[];
+}
+
 export interface FiledWorkItemPage {
   readonly subsetUnsupported?: true;
   readonly items: readonly WorkItemSummary[];

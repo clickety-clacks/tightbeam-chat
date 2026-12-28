@@ -399,7 +399,10 @@ export class WorkItemPills {
     if (!sheet || !connection?.subscribe || !connection.unsubscribe) return Promise.resolve();
     if (sheet.connection !== connection) { sheet.connection = connection; sheet.subscribed = new Map(); }
     const room = Math.max(0, MAX_WORK_ITEM_PILLS - this.watched.size);
-    const wanted = new Map<string, WorkItemSheetFilters>([[`sheet:${sheet.id}`, { workItemId: sheet.id, classes: SHEET_ITEM_CLASSES }]]);
+    // A pill's own subscription already carries the item's changes; an item opened from a
+    // mention or search follows them here, so its plan stays current while it is open.
+    const itemClasses = this.watched.has(sheet.id) ? SHEET_ITEM_CLASSES : [...SHEET_ITEM_CLASSES, 'work_item.'];
+    const wanted = new Map<string, WorkItemSheetFilters>([[`sheet:${sheet.id}`, { workItemId: sheet.id, classes: itemClasses }]]);
     for (const sessionKey of sheet.sessions) wanted.set(`sheet-session:${sessionKey}`, { sessionKey, classes: SHEET_SESSION_CLASSES });
     for (const subscriptionId of [...sheet.subscribed.keys()]) {
       if (!wanted.has(subscriptionId)) { sheet.subscribed.delete(subscriptionId); connection.unsubscribe(subscriptionId); }
