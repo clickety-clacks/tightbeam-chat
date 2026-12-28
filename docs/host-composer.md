@@ -32,6 +32,16 @@ An absent, non-object or unrecognized `events` field, or a list without version 
 
 If versions do not overlap or the declaration is malformed, Chat calls `onEvent` once with `declined` when a callable handler was supplied, then behaves as standalone Chat. With no declaration, Chat does not install a command entry. An older Chat release that does not know the declaration leaves its HTML composer in place; a host must keep its own composer hidden unless it receives `ready`.
 
+## Pill dialog clearance
+
+In standalone Chat, the decision-request pill dialog clears the measured floating
+composer height and bottom safe area; the work-item sheet retains its viewport-edge
+layout. In host mode, both pill dialogs share a bottom clearance that follows `env(safe-area-inset-bottom)`: the host must include its floating
+composer's occupied height in that page inset, or resize the Chat view to end above
+the composer. Keep the inset current when the composer or keyboard changes. Dialog
+height is constrained to the remaining space and expanded answers and details scroll
+inside the sheet, keeping Send answer and Request details reachable above the composer.
+
 ## Ready and lifetime messages
 
 After the selected-session subscription is established and canonical history has caught up, Chat emits:

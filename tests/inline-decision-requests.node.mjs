@@ -46,7 +46,7 @@ function json(response, payload, status = 200) {
   response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
 }
 
-for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' : 'inline'} decision requests and follows Firehose updates in the open conversation`, { timeout: 60_000 }, async () => {
+for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' : 'inline'} decision requests and follows Firehose updates in the open conversation`, { timeout: 120_000 }, async () => {
   const hydrated = request('dr_hydrated', {
     conciseAsk: 'Choose a route', deadlineAt, assignmentId: 'asg_route', workItemId: 'wi_route',
     context: { project: 'Route planning', note: 'Bring the **printed schedule**.',
@@ -416,6 +416,115 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
         assert.equal(await transcript(id).count(), 1);
         assert.equal(await pill(id).count(), 0);
       }
+      // Send answer and Request details must clear a floating composer, including when
+      // Other and the details are expanded and the sheet scrolls internally.
+      const note = 'Check the **printed schedule** before leaving. ' + 'Each stop lists its own platform and connection. '.repeat(40);
+      let tallCount = 0;
+      async function openTallSheet(target, coverSelector, stage) {
+        const tall = request(`dr_tall_${++tallCount}`, { conciseAsk: `Choose a long route ${tallCount}`,
+          context: { project: 'Route planning', note } });
+        publish('filed', tall);
+        const tallPill = target.locator(`button.tb-chat-decision-pill[data-decision-request-id="${tall.id}"]`);
+        await tallPill.click();
+        const tallSheet = target.getByRole('dialog', { name: tall.conciseAsk, exact: true });
+        await tallSheet.waitFor();
+        await tallSheet.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+        const scroll = tallSheet.locator('.tb-chat-work-sheet-scroll');
+        const send = tallSheet.getByRole('button', { name: 'Send answer', exact: true });
+        const summary = tallSheet.getByText('Request details', { exact: true });
+        async function assertClear(control, name, phase) {
+          await control.scrollIntoViewIfNeeded();
+          const geometry = await control.evaluate((element, selector) => {
+            const box = node => node.getBoundingClientRect().toJSON();
+            const rect = element.getBoundingClientRect();
+            const x = (rect.left + rect.right) / 2;
+            const scroller = element.closest('.tb-chat-work-sheet-scroll');
+            return { control: box(element), sheet: box(element.closest('.tb-chat-work-sheet')), scroll: box(scroller),
+              cover: box(document.querySelector(selector)), scrollTop: scroller.scrollTop,
+              hits: [rect.top + 1, (rect.top + rect.bottom) / 2, rect.bottom - 1]
+                .map(y => element.contains(document.elementFromPoint(x, y))) };
+          }, coverSelector);
+          const detail = `${stage} ${phase}: ${name} ${JSON.stringify(geometry)}`;
+          assert.ok(geometry.control.height > 0, detail);
+          assert.ok(geometry.sheet.bottom <= geometry.cover.top + 0.5, `sheet overlaps composer: ${detail}`);
+          assert.ok(geometry.control.bottom <= geometry.cover.top + 0.5, `control overlaps composer: ${detail}`);
+          assert.ok(geometry.control.top >= geometry.scroll.top - 0.5 && geometry.control.bottom <= geometry.scroll.bottom + 0.5,
+            `control outside the sheet's visible area: ${detail}`);
+          assert.deepEqual(geometry.hits, [true, true, true], `control is covered: ${detail}`);
+          return geometry;
+        }
+        await assertClear(send, 'Send answer', 'collapsed');
+        await assertClear(summary, 'Request details', 'collapsed');
+        await summary.click();
+        await tallSheet.getByText('printed schedule', { exact: true }).waitFor();
+        await tallSheet.getByRole('radio', { name: 'Other', exact: true }).check();
+        await tallSheet.getByRole('textbox', { name: 'Your answer' }).fill('Take the coastal route\n'.repeat(6));
+        assert.ok(await scroll.evaluate(element => element.scrollHeight > element.clientHeight + 100),
+          `${stage}: expanded sheet scrolls internally`);
+        // The end of the expanded details is reached by scrolling inside the sheet and also clears the composer.
+        const end = await scroll.evaluate((element, selector) => {
+          element.scrollTop = element.scrollHeight;
+          const last = element.querySelector('details > :last-child').getBoundingClientRect();
+          return { scrollTop: element.scrollTop, last: last.toJSON(), scroll: element.getBoundingClientRect().toJSON(),
+            cover: document.querySelector(selector).getBoundingClientRect().toJSON() };
+        }, coverSelector);
+        assert.ok(end.scrollTop > 0, `${stage}: expanded details scroll inside the sheet ${JSON.stringify(end)}`);
+        assert.ok(end.last.bottom <= end.scroll.bottom + 0.5 && end.scroll.bottom <= end.cover.top + 0.5,
+          `${stage}: end of the details clears the composer ${JSON.stringify(end)}`);
+        await assertClear(send, 'Send answer', 'expanded');
+        assert.ok(await send.isEnabled());
+        await send.click({ trial: true });
+        await assertClear(summary, 'Request details', 'expanded');
+        await summary.click();
+        await tallSheet.getByText('printed schedule', { exact: true }).waitFor({ state: 'hidden' });
+        await assertClear(send, 'Send answer', 'details collapsed');
+        await target.keyboard.press('Escape');
+        await tallSheet.waitFor({ state: 'detached' });
+      }
+      await tab.setViewportSize({ width: 390, height: 640 });
+      await openTallSheet(tab, '.tb-chat-composer', 'standalone mobile');
+      await tab.setViewportSize({ width: 1280, height: 720 });
+      await openTallSheet(tab, '.tb-chat-composer', 'standalone desktop');
+      await tab.close();
+
+      // Host mode: the host overlays its own composer and declares its height as the bottom inset.
+      const hostInset = 96;
+      const hostContext = await browser.newContext({ viewport: { width: 390, height: 700 } });
+      await hostContext.addInitScript(inset => {
+        window.hostEvents = [];
+        window.__TIGHTBEAM_CHAT_HOST__ = { versions: [1], onEvent: event => window.hostEvents.push(event) };
+        addEventListener('DOMContentLoaded', () => {
+          const composer = document.createElement('div');
+          composer.id = 'host-composer';
+          composer.style.cssText = `position:fixed;left:0;right:0;bottom:0;height:${inset}px;z-index:2147483647;background:#123`;
+          document.body.append(composer);
+        });
+      }, hostInset);
+      const hostTab = await hostContext.newPage();
+      hostTab.setDefaultTimeout(8000);
+      hostTab.on('pageerror', error => pageErrors.push(error));
+      const cdp = await hostContext.newCDPSession(hostTab);
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 0, right: 0, bottom: hostInset } });
+      const readinessBeforeHost = decisionReadiness;
+      await hostTab.goto(origin);
+      for (let waited = 0; decisionReadiness === readinessBeforeHost; waited += 50) {
+        assert.ok(waited < 8000, 'host page subscribed to decision requests');
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      await hostTab.locator('.tb-chat.tb-chat-host-composer-hidden').waitFor();
+      assert.ok(await hostTab.evaluate(() => window.hostEvents.some(event => event.event === 'ready')));
+      assert.equal(await hostTab.evaluate(() => {
+        const probe = document.createElement('div');
+        probe.style.paddingBottom = 'env(safe-area-inset-bottom)';
+        document.body.append(probe);
+        return getComputedStyle(probe).paddingBottom;
+      }), `${hostInset}px`, 'declared bottom inset applies');
+      const hostNotes = hostTab.getByRole('button', { name: "Close What's new", exact: true });
+      if (await hostNotes.count()) await hostNotes.click();
+      await openTallSheet(hostTab, '#host-composer', 'host mobile');
+      await hostTab.setViewportSize({ width: 1280, height: 720 });
+      await openTallSheet(hostTab, '#host-composer', 'host desktop');
+      await hostContext.close();
       assert.equal(submissions.length, 2);
       assert.deepEqual(pageErrors, []);
       assert.deepEqual(fixtureErrors, []);

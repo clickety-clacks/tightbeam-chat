@@ -20,7 +20,7 @@ export function DecisionRequestSheet({ onClose, ...props }: ComponentProps<typeo
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
   }, [onClose]);
-  return <div className="tb-chat-work-items tb-chat-work-layer">
+  return <div className="tb-chat-work-items tb-chat-work-layer tb-chat-decision-layer">
     <button className="tb-chat-work-scrim" tabIndex={-1} aria-label="Close request" onClick={onClose} />
     <section ref={sheet} className="tb-chat-work-sheet tb-chat-decision-sheet" role="dialog" aria-modal="true"
       aria-label={props.request.conciseAsk ?? shortQuestion(props.request.question)}>
