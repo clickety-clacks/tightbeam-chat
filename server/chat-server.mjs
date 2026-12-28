@@ -572,6 +572,10 @@ export function parseServiceHttpTarget(rawUrl, runtime) {
       ? parseWorkItemPillsTarget(request.pathname, routeParams, runtime.principalKey) : undefined;
     if (pills) return { kind: 'work-item-pills', gatewayOrigin, ...pills };
 
+    if (runtime.principalKey && request.pathname === '/__chat/api/decision-request-agents' && routeParams.length === 0) {
+      return { kind: 'decision-request-agents', gatewayOrigin };
+    }
+
     const directDecision = /^\/__chat\/api\/decision-requests(?:\/([^/]+))?$/.exec(request.pathname);
     if (runtime.principalKey && directDecision && routeParams.length === 0) {
       const decisionId = directDecision[1] && decodeSessionPath(directDecision[1]);
@@ -1007,7 +1011,20 @@ async function serveDecisionRequests(request, response, gateway, target, princip
   if (row?.id !== requestId || !inConversation(row)) {
     return writeJson(response, 404, { error: { code: 'not_found' } });
   }
-  if (request.method === 'GET') return writeJson(response, 200, { item: row });
+  if (request.method === 'GET') {
+    // Lifecycle notices can link an assignment's work item even when the decision
+    // record carries only assignmentId. Resolve that same durable link on reload.
+    if (row.assignmentId && !row.workItemId && !row.context?.workItemId) {
+      const assignment = await gatewayRequest(gateway,
+        `/api/assignments/${encodeURIComponent(row.assignmentId)}?asUser=${encodeURIComponent(principalKey)}`);
+      if (assignment.status === 200) {
+        const item = JSON.parse(assignment.body.toString('utf8')).item;
+        const workItemId = textOrNull(item?.workItemId);
+        if (workItemId) return writeJson(response, 200, { item: { ...row, workItemId } });
+      } else if (assignment.status !== 404) return writeGatewayReply(response, assignment);
+    }
+    return writeJson(response, 200, { item: row });
+  }
   if (row.status !== 'open') return writeJson(response, 409, { error: { code: 'not_open' } });
 
   let input;
@@ -1083,6 +1100,18 @@ async function serviceHttp(request, response, runtime) {
     return;
   }
   try {
+    if (target.kind === 'decision-request-agents') {
+      const reply = await gatewayRequest(gateway, '/agent/dispatch', { method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify({ verb: 'inspect', asUser: runtime.principalKey, params: {} })) });
+      if (reply.status !== 200) return writeGatewayReply(response, reply);
+      const sessions = JSON.parse(reply.body.toString('utf8')).result?.sessions;
+      if (!Array.isArray(sessions)) return writeJson(response, 502, { error: { code: 'gateway_unusable' } });
+      return writeJson(response, 200, { items: sessions.filter(row => textOrNull(row.sessionKey)).map(row => ({
+        sessionKey: row.sessionKey, displayName: textOrNull(row.displayName), spawnedBy: textOrNull(row.spawnedBy),
+        ...(Object.hasOwn(row, 'currentParent') ? { currentParent: textOrNull(row.currentParent) } : {}),
+      })) });
+    }
     if (target.kind === 'decision-requests') {
       await serveDecisionRequests(request, response, gateway, target, runtime.principalKey);
       return;

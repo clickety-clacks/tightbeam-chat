@@ -2879,7 +2879,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   recoverySnapshot: ChatRecoverySnapshot;
 }) {
   const state = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot);
-  const decisions = useDecisionRequests(decisionRequests, state.sessionKey, state.recordEvents);
+  const decisions = useDecisionRequests(decisionRequests, state.sessionKey);
   const [pendingSendClock, setPendingSendClock] = useState(() => Date.now());
   const nextPendingSendDeadline = useMemo(() => {
     const deadlines = state.sends.flatMap(send => {

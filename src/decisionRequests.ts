@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import type { Public019Channel } from './public019';
-import type { SessionRecordEvent } from './types';
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json =>
@@ -66,6 +65,7 @@ function decodeRequest(value: unknown): DecisionRequest | undefined {
 
 export interface DecisionRequestTransport {
   readonly global?: boolean;
+  isFiledInChat?(sessionKey: string, row: DecisionRequest, signal: AbortSignal): Promise<boolean>;
   isInAgentTree?(sessionKey: string, row: DecisionRequest, signal: AbortSignal): Promise<boolean>;
   open(signal: AbortSignal): Promise<Public019Channel>;
   list(sessionKey: string, signal: AbortSignal): Promise<readonly string[]>;
@@ -80,30 +80,65 @@ export function createDecisionRequestTransport(
 ): DecisionRequestTransport {
   const path = (_sessionKey: string, id?: string) =>
     `/__chat/api/decision-requests${id ? '/' + encodeURIComponent(id) : ''}`;
-  const names = new Map<string, Promise<string | undefined>>();
-  async function agentName(sessionKey: string, signal: AbortSignal) {
-    if (!names.has(sessionKey)) names.set(sessionKey, fetch(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}`, { signal, cache: 'no-store' })
-      .then(async reply => reply.ok ? text(object((await reply.json()).item).displayName) : undefined).catch(() => { names.delete(sessionKey); return undefined; }));
-    return names.get(sessionKey);
+  type Scope = { agents?: Promise<Map<string, Json>>; work: Map<string, Promise<boolean>> };
+  const scopes = new WeakMap<AbortSignal, Scope>();
+  function scope(signal: AbortSignal): Scope {
+    let value = scopes.get(signal);
+    if (!value) { value = { work: new Map() }; scopes.set(signal, value); }
+    return value;
+  }
+  function agents(signal: AbortSignal): Promise<Map<string, Json>> {
+    const state = scope(signal);
+    if (!state.agents) state.agents = fetch('/__chat/api/decision-request-agents', { signal, cache: 'no-store' })
+      .then(async reply => {
+        if (!reply.ok) throw new Error('Could not load decision request agents.');
+        const body = await reply.json();
+        if (!Array.isArray(body.items)) throw new Error('Invalid decision request agents.');
+        return new Map<string, Json>(body.items.flatMap((value: unknown) => {
+          const item = object(value);
+          const key = text(item.sessionKey);
+          return key ? [[key, item] as [string, Json]] : [];
+        }));
+      }).catch(error => { state.agents = undefined; throw error; });
+    return state.agents;
   }
   return {
     global: true,
     open,
     async isInAgentTree(sessionKey, row, signal) {
+      const graph = await agents(signal);
       const visited = new Set<string>();
       let key = row.raiserSessionKey;
       while (key && !visited.has(key)) {
         if (key === sessionKey) return true;
         visited.add(key);
-        const reply = await fetch(`/__chat/api/sessions/${encodeURIComponent(key)}`, { signal, cache: 'no-store' });
-        if (!reply.ok) return false;
-        const item = object((await reply.json()).item);
-        // Current topology is authoritative, including an explicit null parent.
-        key = text('currentParent' in item ? item.currentParent : item.topologyParent);
+        const item = graph.get(key);
+        if (!item) return false;
+        // inspect exposes the real spawn/reparent edge. Never use topologyParent:
+        // its Main fallback is a display relationship, not evidence of descent.
+        key = text('currentParent' in item ? item.currentParent : item.spawnedBy);
       }
       return false;
     },
+    async isFiledInChat(sessionKey, row, signal) {
+      if (!row.workItemId) return false;
+      const state = scope(signal);
+      const id = row.workItemId;
+      const key = sessionKey + ':' + id;
+      if (!state.work.has(key)) state.work.set(key, fetch(
+        `/__chat/api/sessions/${encodeURIComponent(sessionKey)}/filed-work-items?${new URLSearchParams({ ids: id })}`,
+        { signal, cache: 'no-store' }).then(async reply => {
+          if (!reply.ok) throw new Error('Could not check chat-filed work.');
+          const body = await reply.json();
+          if (!Array.isArray(body.items)) throw new Error('Invalid chat-filed work.');
+          return body.items.some((item: unknown) => object(item).id === id);
+        }).catch(error => { state.work.delete(key); throw error; }));
+      return state.work.get(key)!;
+    },
     async list(sessionKey, signal) {
+      // Reconnect hydration revalidates shared parent/name and filing evidence.
+      scopes.delete(signal);
+      await agents(signal);
       const reply = await fetch(path(sessionKey), { signal, cache: 'no-store' });
       if (reply.status === 404 || reply.status === 405) return [];
       if (!reply.ok) throw new Error('Could not load decision requests.');
@@ -117,7 +152,7 @@ export function createDecisionRequestTransport(
       if (!reply.ok) throw new Error('Could not load the decision request.');
       const row = decodeRequest((await reply.json()).item);
       if (!row || row.id !== id) throw new Error('Invalid decision request detail.');
-      if (row.raiserSessionKey) row.agentName = await agentName(row.raiserSessionKey, signal) ?? row.agentName;
+      if (row.raiserSessionKey) row.agentName = text((await agents(signal)).get(row.raiserSessionKey)?.displayName) ?? row.agentName;
       return row;
     },
     async submit(sessionKey, id, mode, value, signal) {
@@ -132,8 +167,7 @@ export function createDecisionRequestTransport(
   };
 }
 
-export function useDecisionRequests(transport: DecisionRequestTransport | undefined, sessionKey: string,
-  recordEvents: readonly SessionRecordEvent[] = []) {
+export function useDecisionRequests(transport: DecisionRequestTransport | undefined, sessionKey: string) {
   const [view, setView] = useState<{
     sessionKey: string;
     transport: DecisionRequestTransport;
@@ -196,8 +230,9 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
               const before = rows.get(id);
               const row = await source.read(sessionKey, id, lifetime.signal);
               if (row) {
-                if (row.raiserSessionKey === sessionKey || (!source.global && !row.raiserSessionKey) ||
-                    await source.isInAgentTree?.(sessionKey, row, lifetime.signal)) agentTree.add(id);
+                if (row.status !== 'open' || !source.global || row.raiserSessionKey === sessionKey ||
+                    await source.isInAgentTree?.(sessionKey, row, lifetime.signal) ||
+                    await source.isFiledInChat?.(sessionKey, row, lifetime.signal)) agentTree.add(id);
                 else agentTree.delete(id);
                 store(row);
               }
@@ -273,14 +308,19 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
             sequence = next;
             watch(90_000);
             if (frame.type !== 'change' || frame.subscriptionId !== subscriptionId ||
-                typeof frame.class !== 'string' || !frame.class.startsWith('decision_request.')) return;
+                typeof frame.class !== 'string') return;
+            if (frame.class.startsWith('session.') || (frame.class === 'session_record_event.created' &&
+                object(frame.refs).sessionKey === sessionKey)) {
+              hydration = true; void drain(); return;
+            }
+            if (!frame.class.startsWith('decision_request.')) return;
             const id = text(object(frame.refs).decisionRequestId);
             if (id) { pending.add(id); void drain(); }
           }
         }, close);
         channel.send({ type: 'subscribe', protocolVersion: 2, subscriptionId,
           // Scoped lifecycle notices require an exact class match at the Gateway.
-          filters: { classes: ['decision_request.', 'decision_request.changed'] } });
+          filters: { classes: ['decision_request.', 'decision_request.changed', 'session.', 'session_record_event.created'] } });
       } catch { close(); }
     }
 
@@ -294,15 +334,5 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
     };
   }, [transport, sessionKey]);
   if (view?.sessionKey !== sessionKey || view.transport !== transport) return undefined;
-  // Only durable filing records in this conversation prove chat-local scope.
-  // A global Firehose notice is an invalidation, never filing evidence.
-  const filedRequests = new Set<string>();
-  const filedWork = new Set<string>();
-  for (const event of recordEvents) {
-    if (event.sessionKey !== sessionKey) continue;
-    if (event.kind === 'work_item.filed') filedWork.add(event.record.id);
-    if (event.kind === 'decision_request.filed') filedRequests.add(event.record.id);
-  }
-  return { ...view, rows: view.rows.filter(row => row.status !== 'open' || view.agentTree.has(row.id) ||
-    filedRequests.has(row.id) || Boolean(row.workItemId && filedWork.has(row.workItemId))) };
+  return { ...view, rows: view.rows.filter(row => !transport?.global || row.status !== 'open' || view.agentTree.has(row.id)) };
 }

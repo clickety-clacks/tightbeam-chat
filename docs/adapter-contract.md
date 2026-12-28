@@ -30,13 +30,27 @@ and `rule` operations under the existing user identity. Agent-to-agent requests
 are excluded. The conversation-scoped routes remain available for existing clients.
 Requests without an asking conversation use the same direct read and answer route.
 
-Open requests are scoped to the selected agent and its transitive descendants,
-using the raiser's session `currentParent` or `topologyParent` metadata. A durable
-`decision_request.filed` record in the selected chat, or a request linked to a
-`work_item.filed` record in that chat, also supplies local scope. Global Firehose
-receipt alone supplies no filing evidence. Missing or cyclic ancestry does not
-establish descent. Custom transports can implement `isInAgentTree`; existing
-conversation-scoped transports retain their scope contract.
+Open requests are scoped to the selected agent and its transitive descendants.
+`GET /__chat/api/decision-request-agents` projects the existing user-scoped Gateway
+`inspect` read into session keys, names and real `currentParent`/`spawnedBy` edges.
+An explicit null parent is preserved. `topologyParent` is never used because it
+can synthesize a Main relationship for agents that Main did not spawn. The graph
+is shared by ancestry and name lookups for the current hook lifetime and refreshed
+on reconnect and session changes. Transient failures retry without removing cards
+already shown.
+
+A request linked to work created in this chat also supplies local scope. The
+adapter checks the existing `filed-work-items?ids=...` route, whose Gateway read
+filters by `createdBySession`, independently of loaded transcript pages. Requests
+linked through an assignment recover that work link through the existing
+user-authorized assignment read. Repeated links share a cached check. Live
+`session_record_event.created` notices for this conversation invalidate that
+filing evidence; decision lifecycle notices reread the request. Global Firehose
+receipt alone never establishes scope. A request filed directly by this chat's
+agent is covered by its raiser session key. Conversation-scoped custom transports
+(`global` absent or false) retain all their open rows without adopting either
+optional scope method. Global custom transports can implement `isInAgentTree`
+and `isFiledInChat`.
 
 In-scope open requests lead the existing scrolling work strip, sharing its fold toggle and
 count. The rust question-mark pill opens a sheet with conciseAsk (or a shortened
