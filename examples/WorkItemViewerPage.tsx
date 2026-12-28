@@ -15,10 +15,14 @@ type PageState =
 
 const pageShown = () => document.visibilityState === 'visible';
 
-/** The work item viewer on a page of its own, at /work-item?wi=<id>, optionally &step=<step id>. */
+/** The work item viewer on a page of its own, at /work-items/<id>, optionally ?step=<step id>. */
 export function WorkItemViewerPage() {
   const query = new URLSearchParams(window.location.search);
-  const id = query.get('wi')?.trim() ?? '';
+  const pathId = /^\/work-items\/([^/]+)$/.exec(window.location.pathname)?.[1];
+  let id = query.get('wi')?.trim() ?? '';
+  if (pathId) {
+    try { id = decodeURIComponent(pathId); } catch { id = pathId; }
+  }
   const step = query.get('step')?.trim() || undefined;
   const [page, setPage] = useState<PageState>({ status: 'loading' });
 
@@ -34,7 +38,7 @@ export function WorkItemViewerPage() {
 
   if (!id || !isWorkItemId(id)) return <main className="chat-entry-state">
     <p>{id ? 'This address does not name a work item.' : 'This page shows one work item.'}</p>
-    <p>Open a work item from Chat, or add <code>?wi=</code> and its ID to this address.</p>
+    <p>Open a work item from Chat, or use <code>/work-items/&lt;id&gt;</code> with its full ID.</p>
   </main>;
   if (page.status === 'loading') return <main className="chat-entry-state" aria-busy="true"><p role="status">Connecting…</p></main>;
   if (page.status === 'error') return <main className="chat-entry-state" role="alert"><p>Couldn’t open the work item.</p>

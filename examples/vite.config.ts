@@ -27,6 +27,11 @@ function gatewayBridge(): Plugin {
         const requestOrigin = req.headers.host ? `${protocol}://${req.headers.host}` : '';
         return !origin || sameOriginBridgeOrigin(origin, requestOrigin);
       };
+      server.middlewares.use((req, _res, next) => {
+        const url = new URL(req.url ?? '/', 'http://chat.invalid');
+        if (/^\/work-items\/[^/]+$/.test(url.pathname)) req.url = `/work-item.html${url.search}`;
+        next();
+      });
       server.middlewares.use((req, res, next) => {
         if (!req.url?.startsWith('/gateway/')) return next();
         try {

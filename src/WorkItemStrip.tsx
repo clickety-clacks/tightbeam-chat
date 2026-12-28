@@ -673,9 +673,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
             <span className="tb-chat-work-chip" data-state={shown}><Icon name={shown} />
               {stateText(shown, pill?.stale === true && !data, item)}</span>
             {canUseId && <>
-              <button type="button" className="tb-chat-work-id-caption" aria-label={`Copy work item ID ${shortId}`}
+              <button type="button" className="tb-chat-work-id-caption"
                 onClick={() => { void copyId(); }}>
-                {copied ? <><Icon name="done" /> Copied</> : shortId}
+                {copied ? <><Icon name="done" /> Copied</> : <>{shortId} · Copy ID</>}
               </button>
               <span className="tb-chat-sr-only" role="status">{copied ? 'Copied' : ''}</span>
             </>}
