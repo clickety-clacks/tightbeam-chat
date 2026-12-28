@@ -120,7 +120,7 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
         const command = JSON.parse(Buffer.concat(chunks));
         if (command.verb === 'decision-requests') return json(response, { result: { decisionRequests: [] } });
         if (command.verb === 'assess_attachments') return json(response, { result: {
-          sessionKey, clientMessageId: command.params.clientMessageId,
+          sessionKey, clientMessageId: command.params.clientMessageId, maxDeliverableAttachmentBytes: 25_000_000,
           attachments: command.params.assetIds.map(assetId => ({ assetId, assessment: 'will-deliver', reason: null })) } });
         if (command.verb === 'read-marker-set') return json(response, { result: { ok: true } });
         if (command.verb === 'post') {
@@ -458,7 +458,12 @@ test('stops a running turn and keeps its trace under the interrupted reply', { t
     await tab.waitForFunction(() => document.querySelector('textarea').value === '');
     assert.equal(steers.length, 3, 'Unsupported attachment steering never sends a partial steer');
     assert.equal(cancellations.length, 5);
-    await attachmentPosted;
+    let attachmentPostTimeout;
+    try {
+      await Promise.race([attachmentPosted, new Promise((_, reject) => {
+        attachmentPostTimeout = setTimeout(() => reject(new Error('Attachment fallback did not post')), 8000);
+      })]);
+    } finally { clearTimeout(attachmentPostTimeout); }
     assert.equal(posts.length, 5);
     assert.equal(posts[4].params.content, 'Keep the attached plan.');
     assert.deepEqual(posts[4].params.attachments, [{ assetId: 'asset-plan', filename: 'plan.txt', mimeType: 'text/plain', size: 4 }]);
