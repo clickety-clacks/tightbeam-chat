@@ -82,8 +82,35 @@ const stopGateway = () => run(gatewayBin, ['stop'], { env: gatewayEnv, cwd: work
 const raw = (args) => run(cliBin, args, { env: cliEnv, cwd: work, encoding: 'utf8', timeout: 120_000 });
 /** As the scratch org's one user. */
 const cli = async (...args) => JSON.parse((await raw([...args, '--as-user', USER])).stdout || 'null');
-/** As one of the scratch agents, by its role. */
-const as = async (role, ...args) => JSON.parse((await raw([...args, '--as', role])).stdout || 'null');
+/** Scratch agents' workdirs by session key, each confirmed by the CLI's identity from inside it. */
+const workdirs = new Map();
+const keys = {};
+async function findWorkdirs() {
+  const walk = (dir, depth) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+    return entries.flatMap(entry => entry.name === '.tightbeam-session' ? [dir]
+      : depth < 7 && entry.isDirectory() && !entry.isSymbolicLink() ? walk(path.join(dir, entry.name), depth + 1) : []);
+  };
+  const found = walk(root, 0);
+  facts.markerDirs = found.map(dir => path.relative(root, dir));
+  for (const dir of found) {
+    const out = await run(cliBin, ['identity', 'current'], { env: { ...gatewayEnv, TIGHTBEAM_SESSION_DISCOVERY_ROOT: dir }, cwd: dir,
+      encoding: 'utf8', timeout: 60_000 }).catch(error => { facts.identityError = String(error.stderr || error.message).slice(0, 300); });
+    const key = out && JSON.parse(out.stdout || 'null')?.sessionKey;
+    if (key) workdirs.set(key, dir);
+  }
+}
+/**
+ * As one of the scratch agents. From its own workdir when there is one, so the Gateway sees that
+ * session as the authenticated caller: older Gateways refuse work-item verbs given only --as.
+ */
+const as = async (role, ...args) => {
+  const dir = workdirs.get(keys[role]);
+  const out = dir ? await run(cliBin, args, { env: { ...gatewayEnv, TIGHTBEAM_SESSION_DISCOVERY_ROOT: dir }, cwd: dir, encoding: 'utf8', timeout: 120_000 })
+    : await raw([...args, '--as', role]);
+  return JSON.parse(out.stdout || 'null');
+};
 
 async function assertNoSession() {
   const identity = await raw(['identity', 'current']).then(out => `found a session: ${String(out.stdout).trim()}`,
@@ -141,7 +168,6 @@ let passed = false;
 let browser;
 try {
   await new Promise(resolve => provider.listen(25502, '127.0.0.1', resolve));
-  const keys = {};
   await step('start', async () => {
     const reported = await startGateway();
     facts.gateway = reported;
@@ -155,6 +181,9 @@ try {
         '--host', os.hostname(), '--harness', 'pi', '--model', `compat-local/${MODEL}`, '--effort', 'off', '--key', `viewer-${role}`)).sessionKey,
       300_000, `session ${role}`);
     }
+    await until(async () => { await findWorkdirs(); return Object.values(keys).every(key => workdirs.has(key)) || undefined; },
+      30_000, 'the scratch agents\' workdirs').catch(error => { facts.workdirSearch = error.message; });
+    process.stdout.write(`${JSON.stringify({ workdirs: workdirs.size, markerDirs: facts.markerDirs, identityError: facts.identityError ?? null })}\n`);
   });
   let id;
   await step('file-work', async () => {
