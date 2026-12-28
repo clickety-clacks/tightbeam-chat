@@ -311,9 +311,10 @@ function pillPlan(value, principalKey) {
       failureReason: textOrNull(step.failureReason), updatedAt: numberOrNull(step.updatedAt),
       updatedBySession: author.bySession, updatedByYou: author.byYou, updatedByPerson: author.byPerson,
       confirmations: (Array.isArray(step.confirmations) ? step.confirmations : [])
-        .filter((row) => row && typeof row === 'object' && PLAN_CONFIRMATION_KINDS.has(row.sourceType))
+        // Every confirmation the Gateway sends seals the step, even one whose source is new here.
+        .filter((row) => row && typeof row === 'object')
         .map((row) => ({
-          kind: row.sourceType, at: numberOrNull(row.confirmedAt), summary: textOrNull(row.summary),
+          kind: PLAN_CONFIRMATION_KINDS.has(row.sourceType) ? row.sourceType : null, at: numberOrNull(row.confirmedAt), summary: textOrNull(row.summary),
           ...planAuthor(row.confirmedBySession, row.confirmedByUser, principalKey, row.confirmedByProcess),
         })),
     });

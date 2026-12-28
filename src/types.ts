@@ -183,7 +183,8 @@ export interface WorkItemPlanAuthor {
 /** One confirmation of a step by a record other than its agent's own note. */
 export interface WorkItemPlanConfirmation extends WorkItemPlanAuthor {
   /** The record that confirmed it: a review or other attest, a recorded fact such as a passed check or a release, or a reply to a question. */
-  readonly kind: 'attest' | 'conditionFact' | 'decisionRequest';
+  /** Null for a source this Chat does not know; it still confirms the step. */
+  readonly kind: 'attest' | 'conditionFact' | 'decisionRequest' | null;
   readonly at: number | null;
   /** Automated, with no agent or person behind it. */
   readonly byProcess: boolean;

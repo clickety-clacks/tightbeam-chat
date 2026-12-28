@@ -426,8 +426,8 @@ function decodeWorkItemPlan(value: unknown): { readonly plan: WorkItemPlan } | u
         confirmations: Object.freeze((Array.isArray(step.confirmations) ? step.confirmations : []).flatMap((entry) => {
           if (!entry || typeof entry !== 'object') return [];
           const confirmation = entry as Record<string, unknown>;
-          const kind = confirmation.kind;
-          if (kind !== 'attest' && kind !== 'conditionFact' && kind !== 'decisionRequest') return [];
+          const kind = confirmation.kind === 'attest' || confirmation.kind === 'conditionFact' ||
+            confirmation.kind === 'decisionRequest' ? confirmation.kind : null;
           return [Object.freeze({ kind, at: time(confirmation.at), summary: text(confirmation.summary),
             byProcess: confirmation.byProcess === true,
             ...author(confirmation, 'by') as Pick<WorkItemPlanConfirmation, 'bySession' | 'byYou' | 'byPerson'> })];

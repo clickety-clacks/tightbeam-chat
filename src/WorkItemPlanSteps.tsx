@@ -33,13 +33,13 @@ function Mark({ mark, failed = false, folded = false }: { readonly mark: PlanSte
   </span>;
 }
 
-/** Who confirmed a step, in words. */
-function confirmer(row: WorkItemPlanConfirmation, name: PlanAgentName): string {
+/** Who confirmed a step, in words; undefined when the Gateway verified it but keeps who private. */
+function confirmer(row: WorkItemPlanConfirmation, name: PlanAgentName): string | undefined {
   if (row.bySession) return name(row.bySession) ?? 'another agent';
   if (row.byYou) return row.kind === 'decisionRequest' ? 'your reply' : 'you';
   if (row.byPerson) return row.kind === 'decisionRequest' ? 'a person’s reply' : 'another person';
   if (row.byProcess) return 'an automated check';
-  return 'someone else';
+  return undefined;
 }
 
 const joinWords = (words: readonly string[]): string => words.length < 2 ? words.join('')
@@ -55,8 +55,9 @@ function StepDetail({ view, planBy, name, now }: {
   let says: string;
   if (view.failure !== null) says = `${by} marked this step done${at}. It failed.`;
   else if (step.status === 'done') {
-    const who = [...new Set(view.confirmations.map(row => confirmer(row, name)))];
-    says = `${by} marked this step done${at}. ${who.length ? `Confirmed by ${joinWords(who)}.` : 'Nobody else has confirmed it.'}`;
+    const who = [...new Set(view.confirmations.flatMap(row => confirmer(row, name) ?? []))];
+    says = `${by} marked this step done${at}. ${who.length ? `Confirmed by ${joinWords(who)}.`
+      : view.confirmations.length ? 'Confirmed.' : 'Nobody else has confirmed it.'}`;
   } else if (view.current) says = by === 'You' ? 'You are on this step now.' : `${by} is on this step now.`;
   else says = planBy === 'You' ? 'You have not started this step.' : `${planBy} has not started this step.`;
   const notes = view.confirmations.filter(row => row.summary);
@@ -65,7 +66,8 @@ function StepDetail({ view, planBy, name, now }: {
     {notes.length > 0 && <div className="tb-chat-plan-notes">
       {notes.map((row, at) => <blockquote key={at} className="tb-chat-plan-note">
         <p>{plain(row.summary!)}</p>
-        <footer>{confirmer(row, name).replace(/^./, letter => letter.toUpperCase())}{row.at !== null && ` · ${clockText(row.at, now)}`}</footer>
+        <footer>{[confirmer(row, name)?.replace(/^./, letter => letter.toUpperCase()) ?? 'Confirmed',
+          ...(row.at !== null ? [clockText(row.at, now)] : [])].join(' · ')}</footer>
       </blockquote>)}
     </div>}
   </div>;

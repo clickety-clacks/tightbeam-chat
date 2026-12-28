@@ -85,6 +85,7 @@ export interface WorkItemPill {
 
 /** One connection accepts this many subscriptions. */
 export const MAX_WORK_ITEM_PILLS = 100;
+const SEARCH_SUBSCRIPTION = 'work-item-search';
 const SETTLE_MS = 5_000;
 const TURN_BURST_MS = 250;
 const REREAD_INTERVAL_MS = 120_000;
@@ -198,6 +199,8 @@ export class WorkItemPills {
   /** A change may have been missed, so the items need their one read again. */
   private gap = false;
   private connection: WorkItemChangeConnection | undefined;
+  /** Open search results, refreshed on any change to work this reader can see. */
+  private search: { readonly onChange: () => void; connection?: WorkItemChangeConnection } | undefined;
   private connecting: Promise<void> | undefined;
   private reconnectDelay = RECONNECT_MIN_MS;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -345,6 +348,32 @@ export class WorkItemPills {
     this.publish();
   }
 
+  /**
+   * Follow every work item change while search results are open, so the open query can be
+   * read again: changes say only which item moved, never whether the reader can see it.
+   * `onChange` also runs once each subscription is ready, to catch up after a reconnect.
+   */
+  watchSearch(onChange: () => void): () => void {
+    const search: { readonly onChange: () => void; connection?: WorkItemChangeConnection } = { onChange };
+    this.search = search;
+    this.subscribeSearch();
+    return () => {
+      if (this.search !== search) return;
+      this.search = undefined;
+      const connection = search.connection;
+      if (connection && connection === this.connection) connection.unsubscribe?.(SEARCH_SUBSCRIPTION);
+    };
+  }
+
+  private subscribeSearch(): void {
+    const search = this.search;
+    const connection = this.connection;
+    if (!search || !connection?.subscribe || search.connection === connection) return;
+    search.connection = connection;
+    connection.subscribe(SEARCH_SUBSCRIPTION, { classes: ['work_item.'] })
+      .then(() => { if (this.search === search && this.connection === connection) search.onChange(); }, () => {});
+  }
+
   /** Whether the connection can carry an open dialog's own subscriptions. */
   sheetSupported(): boolean {
     return typeof this.connection?.subscribe === 'function' && typeof this.connection.unsubscribe === 'function';
@@ -398,7 +427,7 @@ export class WorkItemPills {
     const connection = this.connection;
     if (!sheet || !connection?.subscribe || !connection.unsubscribe) return Promise.resolve();
     if (sheet.connection !== connection) { sheet.connection = connection; sheet.subscribed = new Map(); }
-    const room = Math.max(0, MAX_WORK_ITEM_PILLS - this.watched.size);
+    const room = Math.max(0, MAX_WORK_ITEM_PILLS - this.watched.size - (this.search ? 1 : 0));
     // A pill's own subscription already carries the item's changes; an item opened from a
     // mention or search follows them here, so its plan stays current while it is open.
     const itemClasses = this.watched.has(sheet.id) ? SHEET_ITEM_CLASSES : [...SHEET_ITEM_CLASSES, 'work_item.'];
@@ -554,6 +583,7 @@ export class WorkItemPills {
     if (!connection || this.connection !== connection) return;
     this.caughtUp = true;
     if (this.sheet && this.sheet.connection !== connection) void this.subscribeSheet();
+    this.subscribeSearch();
     this.pump();
   }
 
@@ -585,6 +615,7 @@ export class WorkItemPills {
         ended: change.className === 'turn.ended', assignmentId: change.refs.assignmentId,
         sessionKey: change.refs.sessionKey };
     }
+    if (change.kind === 'sheet' && change.subscriptionId === SEARCH_SUBSCRIPTION) { this.search?.onChange(); return; }
     if (change.kind === 'sheet') {
       const sheet = this.sheet;
       if (sheet && sheet.subscribed.has(change.subscriptionId)) {

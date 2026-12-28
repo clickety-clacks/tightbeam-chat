@@ -60,6 +60,9 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  // Results are read again when any work item changes, since an item can enter or leave them.
+  const [changed, setChanged] = useState(0);
+  useEffect(() => pills.watchSearch(() => setChanged(value => value + 1)), [pills]);
   const local = useMemo(() => trimmed ? snapshot.map(pill => pill.summary).filter(item => matchesLocally(item, trimmed)) : [],
     [snapshot, trimmed]);
   useEffect(() => {
@@ -76,7 +79,7 @@ export function WorkItemSearch({ pills, transport, query, onQuery, onOpen, onClo
       });
     }, SEARCH_SETTLE_MS);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [trimmed, unsupported, transport]);
+  }, [trimmed, unsupported, transport, changed]);
   const found: Found = !trimmed ? { status: 'idle' } : unsupported ? { status: 'found', items: local, local: true } : searched;
 
   const exactId = isWorkItemId(trimmed) ? trimmed : undefined;

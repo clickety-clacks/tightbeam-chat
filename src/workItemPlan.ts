@@ -15,7 +15,7 @@ export interface PlanStepView {
   readonly current: boolean;
   /** What failed, for a failed step; shown in red under its name. */
   readonly failure: string | null;
-  /** Confirmations by anyone other than the step's own agent. */
+  /** The Gateway's confirmations of a done step; any one seals it. */
   readonly confirmations: readonly WorkItemPlanConfirmation[];
 }
 
@@ -29,20 +29,12 @@ export const PLAN_FOLD_MIN_STEPS = 50;
 /** The shortest run of sealed steps that folds. */
 export const PLAN_FOLD_MIN_RUN = 4;
 
-/**
- * Whether a confirmation came from someone other than the step's own agent. An agent's
- * own note, file, verdict or fact never confirms its own step, whatever it says.
- */
-export function confirmsIndependently(step: WorkItemPlanStep, confirmation: WorkItemPlanConfirmation): boolean {
-  if (confirmation.bySession && step.updatedBySession && confirmation.bySession === step.updatedBySession) return false;
-  if (confirmation.byYou && step.updatedByYou) return false;
-  return true;
-}
-
 export function planStepViews(plan: WorkItemPlan): readonly PlanStepView[] {
   return plan.steps.map((step, index) => {
     const current = plan.currentStepId === step.id;
-    const confirmations = step.status === 'done' ? step.confirmations.filter(row => confirmsIndependently(step, row)) : [];
+    // The Gateway projects only confirmations that qualify: an agent's own note, file, verdict
+    // or fact on its own step is never among them. Any one earns a done step its seal.
+    const confirmations = step.status === 'done' ? step.confirmations : [];
     const mark: PlanStepMark = step.status === 'failed' ? 'done'
       : step.status === 'done' ? (confirmations.length ? 'sealed' : 'done')
       : current ? 'now' : 'todo';
