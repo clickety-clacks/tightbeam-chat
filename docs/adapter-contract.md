@@ -31,6 +31,10 @@ are excluded. The conversation-scoped routes remain available for existing clien
 Requests without an asking conversation use the same direct read and answer route.
 
 Open requests are scoped to the selected agent and its transitive descendants.
+Scope starts from `currentRaiserSessionKey`, falling back to the original
+`raiserSessionKey`, so a request transferred from a retired agent remains visible
+to its current responsible agent. The original asking chat also keeps its filing
+scope. Answer history stays with the original raiser.
 `GET /__chat/api/decision-request-agents` projects the existing user-scoped Gateway
 `inspect` read into session keys, names and real `currentParent`/`spawnedBy` edges.
 An explicit null parent is preserved. `topologyParent` is never used because it
@@ -38,8 +42,11 @@ can synthesize a Main relationship for agents that Main did not spawn. The graph
 is shared by ancestry and name lookups for the current hook lifetime and refreshed
 on reconnect, spawn and retirement notices. Those notices only re-evaluate
 held open rows against the graph; routine session updates do not trigger reads. Transient failures retry without removing cards
-already shown. Names use the cached graph when available and otherwise keep the
-request’s own name, so an unavailable graph does not block the chat’s own requests.
+already shown. Names use the cached graph or a shared, soft session-detail lookup, retaining the
+request's name on failure. An unavailable graph does not block the chat's own
+requests: independent rows finish loading before failed scope checks retry. A
+failed graph read is shared for that reconciliation cycle, then retried after
+reconnect.
 
 A request linked to work created in this chat also supplies local scope. The
 adapter checks the existing `filed-work-items?ids=...` route, whose Gateway read

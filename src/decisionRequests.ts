@@ -25,6 +25,7 @@ export interface DecisionRequest {
   answer?: string;
   answeredAt?: number;
   raiserSessionKey?: string;
+  currentRaiserSessionKey?: string;
   agentName?: string;
   note?: string;
   project?: string;
@@ -54,6 +55,7 @@ function decodeRequest(value: unknown): DecisionRequest | undefined {
   return { id, kind, status, question, raisedAt, options, artifacts,
     conciseAsk: text(row.conciseAsk) ?? text(context.conciseAsk),
     raiserSessionKey: text(row.raiserSessionKey) ?? (text(row.raiserId)?.startsWith('session:') ? String(row.raiserId).slice(8) : undefined),
+    currentRaiserSessionKey: text(row.currentRaiserSessionKey),
     agentName: text(row.raiserDisplayName) ?? text(row.raiserName),
     answeredAt: timestamp(row.answeredAt) ? row.answeredAt : timestamp(row.ruledAt) ? row.ruledAt : undefined,
     deadlineAt: timestamp(row.deadlineAt) ? row.deadlineAt : undefined,
@@ -81,11 +83,11 @@ export function createDecisionRequestTransport(
 ): DecisionRequestTransport {
   const path = (_sessionKey: string, id?: string) =>
     `/__chat/api/decision-requests${id ? '/' + encodeURIComponent(id) : ''}`;
-  type Scope = { agents?: Promise<Map<string, Json>>; graph?: Map<string, Json>; work: Map<string, Promise<boolean>> };
+  type Scope = { agents?: Promise<Map<string, Json>>; graph?: Map<string, Json>; names: Map<string, Promise<string | undefined>>; work: Map<string, Promise<boolean>> };
   const scopes = new WeakMap<AbortSignal, Scope>();
   function scope(signal: AbortSignal): Scope {
     let value = scopes.get(signal);
-    if (!value) { value = { work: new Map() }; scopes.set(signal, value); }
+    if (!value) { value = { work: new Map(), names: new Map() }; scopes.set(signal, value); }
     return value;
   }
   function agents(signal: AbortSignal): Promise<Map<string, Json>> {
@@ -102,8 +104,18 @@ export function createDecisionRequestTransport(
         }));
         state.graph = graph;
         return graph;
-      }).catch(error => { state.agents = undefined; throw error; });
+      });
     return state.agents;
+  }
+  async function agentName(key: string, signal: AbortSignal) {
+    const state = scope(signal);
+    const cached = text(state.graph?.get(key)?.displayName);
+    if (cached) return cached;
+    if (!state.names.has(key)) state.names.set(key,
+      fetch(`/__chat/api/sessions/${encodeURIComponent(key)}`, { signal, cache: 'no-store' })
+        .then(async reply => reply.ok ? text(object((await reply.json()).item).displayName) : undefined)
+        .catch(() => undefined));
+    return state.names.get(key);
   }
   return {
     global: true,
@@ -118,7 +130,7 @@ export function createDecisionRequestTransport(
       const graph = await agents(signal);
       if (row.raiserSessionKey) row.agentName = text(graph.get(row.raiserSessionKey)?.displayName) ?? row.agentName;
       const visited = new Set<string>();
-      let key = row.raiserSessionKey;
+      let key = row.currentRaiserSessionKey ?? row.raiserSessionKey;
       while (key && !visited.has(key)) {
         if (key === sessionKey) return true;
         visited.add(key);
@@ -161,7 +173,7 @@ export function createDecisionRequestTransport(
       if (!reply.ok) throw new Error('Could not load the decision request.');
       const row = decodeRequest((await reply.json()).item);
       if (!row || row.id !== id) throw new Error('Invalid decision request detail.');
-      if (row.raiserSessionKey) row.agentName = text(scope(signal).graph?.get(row.raiserSessionKey)?.displayName) ?? row.agentName;
+      if (row.raiserSessionKey && !row.agentName) row.agentName = await agentName(row.raiserSessionKey, signal);
       return row;
     },
     async submit(sessionKey, id, mode, value, signal) {
@@ -215,6 +227,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
         raisedAt: before.raisedAt, note: row.note ?? before.note, project: row.project ?? before.project,
         workItemId: row.workItemId ?? before.workItemId, conciseAsk: row.conciseAsk ?? before.conciseAsk,
         raiserSessionKey: before.raiserSessionKey ?? row.raiserSessionKey,
+        currentRaiserSessionKey: row.currentRaiserSessionKey ?? before.currentRaiserSessionKey,
         answeredAt: row.answeredAt ?? before.answeredAt, agentName: row.agentName ?? before.agentName,
         answer: row.answer ?? before.answer, artifacts: row.artifacts.length ? row.artifacts : before.artifacts,
       } : row);
@@ -223,6 +236,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
 
     async function inScope(row: DecisionRequest) {
       return row.status !== 'open' || !source.global || row.raiserSessionKey === sessionKey ||
+        (row.currentRaiserSessionKey ?? row.raiserSessionKey) === sessionKey ||
         await source.isInAgentTree?.(sessionKey, row, lifetime.signal) ||
         await source.isFiledInChat?.(sessionKey, row, lifetime.signal);
     }
@@ -239,7 +253,8 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
             for (const row of rows.values()) if (row.status === 'open') pending.add(row.id);
             for (const id of await source.list(sessionKey, lifetime.signal)) pending.add(id);
           }
-          for (const id of pending) {
+          let incomplete = false;
+          for (const id of [...pending]) {
             if (lifetime.signal.aborted) break;
             pending.delete(id);
             try {
@@ -254,12 +269,12 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
                 rows.delete(id);
                 publish();
               }
-            } catch (error) {
+            } catch {
               pending.add(id);
-              throw error;
+              incomplete = true;
             }
           }
-          for (const id of scopePending) {
+          for (const id of [...scopePending]) {
             if (lifetime.signal.aborted) break;
             scopePending.delete(id);
             const row = rows.get(id);
@@ -270,11 +285,14 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
               if (included) agentTree.add(id);
               else agentTree.delete(id);
               publish();
-            } catch (error) {
+            } catch {
               scopePending.add(id);
-              throw error;
+              incomplete = true;
             }
           }
+          // Finish independent reads before reconnecting to retry failures. In
+          // particular, an unavailable graph must not hide later own requests.
+          if (incomplete) throw new Error('Decision request reconciliation incomplete.');
         }
       } catch {
         // Reconcile again after the next subscription is ready.
