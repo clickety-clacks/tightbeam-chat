@@ -65,6 +65,9 @@ function decodeRequest(value: unknown): DecisionRequest | undefined {
 
 export interface DecisionRequestTransport {
   readonly global?: boolean;
+  invalidateScope?(signal: AbortSignal, workItemId?: string): void;
+  isFiledInChat?(sessionKey: string, row: DecisionRequest, signal: AbortSignal): Promise<boolean>;
+  isInAgentTree?(sessionKey: string, row: DecisionRequest, signal: AbortSignal): Promise<boolean>;
   open(signal: AbortSignal): Promise<Public019Channel>;
   list(sessionKey: string, signal: AbortSignal): Promise<readonly string[]>;
   read(sessionKey: string, id: string, signal: AbortSignal): Promise<DecisionRequest | undefined>;
@@ -78,16 +81,96 @@ export function createDecisionRequestTransport(
 ): DecisionRequestTransport {
   const path = (_sessionKey: string, id?: string) =>
     `/__chat/api/decision-requests${id ? '/' + encodeURIComponent(id) : ''}`;
-  const names = new Map<string, Promise<string | undefined>>();
-  async function agentName(sessionKey: string, signal: AbortSignal) {
-    if (!names.has(sessionKey)) names.set(sessionKey, fetch(`/__chat/api/sessions/${encodeURIComponent(sessionKey)}`, { signal, cache: 'no-store' })
-      .then(async reply => reply.ok ? text(object((await reply.json()).item).displayName) : undefined).catch(() => { names.delete(sessionKey); return undefined; }));
-    return names.get(sessionKey);
+  type Scope = { agents?: Promise<Map<string, Json>>; graph?: Map<string, Json>; details: Map<string, Promise<Json | undefined>>; work: Map<string, Promise<boolean>> };
+  const scopes = new WeakMap<AbortSignal, Scope>();
+  function scope(signal: AbortSignal): Scope {
+    let value = scopes.get(signal);
+    if (!value) { value = { work: new Map(), details: new Map() }; scopes.set(signal, value); }
+    return value;
+  }
+  function agents(signal: AbortSignal): Promise<Map<string, Json>> {
+    const state = scope(signal);
+    if (!state.agents) state.agents = fetch('/__chat/api/decision-request-agents', { signal, cache: 'no-store' })
+      .then(async reply => {
+        if (!reply.ok) throw new Error('Could not load decision request agents.');
+        const body = await reply.json();
+        if (!Array.isArray(body.items)) throw new Error('Invalid decision request agents.');
+        const graph = new Map<string, Json>(body.items.flatMap((value: unknown) => {
+          const item = object(value);
+          const key = text(item.sessionKey);
+          return key ? [[key, item] as [string, Json]] : [];
+        }));
+        state.graph = graph;
+        return graph;
+      });
+    return state.agents;
+  }
+  function sessionDetail(key: string, signal: AbortSignal): Promise<Json | undefined> {
+    const state = scope(signal);
+    if (!state.details.has(key)) state.details.set(key,
+      fetch(`/__chat/api/sessions/${encodeURIComponent(key)}`, { signal, cache: 'no-store' })
+        .then(async reply => {
+          if (reply.status === 404) return undefined;
+          if (!reply.ok) throw new Error('Could not load the decision request agent.');
+          const item = object((await reply.json()).item);
+          return item;
+        }));
+    return state.details.get(key)!;
+  }
+  async function agentName(key: string, signal: AbortSignal) {
+    const cached = text(scope(signal).graph?.get(key)?.displayName);
+    if (cached) return cached;
+    try { return text((await sessionDetail(key, signal))?.displayName); }
+    catch { return undefined; }
   }
   return {
     global: true,
     open,
+    invalidateScope(signal, workItemId) {
+      const state = scope(signal);
+      if (workItemId) {
+        for (const key of state.work.keys()) if (key.endsWith(':' + workItemId)) state.work.delete(key);
+      } else state.agents = undefined;
+    },
+    async isInAgentTree(sessionKey, row, signal) {
+      const graph = await agents(signal);
+      if (row.raiserSessionKey) row.agentName = text(graph.get(row.raiserSessionKey)?.displayName) ?? row.agentName;
+      const visited = new Set<string>();
+      let key = row.raiserSessionKey;
+      while (key && !visited.has(key)) {
+        if (key === sessionKey) return true;
+        visited.add(key);
+        const item = graph.get(key);
+        if (item) {
+          // Active inspect exposes the real spawn/reparent edge. Never use
+          // topologyParent: its Main fallback is not evidence of descent.
+          key = text('currentParent' in item ? item.currentParent : item.spawnedBy);
+        } else {
+          // inspect omits retired agents. Their authenticated detail retains
+          // the original spawn edge, independently of current custody.
+          key = text((await sessionDetail(key, signal))?.spawnedBy);
+        }
+      }
+      return false;
+    },
+    async isFiledInChat(sessionKey, row, signal) {
+      if (!row.workItemId) return false;
+      const state = scope(signal);
+      const id = row.workItemId;
+      const key = sessionKey + ':' + id;
+      if (!state.work.has(key)) state.work.set(key, fetch(
+        `/__chat/api/sessions/${encodeURIComponent(sessionKey)}/filed-work-items?${new URLSearchParams({ ids: id })}`,
+        { signal, cache: 'no-store' }).then(async reply => {
+          if (!reply.ok) throw new Error('Could not check chat-filed work.');
+          const body = await reply.json();
+          if (!Array.isArray(body.items)) throw new Error('Invalid chat-filed work.');
+          return body.items.some((item: unknown) => object(item).id === id);
+        }).catch(error => { state.work.delete(key); throw error; }));
+      return state.work.get(key)!;
+    },
     async list(sessionKey, signal) {
+      // Reconnect hydration revalidates shared parent/name and filing evidence.
+      scopes.delete(signal);
       const reply = await fetch(path(sessionKey), { signal, cache: 'no-store' });
       if (reply.status === 404 || reply.status === 405) return [];
       if (!reply.ok) throw new Error('Could not load decision requests.');
@@ -101,7 +184,7 @@ export function createDecisionRequestTransport(
       if (!reply.ok) throw new Error('Could not load the decision request.');
       const row = decodeRequest((await reply.json()).item);
       if (!row || row.id !== id) throw new Error('Invalid decision request detail.');
-      if (row.raiserSessionKey) row.agentName = await agentName(row.raiserSessionKey, signal) ?? row.agentName;
+      if (row.raiserSessionKey && !row.agentName) row.agentName = await agentName(row.raiserSessionKey, signal);
       return row;
     },
     async submit(sessionKey, id, mode, value, signal) {
@@ -121,6 +204,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
     sessionKey: string;
     transport: DecisionRequestTransport;
     rows: readonly DecisionRequest[];
+    agentTree: ReadonlySet<string>;
     submit: (id: string, mode: 'choice' | 'text', value: string) => Promise<void>;
   }>();
   useEffect(() => {
@@ -129,6 +213,8 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
     const lifetime = new AbortController();
     const rows = new Map<string, DecisionRequest>();
     const pending = new Set<string>();
+    const scopePending = new Set<string>();
+    const agentTree = new Set<string>();
     const subscriptionId = 'chat-decision-requests';
     let hydration = true;
     let reading = false;
@@ -138,7 +224,7 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
 
     function publish() {
       if (!lifetime.signal.aborted) setView({ sessionKey, transport: source,
-        rows: [...rows.values()].sort((a, b) => a.raisedAt - b.raisedAt || a.id.localeCompare(b.id)), submit });
+        agentTree: new Set(agentTree), rows: [...rows.values()].sort((a, b) => a.raisedAt - b.raisedAt || a.id.localeCompare(b.id)), submit });
     }
 
     function store(row: DecisionRequest) {
@@ -158,11 +244,23 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
       publish();
     }
 
+    async function inScope(row: DecisionRequest) {
+      if (row.status !== 'open' || !source.global || row.raiserSessionKey === sessionKey) return true;
+      let unavailable = false;
+      try { if (await source.isFiledInChat?.(sessionKey, row, lifetime.signal)) return true; }
+      catch { unavailable = true; }
+      try { if (await source.isInAgentTree?.(sessionKey, row, lifetime.signal)) return true; }
+      catch { unavailable = true; }
+      // Either independent source can prove scope even while the other retries.
+      if (unavailable) throw new Error('Could not confirm decision request scope.');
+      return false;
+    }
+
     async function drain() {
       if (reading || lifetime.signal.aborted) return;
       reading = true;
       try {
-        while (!lifetime.signal.aborted && (hydration || pending.size)) {
+        while (!lifetime.signal.aborted && (hydration || pending.size || scopePending.size)) {
           if (hydration) {
             hydration = false;
             // Recheck cards already open when disconnected, including those that have
@@ -170,22 +268,46 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
             for (const row of rows.values()) if (row.status === 'open') pending.add(row.id);
             for (const id of await source.list(sessionKey, lifetime.signal)) pending.add(id);
           }
-          for (const id of pending) {
+          let incomplete = false;
+          for (const id of [...pending]) {
             if (lifetime.signal.aborted) break;
             pending.delete(id);
             try {
               const before = rows.get(id);
               const row = await source.read(sessionKey, id, lifetime.signal);
-              if (row) store(row);
+              if (row) {
+                if (await inScope(row)) agentTree.add(id);
+                else agentTree.delete(id);
+                store(row);
+              }
               else if (before && rows.get(id) === before && !lifetime.signal.aborted) {
                 rows.delete(id);
                 publish();
               }
-            } catch (error) {
+            } catch {
               pending.add(id);
-              throw error;
+              incomplete = true;
             }
           }
+          for (const id of [...scopePending]) {
+            if (lifetime.signal.aborted) break;
+            scopePending.delete(id);
+            const row = rows.get(id);
+            if (!row || row.status !== 'open') continue;
+            try {
+              const included = await inScope(row);
+              if (rows.get(id) !== row) { scopePending.add(id); continue; }
+              if (included) agentTree.add(id);
+              else agentTree.delete(id);
+              publish();
+            } catch {
+              scopePending.add(id);
+              incomplete = true;
+            }
+          }
+          // Finish independent reads before reconnecting to retry failures. In
+          // particular, an unavailable graph must not hide later own requests.
+          if (incomplete) throw new Error('Decision request reconciliation incomplete.');
         }
       } catch {
         // Reconcile again after the next subscription is ready.
@@ -249,14 +371,32 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
             sequence = next;
             watch(90_000);
             if (frame.type !== 'change' || frame.subscriptionId !== subscriptionId ||
-                typeof frame.class !== 'string' || !frame.class.startsWith('decision_request.')) return;
+                typeof frame.class !== 'string') return;
+            if (frame.class === 'session.spawned' || frame.class === 'session.retired') {
+              source.invalidateScope?.(lifetime.signal);
+              for (const row of rows.values()) if (row.status === 'open') scopePending.add(row.id);
+              void drain(); return;
+            }
+            if (frame.class === 'session_record_event.created' && object(frame.refs).sessionKey === sessionKey) {
+              const event = object(frame.payload);
+              const workItemId = text(object(event.record).id);
+              if (event.kind === 'work_item.filed' && workItemId) {
+                source.invalidateScope?.(lifetime.signal, workItemId);
+                for (const row of rows.values()) {
+                  if (row.status === 'open' && row.workItemId === workItemId) scopePending.add(row.id);
+                }
+                void drain();
+              }
+              return;
+            }
+            if (!frame.class.startsWith('decision_request.')) return;
             const id = text(object(frame.refs).decisionRequestId);
             if (id) { pending.add(id); void drain(); }
           }
         }, close);
         channel.send({ type: 'subscribe', protocolVersion: 2, subscriptionId,
           // Scoped lifecycle notices require an exact class match at the Gateway.
-          filters: { classes: ['decision_request.', 'decision_request.changed'] } });
+          filters: { classes: ['decision_request.', 'decision_request.changed', 'session.spawned', 'session.retired', 'session_record_event.created'] } });
       } catch { close(); }
     }
 
@@ -269,5 +409,6 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
       closeConnection();
     };
   }, [transport, sessionKey]);
-  return view?.sessionKey === sessionKey && view.transport === transport ? view : undefined;
+  if (view?.sessionKey !== sessionKey || view.transport !== transport) return undefined;
+  return { ...view, rows: view.rows.filter(row => !transport?.global || row.status !== 'open' || view.agentTree.has(row.id)) };
 }

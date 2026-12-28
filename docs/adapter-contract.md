@@ -30,7 +30,44 @@ and `rule` operations under the existing user identity. Agent-to-agent requests
 are excluded. The conversation-scoped routes remain available for existing clients.
 Requests without an asking conversation use the same direct read and answer route.
 
-Open requests lead the existing scrolling work strip, sharing its fold toggle and
+Open requests are scoped to the selected agent and its transitive descendants.
+Scope starts from the original `raiserSessionKey`; transferring current custody
+does not establish a filing or descendant relationship. Answer attribution and
+history also stay with that original raiser.
+`GET /__chat/api/decision-request-agents` projects the existing user-scoped Gateway
+`inspect` read into session keys, names and real `currentParent`/`spawnedBy` edges.
+An explicit null parent is preserved. When inspect omits a retired agent,
+the authenticated session-detail read recovers its original `spawnedBy` edge;
+these reads share the name-lookup cache and work across retired intermediate
+agents. The detail API does not expose real current-parent history for retired
+agents, so a relationship supported only by a historical reparent and absent
+from the original spawn chain cannot be established by these reads. Chat does
+not infer it from a custody transfer or synthetic topology fallback. `topologyParent` is never used because it
+can synthesize a Main relationship for agents that Main did not spawn. The graph
+is shared by ancestry and name lookups for the current hook lifetime and refreshed
+on reconnect, spawn and retirement notices. Those notices only re-evaluate
+held open rows against the graph; routine session updates do not trigger reads. Transient failures retry without removing cards
+already shown. Names use the cached graph or a shared, soft session-detail lookup, retaining the
+request's name on failure. An unavailable graph does not block the chat's own
+requests: independent rows finish loading before failed scope checks retry. A
+failed graph read is shared for that reconciliation cycle, then retried after
+reconnect.
+
+A request linked to work created in this chat also supplies local scope. The
+adapter checks the existing `filed-work-items?ids=...` route, whose Gateway read
+filters by `createdBySession`, independently of loaded transcript pages. Requests
+linked through an assignment recover that work link through the existing
+user-authorized assignment read. Repeated links share a cached check. Live
+`session_record_event.created` notices for this conversation invalidate that
+filing evidence only for open requests linked to that event’s work item; other
+record events do not trigger reads. Decision lifecycle notices reread the request. Global Firehose
+receipt alone never establishes scope. A request filed directly by this chat's
+agent is covered by its raiser session key. Conversation-scoped custom transports
+(`global` absent or false) retain all their open rows without adopting either
+optional scope method. Global custom transports can implement `isInAgentTree`
+and `isFiledInChat`.
+
+In-scope open requests lead the existing scrolling work strip, sharing its fold toggle and
 count. The rust question-mark pill opens a sheet with conciseAsk (or a shortened
 question), choices, supported Other/written answers and expandable Request details.
 Waiting on you work pills retain their existing behavior. Hosts without the work
