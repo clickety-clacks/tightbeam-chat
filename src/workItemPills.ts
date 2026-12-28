@@ -85,6 +85,7 @@ export interface WorkItemPill {
 
 /** One connection accepts this many subscriptions. */
 export const MAX_WORK_ITEM_PILLS = 100;
+const SEARCH_SUBSCRIPTION = 'work-item-search';
 const SETTLE_MS = 5_000;
 const TURN_BURST_MS = 250;
 const REREAD_INTERVAL_MS = 120_000;
@@ -198,6 +199,9 @@ export class WorkItemPills {
   /** A change may have been missed, so the items need their one read again. */
   private gap = false;
   private connection: WorkItemChangeConnection | undefined;
+  private readonly unavailableListeners = new Set<(id: string) => void>();
+  /** Open search results, refreshed on any change to work this reader can see. */
+  private search: { readonly onChange: () => void; connection?: WorkItemChangeConnection } | undefined;
   private connecting: Promise<void> | undefined;
   private reconnectDelay = RECONNECT_MIN_MS;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -345,6 +349,51 @@ export class WorkItemPills {
     this.publish();
   }
 
+  /** Calls `listener` with an item's ID whenever a read says the reader can no longer see it. */
+  onUnavailable(listener: (id: string) => void): () => void {
+    this.unavailableListeners.add(listener);
+    return () => { this.unavailableListeners.delete(listener); };
+  }
+
+  /** A read made elsewhere says the reader can no longer see this item: forget it, and say so. */
+  noteUnavailable(id: string): void {
+    if (this.lifetime.signal.aborted) return;
+    this.unavailable(id);
+    this.publish();
+  }
+
+  /** A read answered that the item is not there for this reader. */
+  private unavailable(id: string): void {
+    this.forget(id);
+    for (const listener of [...this.unavailableListeners]) listener(id);
+  }
+
+  /**
+   * Follow every work item change while search results are open, so the open query can be
+   * read again: changes say only which item moved, never whether the reader can see it.
+   * `onChange` also runs once each subscription is ready, to catch up after a reconnect.
+   */
+  watchSearch(onChange: () => void): () => void {
+    const search: { readonly onChange: () => void; connection?: WorkItemChangeConnection } = { onChange };
+    this.search = search;
+    this.subscribeSearch();
+    return () => {
+      if (this.search !== search) return;
+      this.search = undefined;
+      const connection = search.connection;
+      if (connection && connection === this.connection) connection.unsubscribe?.(SEARCH_SUBSCRIPTION);
+    };
+  }
+
+  private subscribeSearch(): void {
+    const search = this.search;
+    const connection = this.connection;
+    if (!search || !connection?.subscribe || search.connection === connection) return;
+    search.connection = connection;
+    connection.subscribe(SEARCH_SUBSCRIPTION, { classes: ['work_item.'] })
+      .then(() => { if (this.search === search && this.connection === connection) search.onChange(); }, () => {});
+  }
+
   /** Whether the connection can carry an open dialog's own subscriptions. */
   sheetSupported(): boolean {
     return typeof this.connection?.subscribe === 'function' && typeof this.connection.unsubscribe === 'function';
@@ -398,8 +447,11 @@ export class WorkItemPills {
     const connection = this.connection;
     if (!sheet || !connection?.subscribe || !connection.unsubscribe) return Promise.resolve();
     if (sheet.connection !== connection) { sheet.connection = connection; sheet.subscribed = new Map(); }
-    const room = Math.max(0, MAX_WORK_ITEM_PILLS - this.watched.size);
-    const wanted = new Map<string, WorkItemSheetFilters>([[`sheet:${sheet.id}`, { workItemId: sheet.id, classes: SHEET_ITEM_CLASSES }]]);
+    const room = Math.max(0, MAX_WORK_ITEM_PILLS - this.watched.size - (this.search ? 1 : 0));
+    // A pill's own subscription already carries the item's changes; an item opened from a
+    // mention or search follows them here, so its plan stays current while it is open.
+    const itemClasses = this.watched.has(sheet.id) ? SHEET_ITEM_CLASSES : [...SHEET_ITEM_CLASSES, 'work_item.'];
+    const wanted = new Map<string, WorkItemSheetFilters>([[`sheet:${sheet.id}`, { workItemId: sheet.id, classes: itemClasses }]]);
     for (const sessionKey of sheet.sessions) wanted.set(`sheet-session:${sessionKey}`, { sessionKey, classes: SHEET_SESSION_CLASSES });
     for (const subscriptionId of [...sheet.subscribed.keys()]) {
       if (!wanted.has(subscriptionId)) { sheet.subscribed.delete(subscriptionId); connection.unsubscribe(subscriptionId); }
@@ -428,6 +480,7 @@ export class WorkItemPills {
     if (this.timer) clearTimeout(this.timer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.listeners.clear();
+    this.unavailableListeners.clear();
   }
 
   private want(id: string): boolean {
@@ -551,6 +604,7 @@ export class WorkItemPills {
     if (!connection || this.connection !== connection) return;
     this.caughtUp = true;
     if (this.sheet && this.sheet.connection !== connection) void this.subscribeSheet();
+    this.subscribeSearch();
     this.pump();
   }
 
@@ -582,6 +636,7 @@ export class WorkItemPills {
         ended: change.className === 'turn.ended', assignmentId: change.refs.assignmentId,
         sessionKey: change.refs.sessionKey };
     }
+    if (change.kind === 'sheet' && change.subscriptionId === SEARCH_SUBSCRIPTION) { this.search?.onChange(); return; }
     if (change.kind === 'sheet') {
       const sheet = this.sheet;
       if (sheet && sheet.subscribed.has(change.subscriptionId)) {
@@ -738,7 +793,7 @@ export class WorkItemPills {
         return this.options.transport.readItem(id, this.lifetime.signal);
       }).then((summary) => {
         if (this.lifetime.signal.aborted || this.filedLive.get(id) !== row) return;
-        if (!summary) { this.forget(id); return; }
+        if (!summary) { this.unavailable(id); return; }
         row.state = 'read';
         if (!this.entries.has(id)) {
           const changed = (this.early.get(id)?.changes ?? 0) !== seen;
@@ -763,7 +818,7 @@ export class WorkItemPills {
       entry.reading = false;
       if (this.lifetime.signal.aborted || this.entries.get(id) !== entry) return;
       if (summary) this.applyRead(entry, summary, seen);
-      else this.forget(id);
+      else this.unavailable(id);
       this.publish();
     }, () => {
       // Still marked; the interval bounds the next attempt.
@@ -788,7 +843,7 @@ export class WorkItemPills {
       if (connection !== this.connection) {
         restorePending();
       } else if (!summary) {
-        this.forget(id);
+        this.unavailable(id);
       } else {
         if (generation >= entry.activityGeneration && summary.rowVersion >= entry.summary.rowVersion) {
           if (summary.activeTurnSeqs === undefined) {

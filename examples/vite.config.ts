@@ -86,5 +86,6 @@ export default defineConfig(({ command }) => ({ root: resolve(import.meta.dirnam
     main: resolve(import.meta.dirname, 'index.html'),
     hostComposer: resolve(import.meta.dirname, 'host-composer.html'),
     tuner: resolve(import.meta.dirname, 'tuner.html'),
+    workItem: resolve(import.meta.dirname, 'work-item.html'),
   } } },
 }));

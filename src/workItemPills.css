@@ -322,6 +322,207 @@
 .tb-chat-work-question ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; font-size: .88rem; }
 .tb-chat-work-question .tb-chat-work-note { margin-top: .4rem !important; }
 
+/* Work item search sits beyond the leftmost pill. With a mouse it shows; on touch the
+   strip rests with it just out of view, and swiping right at the first pill reveals it. */
+.tb-chat-work-search-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.9rem;
+  height: 2.9rem;
+  padding: 0;
+  border: 1px solid var(--tb-chat-border);
+  border-radius: 999px;
+  color: var(--tb-chat-text);
+  background: var(--tb-chat-agent-surface-start);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--tb-chat-shadow) 14%, transparent);
+}
+.tb-chat-work-strip-spacer { flex: none; scroll-snap-align: none; }
+
+/* The work item viewer: the sheet, ending above the composer as decision sheets do. On a
+   wide page it is a panel at the conversation's right edge. */
+.tb-chat-work-viewer-layer {
+  --tb-chat-sheet-bottom-clearance: calc(var(--tb-chat-bottom-safe-area) + .75rem + var(--tb-chat-composer-height, var(--tb-chat-composer-one-row-height)) + .5rem);
+  padding-bottom: 0;
+}
+.tb-chat-host-composer-hidden .tb-chat-work-viewer-layer {
+  --tb-chat-sheet-bottom-clearance: calc(env(safe-area-inset-bottom, 0px) + .5rem);
+}
+.tb-chat-work-viewer-layer > .tb-chat-work-viewer {
+  --tb-chat-sheet-rise: tb-chat-sheet-clear-rise;
+  max-height: min(100%, 52rem);
+  border-bottom: 1px solid var(--tb-chat-border);
+  border-radius: 24px;
+}
+.tb-chat-work-viewer-layer > .tb-chat-work-viewer-plan,
+.tb-chat-work-viewer-layer > .tb-chat-work-search { height: 100%; }
+@media (min-width: 761px) {
+  .tb-chat-work-viewer-layer { align-items: stretch; justify-content: flex-end; padding: .75rem .75rem 0; }
+  .tb-chat-work-viewer-layer > .tb-chat-work-scrim { background: color-mix(in srgb, var(--tb-chat-shadow) 12%, transparent); }
+  .tb-chat-work-viewer-layer > .tb-chat-work-viewer {
+    --tb-chat-sheet-rise: tb-chat-viewer-slide;
+    width: min(42rem, 49%);
+    height: 100%;
+    max-height: none;
+    box-shadow: 0 8px 40px color-mix(in srgb, var(--tb-chat-shadow) 16%, transparent);
+  }
+}
+@keyframes tb-chat-viewer-slide { from { opacity: .4; transform: translateX(1.5rem); } }
+.tb-chat-work-viewer > .tb-chat-work-sheet-scroll { flex: 1 1 auto; }
+.tb-chat-work-viewer-plan .tb-chat-work-sheet-body { padding-bottom: 1.3rem; }
+
+/* The plan: one column of steps, each one mark and the step's name. */
+.tb-chat-plan { margin-inline: -1.1rem; }
+.tb-chat-plan-by { padding: 0 1.1rem .5rem; color: var(--tb-chat-muted); font-size: .82rem; }
+.tb-chat-plan-steps { margin: 0; padding: 0; list-style: none; border-block: 1px solid var(--tb-chat-border); }
+.tb-chat-plan-steps > li + li { border-top: 1px solid var(--tb-chat-border); }
+.tb-chat-plan-row {
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr);
+  column-gap: .7rem;
+  width: 100%;
+  min-height: 2.9rem;
+  padding: 0 1.1rem;
+  border: 0;
+  color: var(--tb-chat-text);
+  background: var(--tb-chat-background);
+  line-height: 1.3;
+  text-align: start;
+  cursor: pointer;
+}
+.tb-chat-plan-row:focus-visible { outline: 2px solid var(--tb-chat-accent); outline-offset: -2px; }
+.tb-chat-plan-name { padding: .72rem 0; font-size: .92rem; font-weight: 600; overflow-wrap: anywhere; }
+.tb-chat-plan-step[data-mark="todo"] .tb-chat-plan-name { color: var(--tb-chat-muted); font-weight: 500; }
+.tb-chat-plan-step[data-current] > .tb-chat-plan-row { box-shadow: inset 3px 0 0 var(--tb-chat-fjord); }
+@media (hover: hover) {
+  .tb-chat-plan-row:hover .tb-chat-plan-name { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .2em; }
+  .tb-chat-plan-row:hover .tb-chat-plan-failure { text-decoration: none; }
+}
+/* What failed, in red under the step's name. */
+.tb-chat-plan-failure { display: block; margin-top: .14rem; color: var(--tb-chat-danger); font-size: .8rem; font-weight: 700; }
+.tb-chat-plan-mark {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-top: .56rem;
+  border: 1.5px dashed color-mix(in srgb, var(--tb-chat-muted) 75%, transparent);
+  border-radius: 50%;
+  color: var(--tb-chat-muted);
+}
+.tb-chat-work-items .tb-chat-plan-mark svg { width: .85rem; height: .85rem; stroke-width: 2.6; }
+.tb-chat-plan-mark[data-mark="done"] { border-style: solid; border-color: color-mix(in srgb, var(--tb-chat-text) 62%, transparent); color: var(--tb-chat-text); }
+.tb-chat-plan-mark[data-mark="now"] { border-color: transparent; color: var(--tb-chat-background); background: var(--tb-chat-fjord); }
+.tb-chat-work-items .tb-chat-plan-mark[data-mark="now"] svg { fill: currentColor; }
+.tb-chat-plan-mark[data-mark="sealed"] { border: 0; color: var(--tb-chat-ok); }
+.tb-chat-work-items .tb-chat-plan-seal { width: 1.7rem; height: 1.7rem; margin: -.1rem; }
+.tb-chat-plan-seal path:first-child { fill: currentColor; stroke: currentColor; stroke-width: 1.2; }
+.tb-chat-plan-seal path:last-child { fill: none; stroke: var(--tb-chat-background); stroke-width: 2.5; }
+/* A run of sealed steps folded into one row, and the same row over the run once opened. */
+.tb-chat-plan-fold .tb-chat-plan-name { display: flex; align-items: center; gap: .35rem; padding-inline-start: .35rem; color: var(--tb-chat-muted); font-weight: 500; }
+.tb-chat-work-items .tb-chat-plan-fold .tb-chat-plan-name svg { width: .95rem; height: .95rem; }
+.tb-chat-plan-fold-open .tb-chat-plan-name svg { transform: rotate(180deg); }
+/* Steps of an opened run sit indented under its row. */
+.tb-chat-plan-step[data-run] > .tb-chat-plan-row { padding-inline-start: 2rem; }
+.tb-chat-plan-step[data-run] > .tb-chat-plan-detail { padding-inline-start: calc(2rem + 1.5rem + .7rem); }
+.tb-chat-plan-mark-folded .tb-chat-plan-seal {
+  filter: drop-shadow(.24rem 0 0 color-mix(in srgb, var(--tb-chat-ok) 48%, var(--tb-chat-background)))
+    drop-shadow(.2rem 0 0 color-mix(in srgb, var(--tb-chat-ok) 22%, var(--tb-chat-background)));
+}
+/* An opened step: its row stays at the top while what is inside scrolls under it. */
+.tb-chat-plan-step-open > .tb-chat-plan-row { position: sticky; z-index: 2; top: 0; }
+.tb-chat-plan-detail { display: flex; flex-direction: column; gap: .8rem; padding: 0 1.1rem .9rem calc(1.1rem + 1.5rem + .7rem); }
+.tb-chat-plan-says { color: var(--tb-chat-muted); font-size: .84rem; line-height: 1.4; }
+.tb-chat-plan-notes { display: flex; flex-direction: column; gap: .7rem; }
+.tb-chat-plan-note { margin: 0; padding-inline-start: .8rem; border-inline-start: 3px solid var(--tb-chat-teak); font-size: .95rem; }
+.tb-chat-plan-note footer { margin-top: .3rem; color: var(--tb-chat-muted); font-size: .8rem; }
+
+/* Work item search. */
+.tb-chat-work-search-head { flex: none; padding: 1.1rem 1.1rem .7rem; border-bottom: 1px solid var(--tb-chat-border); }
+.tb-chat-work-search-head h2 { margin: 0 3.4rem .75rem 0 !important; line-height: 2.65rem !important; }
+.tb-chat-work-search-field {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .3rem .85rem;
+  border: 1px solid var(--tb-chat-glass-edge, var(--tb-chat-border));
+  border-radius: 24px;
+  background: var(--tb-chat-composer-glass, var(--tb-chat-agent-surface-start));
+}
+.tb-chat-work-search-field:focus-within { outline: 2px solid var(--tb-chat-accent); outline-offset: 2px; }
+.tb-chat-work-search-field input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 2.35rem;
+  padding: 0;
+  border: 0;
+  outline: none;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+}
+.tb-chat-work-search-body { display: flex; flex-direction: column; gap: .6rem; padding: .8rem 1.1rem calc(1.4rem + var(--tb-chat-bottom-safe-area)); }
+.tb-chat-work-search-results { display: flex; flex-direction: column; gap: .6rem; margin: 0; padding: 0; list-style: none; }
+.tb-chat-work-search-results > li { overflow: hidden; border: 1px solid var(--tb-chat-border); border-radius: 14px; background: var(--tb-chat-agent-surface-start); }
+.tb-chat-work-search-result, .tb-chat-work-search-step {
+  display: flex;
+  flex-direction: column;
+  gap: .12rem;
+  width: 100%;
+  padding: .65rem .75rem .6rem;
+  border: 0;
+  color: inherit;
+  background: none;
+  text-align: start;
+}
+.tb-chat-work-search-body > .tb-chat-work-search-result { border: 1px solid var(--tb-chat-border); border-radius: 14px; background: var(--tb-chat-agent-surface-start); }
+.tb-chat-work-search-step { border-top: 1px solid var(--tb-chat-border); font-size: .86rem; }
+.tb-chat-work-search-title { font-size: .95rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.tb-chat-work-search-meta { color: var(--tb-chat-muted); font-size: .78rem; font-weight: 600; }
+.tb-chat-work-search-more {
+  align-self: center;
+  margin-top: .25rem;
+  padding: .55rem 1rem;
+  border: 1px solid var(--tb-chat-border);
+  border-radius: 999px;
+  color: inherit;
+  background: none;
+  font: inherit;
+  font-size: .86rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tb-chat-work-search-more:disabled { color: var(--tb-chat-muted); cursor: default; }
+
+/* The same viewer, as a page of its own. */
+.tb-chat-work-standalone {
+  display: flex;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+}
+.tb-chat-work-standalone > .tb-chat-work-viewer {
+  width: min(100%, 44rem);
+  height: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  animation: none;
+}
+@media (min-width: 46rem) {
+  .tb-chat-work-standalone { padding-block: .75rem; }
+  .tb-chat-work-standalone > .tb-chat-work-viewer {
+    border: 1px solid var(--tb-chat-border);
+    border-radius: 24px;
+    box-shadow: 0 8px 40px color-mix(in srgb, var(--tb-chat-shadow) 16%, transparent);
+  }
+}
+.tb-chat-work-standalone .tb-chat-work-sheet-scroll > header { padding-inline-end: 1.1rem; }
+
 @media (prefers-reduced-motion: reduce) {
   .tb-chat-work-ring::after { border-style: dotted; border-right-color: var(--tb-chat-fjord); animation: none; }
   .tb-chat-work-sheet { animation: none; }

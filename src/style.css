@@ -1510,6 +1510,8 @@ body {
   margin: .1rem 0;
   overflow: hidden;
 }
+/* A notice's work item ID, which opens the viewer. */
+.tb-chat-notice-work-item { flex: none; color: var(--tb-chat-muted); font-size: .78rem; font-variant-numeric: tabular-nums; text-decoration: underline; text-underline-offset: .18em; }
 .tb-chat-activity-pill-disclosure {
   display: block;
   flex: 1 1 auto;

@@ -43,6 +43,12 @@ npm run build
 
 The compatibility workflow runs on pull requests that change any file outside `docs/**` and Markdown files, so new shared build inputs and shipped Chat paths are included. It checks the supported Tightbeam releases against a source build for pull requests; the release workflow calls the same matrix with the packaged Chat. Its uploaded compatibility artifact keeps each journey's evidence and a receipt under `compat-result/receipts/` with the tested commit, command, runner OS and architecture, exit code, and evidence path. Live work item pill replay receipts are kept separately for Chromium and WebKit.
 
+## Work item viewer
+
+Tapping a work item pill, a work item ID in a message or in a notice between messages, or a search result opens the work item viewer. Search sits beyond the leftmost pill: it shows with a mouse, and on touch the strip rests with it just out of view, so swiping right at the first pill reveals it. The same viewer is a page of its own at `/work-item?wi=<work item ID>`.
+
+When the agent wrote a plan for the work item, the viewer shows its steps in one column, each with one mark and its name. Not started is a dashed ring and the current step a filled disc. A plain tick is a step its agent marked done that nobody else has confirmed; the tick in a green seal is one someone else confirmed, through a review, a passed test or check, a merge or release, or the reader's reply. An agent's own note never seals its own step. A failed step keeps its plain tick and says what failed in red under its name. The Gateway decides what confirms a step, and any confirmation it sends seals it. Tapping a step opens it in place to say who marked it and who confirmed it, just "Confirmed" when who confirmed it is private, or that nobody else has. In a plan of fifty steps or more, each run of two or more sealed steps folds into one row that opens and closes on a tap; plain ticks, failures, the current step and steps not started stay in view. Without a plan, including on Gateways that do not have plans, the viewer shows the work item's current state as before.
+
 ## Tuner on the web
 
 The Chat server also serves Tuner at `/tuner`: the configured Chat user's agents beside one conversation, like the desktop and iPad Tuner apps. The conversation pane is this repository's Chat component, connected the same way as the root page, which stays unchanged.

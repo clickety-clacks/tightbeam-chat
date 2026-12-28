@@ -7,9 +7,29 @@ import type {
   WorkItemChange, WorkItemChangeConnection, WorkItemLiveTransport, WorkItemNoticeRefs, WorkItemTurn,
 } from './workItemPills';
 import type { WorkItemSheetLiveTransport } from './workItemSheetLive';
+import type { WorkItemSummary } from './types';
+
+/** The Gateway cannot search work items; search the ones the page already has instead. */
+export class WorkItemSearchUnsupported extends Error {}
+
+/** One page of work items, newest page first; `older` is where the next older page starts. */
+export interface WorkItemPage {
+  readonly items: readonly WorkItemSummary[];
+  readonly older: string | undefined;
+  /** The Gateway left rows out of this page, so a count of it is not every match. */
+  readonly partial: boolean;
+}
+
+export interface WorkItemSearchTransport {
+  /** A page of the work items the reader can read that match, with their plans. Throws WorkItemSearchUnsupported on Gateways without search. */
+  searchWorkItems(query: string, before: string | undefined, signal: AbortSignal): Promise<WorkItemPage>;
+  /** A page of the work items the reader can read, for searching them here when the Gateway cannot. */
+  listWorkItems(before: string | undefined, signal: AbortSignal): Promise<WorkItemPage>;
+}
 
 /** The open dialog's own reads are optional: without them it keeps its opening read, as before. */
-export type WorkItemPillsTransport = WorkItemLiveTransport & WorkItemSheetTransport & Partial<WorkItemSheetLiveTransport>;
+export type WorkItemPillsTransport = WorkItemLiveTransport & WorkItemSheetTransport & Partial<WorkItemSheetLiveTransport>
+  & Partial<WorkItemSearchTransport>;
 
 export interface WorkItemPillsTransportConfig {
   /** Approved host route; no credentials, query, or fragment. */
@@ -40,23 +60,32 @@ function noticeRefs(refs: Row): WorkItemNoticeRefs {
   return out;
 }
 
-export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfig): WorkItemPillsTransport & WorkItemSheetLiveTransport {
+export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfig): WorkItemPillsTransport & WorkItemSheetLiveTransport & WorkItemSearchTransport {
   const base = config.baseUrl.replace(/\/$/, '');
   const responseTimeoutMs = config.responseTimeoutMs ?? 15_000;
   const heartbeatTimeoutMs = config.heartbeatTimeoutMs ?? 45_000;
 
-  async function read(path: string, signal: AbortSignal, includeActivity = false): Promise<Row | undefined> {
+  async function read(path: string, signal: AbortSignal, includeActivity = false, search = false): Promise<Row | undefined> {
     const response = await config.fetch(`${base}/api/${path}`, { method: 'GET', signal, cache: 'no-store' });
     if (response.status === 404) return undefined;
-    if (includeActivity && response.status === 400) {
+    if ((includeActivity || search) && response.status === 400) {
       const body: unknown = await response.json().catch(() => undefined);
-      if (isRow(body) && isRow(body.error) && body.error.code === 'invalid_filter') throw new WorkItemActivityUnsupported();
+      if (isRow(body) && isRow(body.error) && body.error.code === 'invalid_filter') {
+        throw search ? new WorkItemSearchUnsupported() : new WorkItemActivityUnsupported();
+      }
     }
     if (!response.ok) throw new Error(`Work item read failed with HTTP ${response.status}.`);
     const body: unknown = await response.json();
     if (!isRow(body)) throw new Error('Work item read returned unusable data.');
     return body;
   }
+  const page = (body: Record<string, unknown>): WorkItemPage => ({
+    items: rows(body.items).flatMap((row) => {
+      try { return [decodeWorkItemSummary(row)]; } catch { return []; }
+    }),
+    older: body.hasOlder === true && typeof body.oldestCursor === 'string' && body.oldestCursor ? body.oldestCursor : undefined,
+    partial: body.partial === true,
+  });
   const one = (name: string, id: string) => `pills/${name}/${encodeURIComponent(id)}`;
   const usable = <T>(value: T | undefined): T => {
     if (value === undefined) throw new Error('Work item read returned unusable data.');
@@ -68,6 +97,14 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
       const path = one('work-item', id) + (includeActivity ? '?activeTurnSeqs=true' : '');
       const body = await read(path, signal, includeActivity);
       return body && decodeWorkItemSummary(body.item);
+    },
+    async searchWorkItems(query, before, signal) {
+      const params = new URLSearchParams({ q: query });
+      if (before) params.set('before', before);
+      return page(usable(await read(`pills/search?${params}`, signal, false, true)));
+    },
+    async listWorkItems(before, signal) {
+      return page(usable(await read(`pills/collection${before ? `?${new URLSearchParams({ before })}` : ''}`, signal)));
     },
     async readTurn(seq, signal): Promise<WorkItemTurn | undefined> {
       const body = await read(one('turn', String(seq)), signal);

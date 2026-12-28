@@ -1,4 +1,4 @@
-import type { FiledWorkItemPage, SessionRecordEvent, RecordEventPage, WorkItemSummary, WorkItemWaiting,
+import type { FiledWorkItemPage, SessionRecordEvent, RecordEventPage, WorkItemSummary, WorkItemWaiting, WorkItemPlan, WorkItemPlanStep, WorkItemPlanConfirmation,
   RoleModelChoice, SessionControlRequest, SessionControlResult, SessionModelChoiceStatus,
   SessionModelChoiceTransport } from './types';
 import { gatewaySupportsUserModelSwitch } from './gatewayFeatures';
@@ -397,7 +397,51 @@ export function decodeWorkItemSummary(value: unknown): WorkItemSummary {
       ? { closeReason } : {}),
     holders: stringList(row.holders ?? [], 'work item holders'),
     failReason: readableOptionalString(row, 'failReason', 'work item') ?? null,
+    ...(decodeWorkItemPlan(row.plan) ?? {}),
     createdAt: nonnegativeInteger(row, 'createdAt'), rowVersion: nonnegativeInteger(row, 'rowVersion') });
+}
+
+/**
+ * The plan Chat's server projected from the Gateway's. A missing plan is no plan; one
+ * that cannot be read is left out, and the item reads as it did before plans.
+ */
+function decodeWorkItemPlan(value: unknown): { readonly plan: WorkItemPlan } | undefined {
+  if (value === undefined || value === null) return undefined;
+  const text = (input: unknown): string | null => typeof input === 'string' && input ? input : null;
+  const time = (input: unknown): number | null => typeof input === 'number' && Number.isFinite(input) ? input : null;
+  const author = (input: Record<string, unknown>, prefix: 'by' | 'updatedBy') => ({
+    [`${prefix}Session`]: text(input[`${prefix}Session`]),
+    [`${prefix}You`]: input[`${prefix}You`] === true,
+    [`${prefix}Person`]: input[`${prefix}Person`] === true,
+  });
+  try {
+    const row = record(value);
+    if (!Array.isArray(row.steps)) throw new UnsupportedTargetError('Plan has no steps.');
+    const steps = row.steps.map((input): WorkItemPlanStep => {
+      const step = record(input);
+      const status = step.status === 'done' || step.status === 'failed' ? step.status : 'pending';
+      return Object.freeze({ id: requiredString(step, 'id'), title: typeof step.title === 'string' ? step.title : '',
+        status, failureReason: text(step.failureReason), updatedAt: time(step.updatedAt),
+        ...author(step, 'updatedBy') as Pick<WorkItemPlanStep, 'updatedBySession' | 'updatedByYou' | 'updatedByPerson'>,
+        confirmations: Object.freeze((Array.isArray(step.confirmations) ? step.confirmations : []).flatMap((entry) => {
+          if (!entry || typeof entry !== 'object') return [];
+          const confirmation = entry as Record<string, unknown>;
+          const kind = confirmation.kind === 'attest' || confirmation.kind === 'conditionFact' ||
+            confirmation.kind === 'decisionRequest' ? confirmation.kind : null;
+          return [Object.freeze({ kind, at: time(confirmation.at), summary: text(confirmation.summary),
+            byProcess: confirmation.byProcess === true,
+            ...author(confirmation, 'by') as Pick<WorkItemPlanConfirmation, 'bySession' | 'byYou' | 'byPerson'> })];
+        })) });
+    });
+    const current = text(row.currentStepId);
+    return { plan: Object.freeze({ currentStepId: current && steps.some((step) => step.id === current) ? current : null,
+      updatedAt: time(row.updatedAt),
+      ...author(row, 'updatedBy') as Pick<WorkItemPlan, 'updatedBySession' | 'updatedByYou' | 'updatedByPerson'>,
+      steps: Object.freeze(steps) }) };
+  } catch {
+    logGatewayIncompatibility('work item plan', 'Showed the work item without its plan.');
+    return undefined;
+  }
 }
 
 /** REST and changes carry the same tool-call projection. */

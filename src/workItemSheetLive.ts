@@ -54,6 +54,8 @@ export interface WorkItemSheetLiveOptions {
   readonly names: AgentNames;
   /** The item read for a notice; the strip uses it instead of reading again. */
   readonly onItem: (summary: WorkItemSummary, seen: number) => void;
+  /** The item's own read says the reader can no longer see it. */
+  readonly onUnavailable?: () => void;
   /** How many item notices the strip has counted, so a read only clears what it saw. */
   readonly changesSeen: () => number;
   /**
@@ -425,6 +427,7 @@ export class WorkItemSheetLive {
         this.options.onItem(summary, seen);
       } else if (!summary) {
         this.missedMembership = true;
+        this.options.onUnavailable?.();
       }
     });
   }

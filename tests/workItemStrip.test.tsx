@@ -158,7 +158,8 @@ function chat(items: readonly WorkItemSummary[], options: {
   }) };
 }
 const strip = () => screen.findByRole('group', { name: 'Work items' });
-const pills = async () => within(await strip()).getAllByRole('button');
+/** The pills in the strip, without the search button that sits before the first one. */
+const pills = async () => within(await strip()).getAllByRole('button').filter(button => button.getAttribute('aria-label') !== 'Search work items');
 
 beforeEach(() => {
   Visible.all = [];
@@ -1045,7 +1046,8 @@ describe('pills for mentioned work items', () => {
     const run = chat(four(), { messages: { 120: `See ${uuid(2)}.` } });
     await waitFor(async () => expect(await order()).toEqual([2, 1, 3, 4]));
     const box = await scrollable();
-    if (use === 'focus') act(() => { (within(box).getAllByRole('button')[2] as HTMLElement).focus(); });
+    const third = (await pills())[2] as HTMLElement;
+    if (use === 'focus') act(() => { third.focus(); });
     if (use === 'press') fireEvent.pointerDown(box);
     if (use === 'scroll') fireEvent.scroll(box);
     await act(async () => { run.fixture.appendAssistant(`Now ${uuid(4)}.`); });
@@ -1072,7 +1074,13 @@ describe('pills for mentioned work items', () => {
 describe('work item IDs in messages and the composer', () => {
   const id = uuid(1);
   const external = 'https://example.test/work';
-  const reference = () => screen.findByRole('link', { name: 'wi_0000' });
+  // The ID in the message text; a notice about the item can name it as a link too.
+  const messageLinks = () => screen.queryAllByRole('link', { name: 'wi_0000' }).filter(link => link.closest('.tb-chat-markdown'));
+  const reference = () => waitFor(() => {
+    const [link] = messageLinks();
+    if (!link) throw new Error('No work item link in the message yet.');
+    return link;
+  });
 
   it('links only full IDs in ordinary message text and opens the same scoped dialog on activation', async () => {
     const run = chat([summary(1, { state: 'closed', holders: [] })], { emptyList: true,
@@ -1080,7 +1088,7 @@ describe('work item IDs in messages and the composer', () => {
     const link = await reference();
     expect(link.getAttribute('href')).toBe(`#${id}`);
     expect(link.getAttribute('aria-haspopup')).toBe('dialog');
-    expect(screen.getAllByRole('link', { name: 'wi_0000' })).toHaveLength(1);
+    expect(messageLinks()).toHaveLength(1);
     expect(run.view.container.querySelector('.tb-chat-markdown code')?.textContent).toBe('wi_0000');
     expect(screen.getByRole('link', { name: 'reference' }).getAttribute('href')).toBe(external);
     const markdown = link.closest('.tb-chat-markdown');
