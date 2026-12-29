@@ -3,8 +3,8 @@
     "version": "v0.1.171",
     "items": [
       {
-        "title": "Copy a work items ID from its viewer,
-        description: The work item viewer now has a visible Copy ID button, in Chat and Tuner and on its own page, and work items can also be reached at a cleaner address ending in the work items ID. The older address still works."
+        "title": "Copy a work item ID from its viewer",
+        "description": "The work item viewer now has a visible Copy ID button, in Chat and Tuner and on its own page, and work items can also be reached at a cleaner address ending in the work item ID. The older address still works."
       }
     ],
     "compatibleTightbeam": [
