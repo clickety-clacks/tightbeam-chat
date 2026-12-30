@@ -241,10 +241,14 @@ body {
 .tb-chat-pinned-rail { display: none; }
 @supports selector(:has(*)) {
   .tb-chat-pinned-rail { display: block; }
-  /* The top edge, locked. The transcript itself is cut at the pin line, so every message, a
-     shrinking prompt included, leaves under exactly that line. The cut is one static shape
-     for the whole transcript: nothing follows the scroll, so the edge cannot move or wobble. */
-  .tb-chat-viewport[data-pinned-prompts] { clip-path: inset(var(--tb-chat-pin-line, 0px) 0 0 0); }
+  /* Clip only a prompt with a summary rail. Its source content must not reappear
+     above the held card, while other messages scroll to the viewport's true top.
+     Include the rail's full reach and shadow room, so the next prompt can push
+     the card off naturally and scrolling back restores the original bubble. */
+  .tb-chat-bubble:has(> .tb-chat-pinned-rail) {
+    clip-path: inset(var(--tb-chat-pin-clip-top, -48px) -48px
+      calc(-1 * var(--tb-chat-pin-clip-rest, 0px) - 48px) -48px);
+  }
   /* A prompt hands its shadow to its rail's layers when it gets a rail and takes it back
      when the rail goes. That handover is not a change to fade. */
   .tb-chat-viewport[data-pinned-prompts] .tb-chat-bubble-human { transition-property: background, color, border-color; }

@@ -247,9 +247,9 @@ describe('pinned prompt cards', () => {
     expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-ease')).toBe('');
   });
 
-  it('marks the transcript for its one fixed cut and gives a prompt its layers, placing nothing itself', () => {
+  it('scopes the held-edge cut to each prompt and keeps its rail layers', () => {
     mount();
-    // The stylesheet cuts a marked transcript at the pin line. Script only marks it and names the line.
+    // The viewport supplies the pin line without clipping unrelated messages.
     expect(viewport.hasAttribute('data-pinned-prompts')).toBe(true);
     expect(viewport.style.getPropertyValue('--tb-chat-pin-line')).toBe('10px');
     // Under the box in the rail: the layers that paint the row's surface, then its border and shadow.
@@ -257,12 +257,12 @@ describe('pinned prompt cards', () => {
     expect([...rail.children].map(child => child.className)).toEqual([
       'tb-chat-pinned-surface', 'tb-chat-pinned-outline', 'tb-chat-pinned-outline-end', 'tb-chat-pinned-card']);
     expect(rail.querySelectorAll('[aria-hidden="true"]').length).toBeGreaterThanOrEqual(3);
-    // Nothing on the row places, clips, marks or moves it: at rest, or held under the cut.
+    // Only the prompt cut follows the held edge; sticky layout still places the card.
     const marks = () => [...rows.get('A')!.attributes].map(attribute => attribute.name).filter(name => name.startsWith('data-pinned'));
-    expect(rows.get('A')!.style.length).toBe(0);
+    expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-clip-top')).toBe('-48px');
     expect(marks()).toEqual([]);
     scrollTo(200);
-    expect(rows.get('A')!.style.length).toBe(0);
+    expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-clip-top')).toBe('110px');
     expect(marks()).toEqual([]);
   });
 

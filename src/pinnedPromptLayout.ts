@@ -9,8 +9,8 @@
  * lines, one on a narrow pane). The box is the only thing that ever stops at the pin line,
  * and it cannot be taller than the cap. The prompt itself is never copied: it only scrolls,
  * and shrinking is simply the prompt leaving over the transcript's top edge. With the held
- * edge switched on, the stylesheet puts that edge at the pin line: one fixed cut for the
- * whole transcript, not something placed per frame, so a shrinking prompt's top edge stays
+ * edge switched on, the stylesheet puts that edge at the pin line: a cut scoped to that
+ * prompt and its summary rail, so a shrinking prompt's top edge stays
  * at the pin line and cannot move.
  *
  * The box lives in a rail: a box that starts at the prompt's top and ends just above the
