@@ -5,7 +5,8 @@
 // The work item viewer as a reader meets it, against a stand-in Gateway with synthetic data:
 // opened from a pill, from an ID in a message or a notice, from search revealed by swiping
 // right at the first pill, and on its own page at /work-items/<id> or the older /work-item?wi=<id>;
-// copying the full ID from the viewer's visible Copy ID action; marks, who confirmed, folding long plans,
+// embedded short IDs opening the standalone viewer without copying; standalone Copy ID;
+// marks, who confirmed, folding long plans,
 // light and dark phones, composer clearance in Chat and in host mode, live changes read back
 // over REST, and Gateways without plans or search.
 import assert from 'node:assert/strict';
@@ -463,8 +464,36 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), 'clipboard before pill', 'the pill does not copy');
       await checkShortPlan(viewer, `pill ${colorScheme}`);
       await shot(tab, `pill-short-plan-${colorScheme}`);
-      // The embedded viewer has a visible way to copy the ID.
-      await checkCopyId(tab, viewer, PLAN, `embedded ${colorScheme}`);
+      // The embedded ID is just the short ID and opens the full-ID viewer, without copying.
+      const idLink = viewer.getByRole('link', { name: 'wi_0000', exact: true });
+      assert.equal(await idLink.count(), 1, 'the embedded caption is the short ID alone');
+      assert.equal(await idLink.innerText(), 'wi_0000');
+      assert.equal(await idLink.getAttribute('href'), `/work-items/${PLAN}`);
+      assert.equal(await viewer.getByRole('button', { name: /Copy ID|Copied/ }).count(), 0);
+      await tab.evaluate(() => {
+        window.__viewerClipboardWrites = [];
+        const write = navigator.clipboard.writeText.bind(navigator.clipboard);
+        navigator.clipboard.writeText = value => {
+          window.__viewerClipboardWrites.push(value);
+          return write(value);
+        };
+      });
+      const opened = context.waitForEvent('page');
+      await idLink.click();
+      const linkedViewer = await opened;
+      linkedViewer.setDefaultTimeout(8000);
+      linkedViewer.on('pageerror', error => pageErrors.push(error));
+      await linkedViewer.waitForURL(`${origin}/work-items/${PLAN}`);
+      const linkedPage = linkedViewer.locator(`section[data-work-item-viewer="${PLAN}"]`);
+      await linkedPage.getByRole('heading', { name: 'Sample: Ship the sample feature', exact: true }).waitFor();
+      assert.equal(await linkedPage.getAttribute('role'), null, 'the linked viewer is a standalone page');
+      assert.deepEqual(await tab.evaluate(() => window.__viewerClipboardWrites), [], 'the embedded ID never writes to the clipboard');
+      await tab.bringToFront();
+      assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), 'clipboard before pill', 'opening the viewer leaves the clipboard unchanged');
+      await linkedViewer.bringToFront();
+      await checkCopyId(linkedViewer, linkedPage, PLAN, `linked standalone ${colorScheme}`);
+      await linkedViewer.close();
+      await tab.bringToFront();
 
       // The viewer clears the composer on a phone.
       const composer = await tab.locator('.tb-chat-composer').boundingBox();
