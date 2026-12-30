@@ -50,7 +50,16 @@ function addRow(key: string): HTMLElement {
   const body = document.createElement('div');
   body.className = 'tb-chat-bubble-body';
   body.textContent = `Bubble ${key}`;
-  row.append(body);
+  const sourceRail = document.createElement('div');
+  sourceRail.className = 'tb-chat-pinned-source-rail';
+  const cut = document.createElement('div');
+  cut.className = 'tb-chat-pinned-source-cut';
+  const source = document.createElement('div');
+  source.className = 'tb-chat-pinned-source';
+  source.append(body);
+  cut.append(source);
+  sourceRail.append(cut);
+  row.append(sourceRail);
   rows.set(key, row);
   return row;
 }
@@ -286,20 +295,20 @@ describe('pinned prompt cards', () => {
       expect([...rail.children].map(child => child.className)).toEqual([
         'tb-chat-pinned-surface', 'tb-chat-pinned-outline', 'tb-chat-pinned-outline-end', 'tb-chat-pinned-card']);
       expect(rail.querySelectorAll('[aria-hidden="true"]').length).toBeGreaterThanOrEqual(3);
-      // Only the prompt cut follows the held edge; sticky layout still places the card.
+      // The scoped cut is sticky; no scroll-sampled clip inset is written on the row.
       const marks = () => [...rows.get('A')!.attributes].map(attribute => attribute.name).filter(name => name.startsWith('data-pinned'));
-      expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-clip-top')).toBe('-48px');
+      expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-clip-top')).toBe('');
       expect(marks()).toEqual([]);
       scrollTo(200);
-      expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-clip-top')).toBe('110px');
+      expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-clip-top')).toBe('');
       expect(marks()).toEqual([]);
-      expect(cuts.some(rule => rows.get('A')!.matches(rule.selectorText))).toBe(true);
+      expect(cuts.some(rule => rows.get('A')!.querySelector('.tb-chat-pinned-source-cut')!.matches(rule.selectorText))).toBe(true);
       scrollTo(500);
       expect(seen('A')).toBe(true);
       assertTranscriptOpen();
       scrollTo(0);
       expect(seen('A')).toBe(false);
-      expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-clip-top')).toBe('-48px');
+      expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-clip-top')).toBe('');
       assertTranscriptOpen();
     } finally {
       style.remove();

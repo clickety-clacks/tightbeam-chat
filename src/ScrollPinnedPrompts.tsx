@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { cardWindow, currentTurn, pinEase, railRest, type Edges } from './pinnedPromptLayout';
 
@@ -16,9 +16,9 @@ import { cardWindow, currentTurn, pinEase, railRest, type Edges } from './pinned
  *
  * The rail and box are children of the prompt's own row. Their left edge, width and top
  * are the row's by layout, and a later prompt's row paints over an earlier prompt's box.
- * The prompt is never copied or moved. It shrinks by scrolling under the pin line, where
- * style.css clips only this prompt row and its rail, so the
- * shrinking prompt's top edge stays there and cannot move. That edge keeps the bubble's
+ * The prompt is never copied. Its original source is fixed to its transformed row inside
+ * a sticky clipping ancestor; the source scrolls with the row while that ancestor holds
+ * its rounded cut at the pin line. The summary is outside the source cut. That edge keeps the bubble's
  * round corners because the row's surface, border and shadow are painted by layers in the
  * rail that the browser holds at the pin line, as it holds the box; outside the corners
  * nothing is painted at all. Over its last stretch the prompt's own text fades out and then
@@ -29,6 +29,14 @@ import { cardWindow, currentTurn, pinEase, railRest, type Edges } from './pinned
  * where the pin line is. On scroll it sets one number per prompt, how far its text has
  * eased into its summary (`pinEase`); the stylesheet does the rest.
  */
+
+/** Keep the original React-owned source in one accessible tree, also when pinned. */
+export function PinnedPromptSource({ children, enabled = true }: { children: ReactNode; enabled?: boolean }) {
+  if (!enabled) return <>{children}</>;
+  return <div className="tb-chat-pinned-source-rail"><div className="tb-chat-pinned-source-cut">
+    <div className="tb-chat-pinned-source">{children}</div>
+  </div></div>;
+}
 
 export interface ScrollPinnedPrompt {
   readonly identity: string;
@@ -133,8 +141,9 @@ export function fillPinnedSummary(element: HTMLElement, text: string, images: nu
 /** The row's look, as its summary left it, is put back. */
 function restoreRow(elements: CardElements): void {
   elements.row?.style.removeProperty('--tb-chat-pin-ease');
-  elements.row?.style.removeProperty('--tb-chat-pin-clip-top');
-  elements.row?.style.removeProperty('--tb-chat-pin-clip-rest');
+  for (const property of ['width', 'height', 'padding', 'rest', 'card-height', 'radius', 'border-block', 'border-inline']) {
+    elements.row?.style.removeProperty(`--tb-chat-source-${property}`);
+  }
   elements.row?.removeAttribute('data-pinned-prompt');
   elements.row = undefined;
   elements.ease = undefined;
@@ -194,6 +203,7 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
   /** Prompts that are laid out, in transcript order. Rebuilt on layout changes. */
   const laid = useRef<readonly Laid[]>([]);
   const scheduleMeasure = useRef<() => void>(() => {});
+  const sourceObserver = useRef<ResizeObserver | undefined>(undefined);
 
   /** Layout changes only: the pin line, the line cap, each rail's reach and each card's text. */
   const measure = useCallback(() => {
@@ -212,6 +222,28 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     if (!box.hasAttribute('data-pinned-prompts')) box.setAttribute('data-pinned-prompts', '');
     const cap = box.clientWidth <= NARROW_SUMMARY_WIDTH ? '1' : '2';
     if (box.style.getPropertyValue('--tb-chat-pin-lines') !== cap) box.style.setProperty('--tb-chat-pin-lines', cap);
+
+    // Measure sources in their natural flow before fixing them to their row. This runs
+    // only on layout changes, never in the scroll handler. It preserves fit-content width
+    // and height as text, fonts, attachments or the pane width change.
+    for (const prompt of promptsRef.current) {
+      const row = getRow(prompt.scrollKey);
+      const source = row?.querySelector<HTMLElement>(':scope > .tb-chat-pinned-source-rail .tb-chat-pinned-source');
+      if (!row || !source) continue;
+      if (row.querySelector(':scope > .tb-chat-pinned-rail')) {
+        row.setAttribute('data-pin-measuring', '');
+        const bounds = row.getBoundingClientRect();
+        const style = getComputedStyle(row);
+        row.style.setProperty('--tb-chat-source-width', `${bounds.width}px`);
+        row.style.setProperty('--tb-chat-source-height', `${bounds.height}px`);
+        row.style.setProperty('--tb-chat-source-padding', `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`);
+        row.style.setProperty('--tb-chat-source-radius', `${style.borderTopLeftRadius} ${style.borderTopRightRadius} 0px 0px`);
+        row.style.setProperty('--tb-chat-source-border-block', style.borderTopWidth);
+        row.style.setProperty('--tb-chat-source-border-inline', style.borderLeftWidth);
+        row.removeAttribute('data-pin-measuring');
+      }
+      sourceObserver.current?.observe(source);
+    }
 
     // Prompts are in transcript order; a row that is not laid out, or not yet in its place,
     // is left out rather than allowed to break that order.
@@ -243,13 +275,14 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
         restoreRow(elements);
         elements.row = target.row;
       }
-      target.row.style.setProperty('--tb-chat-pin-clip-rest', rest);
+      target.row.style.setProperty('--tb-chat-source-rest', rest);
       const text = entries[index].prompt.text;
       const filled = `${promptImages(target.row)}\u0000${text}`;
       if (elements.text && elements.filled !== filled) {
         fillPinnedSummary(elements.text, text, promptImages(target.row));
         elements.filled = filled;
       }
+      target.row.style.setProperty('--tb-chat-source-card-height', `${elements.card.getBoundingClientRect().height}px`);
       for (const row of next ? [target.row, next] : [target.row]) {
         for (const animation of row.getAnimations?.() ?? []) {
           // An arrival slide moves the row while it plays; measure again once it settles.
@@ -281,10 +314,6 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       if (!elements || !card || elements.row !== target.row) continue;
       const prompt = target.row.getBoundingClientRect();
       const box = card.getBoundingClientRect();
-      // Clip only this prompt, including its rail, at the sticky box's actual top.
-      // Other messages remain free to scroll behind the floating host controls.
-      const held = box.top - prompt.top;
-      target.row.style.setProperty('--tb-chat-pin-clip-top', held > .5 ? `${held}px` : '-48px');
       const ease = Math.round(pinEase(prompt, box) * 1000) / 1000;
       if (elements.ease === ease) continue;
       if (ease > 0) target.row.style.setProperty('--tb-chat-pin-ease', String(ease));
@@ -405,6 +434,11 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
       if (frame) { cancelAnimationFrame(frame); frame = 0; }
       refresh();
     });
+    sourceObserver.current = observer;
+    for (const prompt of promptsRef.current) {
+      const source = getRow(prompt.scrollKey)?.querySelector('.tb-chat-pinned-source');
+      if (source) observer?.observe(source);
+    }
     observer?.observe(box);
     if (box.firstElementChild) observer?.observe(box.firstElementChild);
     window.addEventListener('resize', schedule);
@@ -412,11 +446,12 @@ export const ScrollPinnedPrompts = forwardRef<ScrollPinnedPromptsHandle, Props>(
     return () => {
       box.removeEventListener('scroll', onScroll);
       observer?.disconnect();
+      sourceObserver.current = undefined;
       window.removeEventListener('resize', schedule);
       if (frame) cancelAnimationFrame(frame);
       scheduleMeasure.current = () => {};
     };
-  }, [refresh, showPinned, viewport, wantedTargets]);
+  }, [getRow, refresh, showPinned, viewport, wantedTargets]);
 
   // The pin line and line cap written on the transcript go only when this goes.
   useEffect(() => {

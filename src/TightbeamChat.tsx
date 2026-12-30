@@ -18,7 +18,7 @@ import type { RoleModelChoice, SessionControlRequest, SessionControlResult, Sess
   SessionModelChoiceTransport } from './types';
 import { projectMessages, type HumanMember } from './messageVisibility';
 import { ActivitySummaryProvider, useActivitySummary } from './ActivitySummaryView';
-import { ScrollPinnedPrompts, type ScrollPinnedPrompt, type ScrollPinnedPromptsHandle } from './ScrollPinnedPrompts';
+import { PinnedPromptSource, ScrollPinnedPrompts, type ScrollPinnedPrompt, type ScrollPinnedPromptsHandle } from './ScrollPinnedPrompts';
 import { PromptClamp } from './PromptClamp';
 import type { SummaryAnswer, ActivitySummaryTransport } from './activitySummaries';
 import { buildActivityTrail, type ActivityFold, type ActivityLine, type ActivityOverflow, type MessageActivityItem } from './activityTrail';
@@ -1334,6 +1334,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
     className={`tb-chat-bubble tb-chat-bubble-${bubble.side}`} data-record-key={bubble.key} data-scroll-key={scrollKey}
     data-message-state={failureReason ? 'failed' : undefined}
     aria-label={`Message from ${formatVisibleIds(bubble.sender || sourceLabel(bubble.side, agentName))}${failureReason ? '. Message failed. Open Details for the reason.' : ''}`}>
+    <PinnedPromptSource enabled={bubble.side === 'human'}>
     <div className="tb-chat-bubble-body">
       <TranscriptRenderBoundary resetKey={record.rowVersion} onRecovered={reconcileLayout}
         onRetry={onRetryRender} fallback={retry => <TranscriptRenderFailure scope="message"
@@ -1364,6 +1365,7 @@ const RecordRow = memo(function RecordRow({ bubble, renderMessage, agentName, re
       <MessageThumbs thumb={thumb} disabled={thumbsDisabled} onThumb={answer => onThumb(bubble, answer)} />
       <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
     </div> : <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>}
+    </PinnedPromptSource>
   </article>;
 }, (previous, next) => {
   const before = previous.bubble;
@@ -4405,6 +4407,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           data-record-key={targetKey} data-scroll-key={targetKey}
           aria-label={formatVisibleIds(announcement)}
           data-send-state={send.reconciled ? 'solid' : refused ? 'refused' : timedOut ? 'timed-out' : uncertain ? 'uncertain' : 'ghosted'}>
+          <PinnedPromptSource>
           <div className="tb-chat-bubble-body"><OwnMessageContext.Provider value={true}>
             {thumbReply ? <ThumbReplyBody reply={thumbReply} /> : clampOwnPrompts ? <PromptClamp conversation={send.sessionKey} identity={`send:${sendIdentity(send)}`}
               beforeExpand={reading.preserveVisiblePosition}><MarkdownBody content={stripProvenanceMarkup(send.content)} /></PromptClamp>
@@ -4439,6 +4442,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
             {send.queued && !refused && !uncertain && <span className="tb-chat-waiting" role="status">Queued</span>}
             <time className="tb-chat-time" dateTime={time.dateTime}>{time.text}</time>
           </div>
+          </PinnedPromptSource>
         </article>;
   }, [stoppedAfter, state.provenance, state.canceledTurnWarnings, decisions, state.workItems, activityPlan.toolItems, expandedActivityRuns, expandedToolCalls, toggleActivityRun, setToolCallExpanded,
     revealingActivityItems, finishActivityReveal, reading.registerRow, reading.preserveVisiblePosition,
