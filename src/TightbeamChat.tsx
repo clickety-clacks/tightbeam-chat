@@ -2904,6 +2904,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   recoverySnapshot: ChatRecoverySnapshot;
 }) {
   const state = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot);
+  const onWebLinkClick = useContext(WebLinkClickContext);
   const decisions = useDecisionRequests(decisionRequests, state.sessionKey);
   const [pendingSendClock, setPendingSendClock] = useState(() => Date.now());
   const nextPendingSendDeadline = useMemo(() => {
@@ -4557,7 +4558,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           {row.raiserSessionKey !== state.sessionKey && row.agentName && <span className="tb-chat-work-pill-state">{row.agentName}</span>}</span>
       </button>)}
       openId={workItemOpen ? openedWorkItem?.id : undefined} openStep={openedWorkItem?.step} onOpen={openWorkItem} onClose={closeWorkItem}
-      onSearch={openWorkItemSearch}
+      onSearch={openWorkItemSearch} onWebLinkClick={onWebLinkClick}
       mentioned={mentionedWorkItemIds}
       onInsert={!host.composerHidden || (host.draftInsertRequested && host.ready) ? insertWorkItemId : undefined} />}
     {runtime.workItemPills && workItemSearch && overlay === null && <WorkItemSearch pills={runtime.workItemPills.pills}
