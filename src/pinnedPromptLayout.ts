@@ -1,5 +1,5 @@
 /**
- * The pinned-prompt model (wi_181ae343, redesigned on wi_df0d8962).
+ * The pinned-prompt model.
  *
  * What the reader sees: a prompt reaching the top shrinks, its text scrolling with it; over
  * its last stretch its text gives way to its summary; it stops as the summary; and the next

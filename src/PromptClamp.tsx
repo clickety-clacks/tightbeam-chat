@@ -2,7 +2,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, type FocusEvent,
 
 /**
  * The reader's own sent prompt, shown at most ten lines tall in the conversation, with a
- * button that reveals the rest in place (wi_ef2dbd5b). There is no collapse.
+ * button that reveals the rest in place. There is no collapse.
  *
  * The full text stays in the page, clipped only visually, so copy, find-in-page and selection
  * still see all of it. "Ten lines" is ten rendered lines of text at the current width: wrapped
