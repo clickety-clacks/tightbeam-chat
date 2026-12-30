@@ -5,6 +5,10 @@
       {
         "title": "Short work item IDs in a message open the viewer",
         "description": "Tapping a short work item ID in a message now opens that work item in the viewer using its full ID, without touching your clipboard. The Copy ID button on a work item own page still copies it and shows Copied."
+      },
+      {
+        "title": "Conversation scrolls behind the top buttons",
+        "description": "The conversation now scrolls behind the buttons at the top of the screen instead of stopping below them, and the pinned prompt stays fixed at its edge while you scroll."
       }
     ],
     "compatibleTightbeam": [
