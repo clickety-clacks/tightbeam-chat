@@ -3,8 +3,8 @@ import { createPortal, flushSync } from 'react-dom';
 import { cardWindow, currentTurn, pinEase, railRest, type Edges } from './pinnedPromptLayout';
 
 /**
- * Pinned user prompts (wi_181ae343, behind the CHAT_SCROLL_PINNED_PROMPTS flag), on the
- * model in `pinnedPromptLayout` (wi_df0d8962).
+ * Pinned user prompts (behind the CHAT_SCROLL_PINNED_PROMPTS flag), on the
+ * model in `pinnedPromptLayout`.
  *
  * Each prompt near the pin line gets a summary box: its text in smaller type, clamped to
  * the line cap in style.css. The box is `position: sticky` inside a rail that starts at the
