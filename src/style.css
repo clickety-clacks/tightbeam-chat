@@ -63,8 +63,8 @@ body {
   overflow-y: auto;
   /* Follow the visible viewport each keyboard frame so the latest message moves with it. */
   max-height: calc(100% - var(--tb-chat-keyboard-inset, 0px));
-  /* Named so a pinned prompt's sticky inset can be measured from the same edge. A transcript
-     that pins prompts is cut at the pin line, so its first row starts no higher than that line. */
+  /* Named so a pinned prompt's sticky inset can be measured from the same edge. Initial
+     content clears the pin line; scrolling messages may pass above it to the viewport top. */
   --tb-chat-viewport-padding-top: calc(max(clamp(1rem, 3.5vw, 2rem), var(--tb-chat-safe-area-top), var(--tb-chat-pin-line, 0px)) + var(--tb-chat-anchor-space, 0px));
   padding: var(--tb-chat-viewport-padding-top) var(--tb-chat-viewport-inline-padding)
     calc(var(--tb-chat-composer-reserved-height) + 4.5rem + var(--tb-chat-bottom-safe-area));
@@ -220,13 +220,53 @@ body {
   border-image: linear-gradient(transparent, transparent) 1;
   box-shadow: none;
 }
+/* These wrappers are inert outside active pinning, including narrow panes. */
+.tb-chat-pinned-source-rail,
+.tb-chat-pinned-source-cut,
+.tb-chat-pinned-source { display: contents; }
+/* The transformed row anchors its fixed source outside the sticky cut's coordinate
+   system. The source scrolls with the row while the browser holds the cut and summary
+   at the same line. No clip geometry is sampled or animated on scroll. */
+.tb-chat-bubble:has(> .tb-chat-pinned-rail):not([data-pin-measuring]) {
+  transform: translateZ(0);
+  box-sizing: border-box;
+  width: var(--tb-chat-source-width);
+  height: var(--tb-chat-source-height);
+}
+.tb-chat-bubble:has(> .tb-chat-pinned-rail):not([data-pin-measuring]) > .tb-chat-pinned-source-rail {
+  display: block;
+  position: absolute;
+  top: calc(0px - var(--tb-chat-source-border-block, 1px));
+  right: calc(0px - var(--tb-chat-source-border-inline, 1px));
+  left: calc(0px - var(--tb-chat-source-border-inline, 1px));
+  height: calc(100% + 2 * var(--tb-chat-source-border-block, 1px) + var(--tb-chat-source-rest, 0px));
+  pointer-events: none;
+}
+.tb-chat-bubble:has(> .tb-chat-pinned-rail):not([data-pin-measuring]) .tb-chat-pinned-source-cut {
+  display: block;
+  position: sticky;
+  top: calc(var(--tb-chat-pin-line, 10px) - var(--tb-chat-viewport-padding-top, 0px));
+  height: var(--tb-chat-source-card-height);
+  /* Include the complete source below the stationary rounded upper edge. */
+  clip-path: inset(0 0 calc(-1 * var(--tb-chat-source-height)) round var(--tb-chat-source-radius, 28px 28px 0 0));
+}
+.tb-chat-bubble:has(> .tb-chat-pinned-rail):not([data-pin-measuring]) .tb-chat-pinned-source {
+  display: block;
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--tb-chat-source-padding);
+  pointer-events: auto;
+}
 /* The prompt's own content gives way to its summary over the last stretch of its shrink, one
    after the other: its content goes out over the first half of the ease and the summary comes
    in over the second (below), so the two are never drawn over each other. */
-.tb-chat-bubble:has(> .tb-chat-pinned-rail) > :not(.tb-chat-pinned-rail) {
+.tb-chat-bubble:has(> .tb-chat-pinned-rail) .tb-chat-pinned-source {
   opacity: clamp(0, calc(1 - 2 * var(--tb-chat-pin-ease, 0)), 1);
 }
-.tb-chat-bubble[data-pinned-prompt] > :not(.tb-chat-pinned-rail) { pointer-events: none; }
+.tb-chat-bubble[data-pinned-prompt]:has(> .tb-chat-pinned-rail):not([data-pin-measuring]) .tb-chat-pinned-source { pointer-events: none; }
 /* Once pinned, the box is the prompt. The prompt's own surface, border and shadow, which
    still run off the top of the transcript, are not drawn, so the box is a whole bubble for
    as long as it rests there. Set by the same attribute, in the same frame, as the box
@@ -241,10 +281,6 @@ body {
 .tb-chat-pinned-rail { display: none; }
 @supports selector(:has(*)) {
   .tb-chat-pinned-rail { display: block; }
-  /* The top edge, locked. The transcript itself is cut at the pin line, so every message, a
-     shrinking prompt included, leaves under exactly that line. The cut is one static shape
-     for the whole transcript: nothing follows the scroll, so the edge cannot move or wobble. */
-  .tb-chat-viewport[data-pinned-prompts] { clip-path: inset(var(--tb-chat-pin-line, 0px) 0 0 0); }
   /* A prompt hands its shadow to its rail's layers when it gets a rail and takes it back
      when the rail goes. That handover is not a change to fade. */
   .tb-chat-viewport[data-pinned-prompts] .tb-chat-bubble-human { transition-property: background, color, border-color; }

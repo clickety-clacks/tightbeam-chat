@@ -2816,12 +2816,12 @@ describe('conversation reading position', () => {
   it.each([false, true])('ends a person\'s message with one sender-and-time line (pinned prompts=%s)', pinned => {
     const { box } = setup(initialRows, undefined, pinned);
     const prompt = box.querySelector<HTMLElement>('[data-scroll-key="message-3"]')!;
-    expect(prompt.lastElementChild?.className).toBe('tb-chat-bubble-meta');
+    expect(prompt.querySelector('.tb-chat-pinned-source')!.lastElementChild?.className).toBe('tb-chat-bubble-meta');
     expect(prompt.querySelector(':scope > .tb-chat-bubble-sender')).toBeNull();
     if (pinned) {
       // A prompt with a card still ends its own content with that line; the card adds none.
       const card = pinSomePrompt(box);
-      const own = [...card.closest('article')!.children].filter(child => !child.classList.contains('tb-chat-pinned-rail'));
+      const own = [...card.closest('article')!.querySelector('.tb-chat-pinned-source')!.children];
       expect(own.at(-1)?.className).toBe('tb-chat-bubble-meta');
       expect(card.querySelector('.tb-chat-bubble-meta, .tb-chat-bubble-sender, .tb-chat-time')).toBeNull();
     }

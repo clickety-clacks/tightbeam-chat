@@ -1,8 +1,11 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createRef } from 'react';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PUSH_GAP, stickyCardTop } from '../src/pinnedPromptLayout';
 import { ScrollPinnedPrompts, type ScrollPinnedPrompt, type ScrollPinnedPromptsHandle } from '../src/ScrollPinnedPrompts';
+
+const chatStyles = readFileSync('src/style.css', 'utf8');
 
 // A transcript laid out by hand: the viewport is 600px tall at the top of the page and the
 // pin line is 10px below it. jsdom lays nothing out, so the test stands in for the browser:
@@ -47,7 +50,16 @@ function addRow(key: string): HTMLElement {
   const body = document.createElement('div');
   body.className = 'tb-chat-bubble-body';
   body.textContent = `Bubble ${key}`;
-  row.append(body);
+  const sourceRail = document.createElement('div');
+  sourceRail.className = 'tb-chat-pinned-source-rail';
+  const cut = document.createElement('div');
+  cut.className = 'tb-chat-pinned-source-cut';
+  const source = document.createElement('div');
+  source.className = 'tb-chat-pinned-source';
+  source.append(body);
+  cut.append(source);
+  sourceRail.append(cut);
+  row.append(sourceRail);
   rows.set(key, row);
   return row;
 }
@@ -247,23 +259,60 @@ describe('pinned prompt cards', () => {
     expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-ease')).toBe('');
   });
 
-  it('marks the transcript for its one fixed cut and gives a prompt its layers, placing nothing itself', () => {
-    mount();
-    // The stylesheet cuts a marked transcript at the pin line. Script only marks it and names the line.
-    expect(viewport.hasAttribute('data-pinned-prompts')).toBe(true);
-    expect(viewport.style.getPropertyValue('--tb-chat-pin-line')).toBe('10px');
-    // Under the box in the rail: the layers that paint the row's surface, then its border and shadow.
-    const rail = cardFor('A')!.parentElement!;
-    expect([...rail.children].map(child => child.className)).toEqual([
-      'tb-chat-pinned-surface', 'tb-chat-pinned-outline', 'tb-chat-pinned-outline-end', 'tb-chat-pinned-card']);
-    expect(rail.querySelectorAll('[aria-hidden="true"]').length).toBeGreaterThanOrEqual(3);
-    // Nothing on the row places, clips, marks or moves it: at rest, or held under the cut.
-    const marks = () => [...rows.get('A')!.attributes].map(attribute => attribute.name).filter(name => name.startsWith('data-pinned'));
-    expect(rows.get('A')!.style.length).toBe(0);
-    expect(marks()).toEqual([]);
-    scrollTo(200);
-    expect(rows.get('A')!.style.length).toBe(0);
-    expect(marks()).toEqual([]);
+  it.each([400, 540, 800, 1114])('keeps the %ipx transcript open above the pin line while prompts pin and unpin', width => {
+    paneWidth = width;
+    // Inspect the shipped stylesheet as well as the DOM: jsdom cannot paint clipping
+    // and does not evaluate @supports. Walk its rules, including the :has support
+    // block used by browsers, so restoring a viewport-wide cut fails this journey.
+    const style = document.createElement('style');
+    style.textContent = chatStyles;
+    document.head.append(style);
+    const clippingRules = (rules: CSSRuleList): CSSStyleRule[] => Array.from(rules).flatMap(rule => {
+      if ('selectorText' in rule) {
+        const styled = rule as CSSStyleRule;
+        return styled.style.getPropertyValue('clip-path') ? [styled] : [];
+      }
+      return 'cssRules' in rule ? clippingRules((rule as CSSGroupingRule).cssRules) : [];
+    });
+    const cuts = clippingRules(style.sheet!.cssRules);
+    const reply = document.createElement('article');
+    reply.className = 'tb-chat-bubble tb-chat-bubble-assistant';
+    reply.textContent = 'Reply scrolling behind the floating controls';
+    rows.get('A')!.after(reply);
+    const assertTranscriptOpen = () => {
+      for (const element of [viewport, viewport.firstElementChild!, reply]) {
+        expect(cuts.filter(rule => element.matches(rule.selectorText)).map(rule => rule.selectorText)).toEqual([]);
+      }
+    };
+    try {
+      mount();
+      assertTranscriptOpen();
+      // The viewport supplies the pin line without clipping unrelated messages.
+      expect(viewport.hasAttribute('data-pinned-prompts')).toBe(true);
+      expect(viewport.style.getPropertyValue('--tb-chat-pin-line')).toBe('10px');
+      // Under the box in the rail: the layers that paint the row's surface, then its border and shadow.
+      const rail = cardFor('A')!.parentElement!;
+      expect([...rail.children].map(child => child.className)).toEqual([
+        'tb-chat-pinned-surface', 'tb-chat-pinned-outline', 'tb-chat-pinned-outline-end', 'tb-chat-pinned-card']);
+      expect(rail.querySelectorAll('[aria-hidden="true"]').length).toBeGreaterThanOrEqual(3);
+      // The scoped cut is sticky; no scroll-sampled clip inset is written on the row.
+      const marks = () => [...rows.get('A')!.attributes].map(attribute => attribute.name).filter(name => name.startsWith('data-pinned'));
+      expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-clip-top')).toBe('');
+      expect(marks()).toEqual([]);
+      scrollTo(200);
+      expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-clip-top')).toBe('');
+      expect(marks()).toEqual([]);
+      expect(cuts.some(rule => rows.get('A')!.querySelector('.tb-chat-pinned-source-cut')!.matches(rule.selectorText))).toBe(true);
+      scrollTo(500);
+      expect(seen('A')).toBe(true);
+      assertTranscriptOpen();
+      scrollTo(0);
+      expect(seen('A')).toBe(false);
+      expect(rows.get('A')!.style.getPropertyValue('--tb-chat-pin-clip-top')).toBe('');
+      assertTranscriptOpen();
+    } finally {
+      style.remove();
+    }
   });
 
   it('hands off from one prompt to the next with the push gap, and back', () => {
