@@ -390,7 +390,7 @@ function planSessions(plan: WorkItemPlan | undefined): readonly string[] {
  * Everything here is read only because the reader opened this one item, or because a notice
  * named a record it shows.
  */
-export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, focusStep, standalone = false }: {
+export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, onWebLinkClick, focusStep, standalone = false }: {
   readonly id: string;
   readonly pills: WorkItemPills;
   readonly transport: SheetReads;
@@ -398,6 +398,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
   /** Absent on the standalone page, which has nothing to return to. */
   readonly onClose?: () => void;
   readonly onInsert?: (id: string) => boolean;
+  readonly onWebLinkClick?: (url: URL) => boolean;
   /** A plan step to open the viewer at. */
   readonly focusStep?: string;
   readonly standalone?: boolean;
@@ -573,7 +574,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
       if (event.defaultPrevented) return;
       if (event.key === 'Escape') { event.preventDefault(); onClose(); return; }
       if (event.key !== 'Tab' || !sheet.current) return;
-      const stops = [...sheet.current.querySelectorAll<HTMLElement>('button, [tabindex="0"]')];
+      const stops = [...sheet.current.querySelectorAll<HTMLElement>('button, a[href], [tabindex="0"]')];
       const index = stops.indexOf(document.activeElement as HTMLElement);
       const next = stops[(index + (event.shiftKey ? -1 : 1) + stops.length) % stops.length];
       event.preventDefault();
@@ -672,13 +673,17 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
           <div className="tb-chat-work-sheet-meta">
             <span className="tb-chat-work-chip" data-state={shown}><Icon name={shown} />
               {stateText(shown, pill?.stale === true && !data, item)}</span>
-            {canUseId && <>
+            {canUseId && (standalone ? <>
               <button type="button" className="tb-chat-work-id-caption"
                 onClick={() => { void copyId(); }}>
                 {copied ? <><Icon name="done" /> Copied</> : <>{shortId} · Copy ID</>}
               </button>
               <span className="tb-chat-sr-only" role="status">{copied ? 'Copied' : ''}</span>
-            </>}
+            </> : <a className="tb-chat-work-id-caption" href={`/work-items/${encodeURIComponent(id)}`}
+              target="_blank" rel="noreferrer noopener" onClick={onWebLinkClick ? (event) => {
+                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                if (onWebLinkClick(new URL(event.currentTarget.href))) event.preventDefault();
+              } : undefined}>{shortId}</a>)}
           </div>
           <h2 id={titleId}>{item ? plain(item.title) : 'Work item'}</h2>
           {canUseId && onInsert && <button type="button" className="tb-chat-work-id-action" onClick={() => {
@@ -726,7 +731,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
 }
 
 /** Strip and sheet together, for one opened conversation. */
-export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, openStep, onOpen, onClose, onInsert, mentioned, decisions, decisionCount, onSearch }: {
+export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, openStep, onOpen, onClose, onInsert, mentioned, decisions, decisionCount, onSearch, onWebLinkClick }: {
   readonly decisions?: ReactNode;
   readonly decisionCount?: number;
   readonly pills: WorkItemPills;
@@ -741,6 +746,7 @@ export function WorkItems({ pills, transport, folded, fetchFailed, onShown, open
   readonly onOpen: (id: string, trigger: HTMLElement) => void;
   readonly onClose: () => void;
   readonly onInsert?: (id: string) => boolean;
+  readonly onWebLinkClick?: (url: URL) => boolean;
   /** Open work item search; its button sits beyond the leftmost pill. */
   readonly onSearch?: (trigger: HTMLElement) => void;
 }) {
@@ -748,6 +754,6 @@ export function WorkItems({ pills, transport, folded, fetchFailed, onShown, open
   return <>
     <WorkItemStrip decisions={decisions} decisionCount={decisionCount} pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} mentioned={mentioned} onSearch={onSearch} />
     {openId !== undefined && <WorkItemSheet key={`${openId}\n${openStep ?? ''}`} id={openId} pills={pills} transport={transport}
-      names={names} onClose={onClose} onInsert={onInsert} focusStep={openStep} />}
+      names={names} onClose={onClose} onInsert={onInsert} onWebLinkClick={onWebLinkClick} focusStep={openStep} />}
   </>;
 }

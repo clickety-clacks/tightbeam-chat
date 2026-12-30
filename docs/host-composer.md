@@ -311,14 +311,14 @@ One event per link, once for each finished agent message, loaded history include
 
 ### Web links in an embedding page
 
-A page that embeds the Chat component itself, rather than through `window.__TIGHTBEAM_CHAT_HOST__`, can take clicks on web links in messages with the `onWebLinkClick` prop:
+A page that embeds the Chat component itself, rather than through `window.__TIGHTBEAM_CHAT_HOST__`, can take clicks on web links in messages and on the embedded work item sheet’s short-ID viewer link with the `onWebLinkClick` prop:
 
 ```tsx
 <TightbeamChat sessionKey={key} adapter={adapter}
   onWebLinkClick={url => { if (!mine(url)) return false; show(url); return true; }} />
 ```
 
-Chat calls it for each plain click (primary button, no modifier key) on a web link in a message, with the link's address resolved against the page. Returning `true` takes the click and Chat stops the browser from opening the link; returning `false` leaves it to open in a new tab as usual. Modified and middle clicks, `tuner://` links and work-item links never reach it. Without the prop nothing changes. Tuner on the web (`examples/tuner`) uses it to switch conversations in place when a message links to the same Chat's `/tuner?session=…`.
+Chat calls it for each plain click (primary button, no modifier key) on a web link in a message or on the embedded work item sheet’s short-ID viewer link, with the link's address resolved against the page. Returning `true` takes the click and Chat stops the browser from opening the link; returning `false` leaves it to open in a new tab as usual. Modified and middle clicks, `tuner://` links, and work-item ID links that open the embedded sheet never reach it. The embedded sheet’s short-ID link to `/work-items/<full ID>` does reach it. Without the prop nothing changes. Tuner on the web (`examples/tuner`) uses it to switch conversations in place when a message links to the same Chat's `/tuner?session=…`.
 
 ## Agent model
 

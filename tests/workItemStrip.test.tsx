@@ -619,7 +619,7 @@ describe('the sheet', () => {
       expect(label.nextElementSibling?.querySelector('b')?.textContent).toBe(clockText(run.wakeDueAt, Date.now()));
       expect(within(dialog).queryByText('No reason given')).toBeNull();
       expect(within(dialog).queryByText(/Can’t tell what comes next|waiting for another agent|Tightbeam does not let Chat read/)).toBeNull();
-      expect(within(dialog).queryByRole('link')).toBeNull();
+      expect(within(dialog).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([`/work-items/${uuid(1)}`]);
       expect(dialog.querySelector('.tb-chat-work-why')?.textContent).toBe(waitReason);
       expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 1, wait: 1, name: 1 });
       expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Close work item' }));
@@ -658,7 +658,7 @@ describe('the sheet', () => {
     expect(within(dialog).getByText('Waiting', { exact: true })).toBeTruthy();
     expect(within(dialog).queryByText('Packaging reminder for other work.')).toBeNull();
     expect(within(dialog).queryByText('Next check')).toBeNull();
-    expect(within(dialog).queryByRole('link')).toBeNull();
+    expect(within(dialog).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([`/work-items/${uuid(1)}`]);
     expect(dialog.querySelectorAll('.tb-chat-work-chain > li')).toHaveLength(1);
     expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 3, wait: 2, name: 2, item: 1 });
   });
@@ -700,7 +700,7 @@ describe('the sheet', () => {
       const dialog = screen.getByRole('dialog', { name: item.title });
       expect(within(dialog).getByText('No direct assignment', { exact: true })).toBeTruthy();
       expect(await within(dialog).findByText('Work tracked on a separate item doesn’t affect this status.')).toBeTruthy();
-      expect(within(dialog).queryByRole('link')).toBeNull();
+      expect(within(dialog).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([`/work-items/${item.id}`]);
       expect(within(dialog).queryByText(delivery.title)).toBeNull();
       expect(run.counts).toEqual({ page: 1, cards: index + 1, questions: index + 1 });
       fireEvent.keyDown(document, { key: 'Escape' });
@@ -954,7 +954,7 @@ describe('the sheet', () => {
     expect(scroll.contains(within(dialog).getByRole('heading', { level: 2 }))).toBe(true);
     expect(scroll.contains(detail)).toBe(true);
     fireEvent.keyDown(scroll, { key: 'Tab' });
-    const caption = within(dialog).getByRole('button', { name: 'wi_0000 · Copy ID' });
+    const caption = within(dialog).getByRole('link', { name: 'wi_0000' });
     expect(document.activeElement).toBe(caption);
     fireEvent.keyDown(caption, { key: 'Tab' });
     const insert = within(dialog).getByRole('button', { name: 'Insert work item ID' });
@@ -1159,43 +1159,28 @@ describe('work item IDs in messages and the composer', () => {
     expect(run.counts).toEqual({ page: 1 });
   });
 
-  it.each([true, false])('copies from the short caption and only announces success (%s)', async succeeds => {
+  it('links the short caption without copying or changing the draft', async () => {
     const run = chat([summary(1, { state: 'closed', holders: [] })]);
     const composer = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: /Message to/ });
     fireEvent.change(composer, { target: { value: 'Keep my draft' } });
     fireEvent.click((await pills())[0]);
     const dialog = await screen.findByRole('dialog');
-    const caption = within(dialog).getByRole('button', { name: 'wi_0000 · Copy ID' });
-    const status = within(dialog).getByRole('status');
-    const writeText = vi.fn(async () => {
-      if (!succeeds) throw new Error('Clipboard access denied');
-    });
+    const caption = within(dialog).getByRole('link', { name: 'wi_0000' });
+    const writeText = vi.fn();
     const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    vi.useFakeTimers();
     try {
-      expect(caption.textContent).toBe('wi_0000 · Copy ID');
-      await act(async () => { fireEvent.click(caption); });
-      expect(writeText).toHaveBeenCalledExactlyOnceWith(id);
-      if (succeeds) {
-        expect(status.textContent).toBe('Copied');
-        expect(caption.textContent?.trim()).toBe('Copied');
-        expect(caption.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
-        act(() => { vi.advanceTimersByTime(1_499); });
-        expect(status.textContent).toBe('Copied');
-        act(() => { vi.advanceTimersByTime(1); });
-        expect(status.textContent).toBe('');
-        expect(caption.textContent).toBe('wi_0000 · Copy ID');
-      } else {
-        expect(status.textContent).toBe('');
-        expect(caption.textContent).toBe('wi_0000 · Copy ID');
-        expect(within(dialog).getByText(id).tagName).toBe('CODE');
-      }
+      expect(caption.getAttribute('href')).toBe(`/work-items/${id}`);
+      expect(caption.getAttribute('target')).toBe('_blank');
+      // Prevent jsdom's unsupported navigation while allowing React's handler to run.
+      caption.addEventListener('click', event => event.preventDefault(), { once: true });
+      fireEvent.click(caption);
+      expect(writeText).not.toHaveBeenCalled();
+      expect(within(dialog).queryByRole('button', { name: /Copy ID/ })).toBeNull();
       expect(composer.value).toBe('Keep my draft');
       expect(run.counts).toEqual({ page: 1 });
       expect(run.send).not.toHaveBeenCalled();
     } finally {
-      vi.useRealTimers();
       if (original) Object.defineProperty(navigator, 'clipboard', original);
       else Reflect.deleteProperty(navigator, 'clipboard');
     }
@@ -1212,7 +1197,7 @@ describe('work item IDs in messages and the composer', () => {
     expect(screen.queryByRole('textbox', { name: /Message to/ })).toBeNull();
     fireEvent.click((await pills())[0]);
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByRole('button', { name: 'wi_0000 · Copy ID' })).toBeTruthy();
+    expect(within(dialog).getByRole('link', { name: 'wi_0000' })).toBeTruthy();
     if (supportsInsert) {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Insert work item ID' }));
       const ready = events.find(event => event.event === 'ready')!;
