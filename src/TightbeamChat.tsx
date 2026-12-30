@@ -99,7 +99,7 @@ export interface TightbeamChatProps {
    */
   readonly releaseNotesPlatform?: ReleaseNotesPlatform;
   /**
-   * Offered each plain click (primary button, no modifier key) on a web link in a message, with the
+   * Offered each plain click (primary button, no modifier key) on a web link in a message or the work item sheet ID, with the
    * link's address resolved against the page. Return true to take the click: Chat then keeps the
    * browser from opening the link. Otherwise, and for every other click, the link opens in a new tab.
    */

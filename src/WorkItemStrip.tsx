@@ -574,7 +574,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
       if (event.defaultPrevented) return;
       if (event.key === 'Escape') { event.preventDefault(); onClose(); return; }
       if (event.key !== 'Tab' || !sheet.current) return;
-      const stops = [...sheet.current.querySelectorAll<HTMLElement>('button, [tabindex="0"]')];
+      const stops = [...sheet.current.querySelectorAll<HTMLElement>('button, a[href], [tabindex="0"]')];
       const index = stops.indexOf(document.activeElement as HTMLElement);
       const next = stops[(index + (event.shiftKey ? -1 : 1) + stops.length) % stops.length];
       event.preventDefault();
