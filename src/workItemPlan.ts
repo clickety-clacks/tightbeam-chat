@@ -1,8 +1,8 @@
 import type { WorkItemPlan, WorkItemPlanConfirmation, WorkItemPlanStep } from './types';
 
 /**
- * One mark per step. Not started: a dashed ring. On it now: a filled disc. Marked done
- * by its agent: a plain tick. Marked done and confirmed by someone else: the tick in a
+ * One mark per step. Not started: a dashed ring. In progress: a filled disc, on every step
+ * the plan records as in progress. Marked done by its agent: a plain tick. Marked done and confirmed by someone else: the tick in a
  * green seal. A failed step keeps the plain tick and says what failed under its name.
  */
 export type PlanStepMark = 'todo' | 'now' | 'done' | 'sealed';
@@ -34,7 +34,7 @@ export const PLAN_FOLD_MIN_RUN = 2;
 
 export function planStepViews(plan: WorkItemPlan): readonly PlanStepView[] {
   return plan.steps.map((step, index) => {
-    const current = plan.currentStepId === step.id;
+    const current = plan.currentStepIds.includes(step.id);
     // The Gateway projects only confirmations that qualify: an agent's own note, file, verdict
     // or fact on its own step is never among them. Any one earns a done step its seal.
     const confirmations = step.status === 'done' ? step.confirmations : [];

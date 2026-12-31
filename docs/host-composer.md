@@ -34,10 +34,12 @@ If versions do not overlap or the declaration is malformed, Chat calls `onEvent`
 
 ## Pill dialog clearance
 
-In standalone Chat, the decision-request pill dialog and the work item viewer clear the
-measured floating composer height and bottom safe area. On pages wider than 760 CSS px the
-viewer is a panel at the conversation's right edge that also ends above the composer.
-In host mode, both pill dialogs share a bottom clearance that follows `env(safe-area-inset-bottom)`: the host must include its floating
+In standalone Chat, the decision-request pill dialog, work item search and the work item
+view clear the measured floating composer height and bottom safe area. The work item view
+fills the conversation and also ends above the pill strip, which stays usable under it.
+On pages wider than 760 CSS px work item search is a panel at the conversation's right
+edge that also ends above the composer.
+In host mode, they share a bottom clearance that follows `env(safe-area-inset-bottom)`: the host must include its floating
 composer's occupied height in that page inset, or resize the Chat view to end above
 the composer. Keep the inset current when the composer or keyboard changes. Dialog
 height is constrained to the remaining space and expanded answers and details scroll
@@ -75,7 +77,7 @@ Chat sends these lifetime events:
 
 A native composer can opt into `events: { 'draft-insert-requested': [1] }`. Chat emits
 `{ event: 'draft-insert-requested', version: 1, lifetimeId, sessionKey, text }` when the reader
-chooses **Insert work item ID** in the dialog. Check both IDs against the current ready
+chooses **Insert work item ID** in the work item view's record. Check both IDs against the current ready
 lifetime before appending the plain text to the existing draft with a space if needed.
 Preserve the draft and its attachments and leave sending to the reader. For older hosts, Chat offers
 a copy action in the dialog instead.
@@ -311,14 +313,14 @@ One event per link, once for each finished agent message, loaded history include
 
 ### Web links in an embedding page
 
-A page that embeds the Chat component itself, rather than through `window.__TIGHTBEAM_CHAT_HOST__`, can take clicks on web links in messages and on the embedded work item sheet’s short-ID viewer link with the `onWebLinkClick` prop:
+A page that embeds the Chat component itself, rather than through `window.__TIGHTBEAM_CHAT_HOST__`, can take clicks on web links in messages and on the embedded work item view’s short-ID link and agent chat link with the `onWebLinkClick` prop:
 
 ```tsx
 <TightbeamChat sessionKey={key} adapter={adapter}
   onWebLinkClick={url => { if (!mine(url)) return false; show(url); return true; }} />
 ```
 
-Chat calls it for each plain click (primary button, no modifier key) on a web link in a message or on the embedded work item sheet’s short-ID viewer link, with the link's address resolved against the page. Returning `true` takes the click and Chat stops the browser from opening the link; returning `false` leaves it to open in a new tab as usual. Modified and middle clicks, `tuner://` links, and work-item ID links that open the embedded sheet never reach it. The embedded sheet’s short-ID link to `/work-items/<full ID>` does reach it. Without the prop nothing changes. Tuner on the web (`examples/tuner`) uses it to switch conversations in place when a message links to the same Chat's `/tuner?session=…`.
+Chat calls it for each plain click (primary button, no modifier key) on a web link in a message or on the embedded work item view’s short-ID link and agent chat link, with the link's address resolved against the page. Returning `true` takes the click and Chat stops the browser from opening the link; returning `false` leaves it to open in a new tab as usual. Modified and middle clicks, `tuner://` links, and work-item ID links that open the embedded view never reach it. The embedded view’s short-ID link to `/work-items/<full ID>` and its link to an agent's chat at `/tuner?session=<session key>` do reach it. For a host that declared `window.__TIGHTBEAM_CHAT_HOST__`, the view's link to an agent's chat is `tuner://agent/open?session=<percent-encoded session key>` instead: an ordinary navigation, which the host catches as it does `tuner://` links in messages. Without the prop nothing changes. Tuner on the web (`examples/tuner`) uses it to switch conversations in place when a message links to the same Chat's `/tuner?session=…`.
 
 ## Agent model
 

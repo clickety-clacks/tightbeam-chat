@@ -50,6 +50,31 @@
   --tb-chat-bubble-highlight: rgba(255,255,255,0.15);
   --tb-chat-grain-opacity: 0.025;
 
+  /* The work item view: its paper, inks, routes and marks. */
+  --tb-chat-wi-paper: #F7F3EB;
+  --tb-chat-wi-paper-end: #F0EAE0;
+  --tb-chat-wi-raised: #FFFDF9;
+  --tb-chat-wi-line: #D8CFC4;
+  --tb-chat-wi-edge: #C7BBAB;
+  --tb-chat-wi-ink: #3D3429;
+  --tb-chat-wi-high: #231D18;
+  --tb-chat-wi-muted: #665849;
+  --tb-chat-wi-accent: #914830;
+  --tb-chat-wi-teak: #744631;
+  --tb-chat-wi-blue: #36505F;
+  --tb-chat-wi-purple: #6A4290;
+  --tb-chat-wi-ok: #405A3A;
+  --tb-chat-wi-caution: #705111;
+  --tb-chat-wi-red: #8E2F22;
+  --tb-chat-wi-idle: #61574D;
+  --tb-chat-wi-wire: #6E6153;
+  --tb-chat-wi-registration: #B6AA9C;
+  --tb-chat-wi-focus: #295671;
+  --tb-chat-wi-glow: rgba(54,80,95,0.086);
+  --tb-chat-wi-hint: rgba(54,80,95,0.047);
+  --tb-chat-wi-soft: rgba(93,74,61,0.047);
+  --tb-chat-wi-well: rgba(255,253,249,0.72);
+
 }
 
 @media (prefers-color-scheme: dark) {
@@ -93,6 +118,30 @@
     --tb-chat-shadow: #000000;
     --tb-chat-bubble-highlight: rgba(255,255,255,0.15);
     --tb-chat-grain-opacity: 0.04;
+
+    --tb-chat-wi-paper: #1C1917;
+    --tb-chat-wi-paper-end: #141210;
+    --tb-chat-wi-raised: #292524;
+    --tb-chat-wi-line: #37322F;
+    --tb-chat-wi-edge: #4B4642;
+    --tb-chat-wi-ink: #E8E4E0;
+    --tb-chat-wi-high: #FAF6F1;
+    --tb-chat-wi-muted: #BEB5AC;
+    --tb-chat-wi-accent: #E07A5F;
+    --tb-chat-wi-teak: #D99A78;
+    --tb-chat-wi-blue: #9DB5C4;
+    --tb-chat-wi-purple: #C2AAE6;
+    --tb-chat-wi-ok: #99C293;
+    --tb-chat-wi-caution: #D4B67E;
+    --tb-chat-wi-red: #F08C78;
+    --tb-chat-wi-idle: #BEB5AC;
+    --tb-chat-wi-wire: #A4988E;
+    --tb-chat-wi-registration: #655E57;
+    --tb-chat-wi-focus: #B3D4E8;
+    --tb-chat-wi-glow: rgba(157,181,196,0.11);
+    --tb-chat-wi-hint: rgba(157,181,196,0.063);
+    --tb-chat-wi-soft: rgba(255,255,255,0.039);
+    --tb-chat-wi-well: rgba(255,255,255,0.043);
 
   }
 }

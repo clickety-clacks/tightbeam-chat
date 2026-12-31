@@ -4,7 +4,8 @@ import { LocalFixtureTransport, fixtureTarget } from '../examples/mockTransport'
 import { createTightbeamAdapter, TightbeamChat } from '../src';
 import { decodeWorkItemSummary } from '../src/public019';
 import { clockText } from '../src/workItemTime';
-import type { ChangeCallbacks, SessionRecordEvent, WorkItemSummary } from '../src/types';
+import type { ChangeCallbacks, SessionRecordEvent, WorkItemPlan, WorkItemPlanStep, WorkItemSummary } from '../src/types';
+import type { WorkItemCards } from '../src/workItemChain';
 import type { WorkItemChange } from '../src/workItemPills';
 import type { WorkItemPillsTransport } from '../src/workItemPillsTransport';
 import type { HostComposerEvent } from '../src/hostComposer';
@@ -32,6 +33,10 @@ function chat(items: readonly WorkItemSummary[], options: {
   waitOnNotice?: boolean; turnJobRef?: null; waitMissing?: boolean; assignmentMissing?: boolean; agentQuestion?: boolean; parallelWaits?: boolean;
   turnAnswer?: 'no status' | 'no row' | 'other item';
   holdList?: () => Promise<void>; readTools?: () => Promise<[]>;
+  /** The item's cards as the Gateway links them, its delivery owner, and what each agent is called; `null` for a name that cannot be read. */
+  chain?: WorkItemCards['cards']; owner?: string; names?: Readonly<Record<string, string | null>>;
+  /** Name reads that do not answer until the test lets them. */
+  holdNames?: Readonly<Record<string, Promise<void>>>;
 } = {}) {
   const counts: Record<string, number> = {};
   const endedTurns = new Set<number>();
@@ -60,8 +65,10 @@ function chat(items: readonly WorkItemSummary[], options: {
       count('cards');
       const item = items.find((row) => row.id === id);
       if (!item || options.missingOnTap) return undefined;
+      if (options.chain) return { item, cards: options.chain, owner: options.owner ?? null };
       const cards = options.runningOnTap || options.parallelWaits ? item.holders.map((holderKey, index) => ({ id: `asg_${index + 1}`, open: true, holderKey }))
-        : item.started ? [{ id: 'asg_1', open: item.holders.length > 0, holderKey: 'agent:a' }] : [];
+        // The Gateway records how every closed card ended; this one's work was finished.
+        : item.started ? [{ id: 'asg_1', open: item.holders.length > 0, holderKey: 'agent:a', ...(item.holders.length ? {} : { outcome: 'completed' }) }] : [];
       return { item, cards }; },
     readBreathing: async (kind, target) => {
       count('breathing');
@@ -92,7 +99,12 @@ function chat(items: readonly WorkItemSummary[], options: {
       assignmentId: 'asg_1', raiserId: null, raisedAt: 1, deadlineAt: null }] : []; },
     readAgentQuestions: async () => { count('agent questions'); return options.agentQuestion ? [{ question: 'Ready?', assignmentId: 'asg_1',
       raiserSessionKey: 'agent:a', expecterSessionKey: 'agent:z', raisedAt: 1 }] : []; },
-    readAgentName: async (key) => { count('name'); return options.parallelWaits && key === 'agent:b' ? 'Tester' : 'Coder'; },
+    readAgentName: async (key) => {
+      count('name');
+      await options.holdNames?.[key];
+      const name = options.names?.[key];
+      return name === null ? undefined : name ?? (options.parallelWaits && key === 'agent:b' ? 'Tester' : 'Coder');
+    },
   };
   const { openChanges, readTail, readOlder, readSession: fixtureReadSession } = fixture;
   const forSession = async (sessionKey: string, result: ReturnType<typeof readTail>) => {
@@ -160,6 +172,43 @@ function chat(items: readonly WorkItemSummary[], options: {
 const strip = () => screen.findByRole('group', { name: 'Work items' });
 /** The pills in the strip, without the search button that sits before the first one. */
 const pills = async () => within(await strip()).getAllByRole('button').filter(button => button.getAttribute('aria-label') !== 'Search work items');
+/** The open view's state tag. */
+const tag = (dialog: HTMLElement) => dialog.querySelector<HTMLElement>('.tb-chat-wi-tag')!;
+const tagged = (dialog: HTMLElement, words: string) => waitFor(() => expect(tag(dialog).textContent).toBe(words));
+/** The one line under the title. */
+const lede = (dialog: HTMLElement) => dialog.querySelector('.tb-chat-wi-lede')!.textContent;
+/** The chain's symbols, as each is named to a screen reader. */
+const symbols = (dialog: HTMLElement) => [...dialog.querySelectorAll('.tb-chat-wi-node')].map(node => node.getAttribute('aria-label'));
+const symbol = (dialog: HTMLElement, label: string | RegExp) => within(dialog).getByRole('button', { name: label });
+/** The agents drawn as running a turn. */
+const running = (dialog: HTMLElement) => dialog.querySelectorAll('.tb-chat-wi-node[data-kind="agent"][data-tone="working"]');
+/** The readout's line under one of its labels, for the selected symbol. */
+const fact = (dialog: HTMLElement, label: string) =>
+  [...dialog.querySelectorAll('.tb-chat-wi-readout dt')].find(term => term.textContent === label)?.nextElementSibling?.textContent ?? null;
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const CLOSE = 'Close work item and return to chat';
+/** The chain's legend: what a link means, and the critical path's button when there is a path. */
+const legend = (dialog: HTMLElement) => [...dialog.querySelectorAll('.tb-chat-wi-legend')].map(row => row.textContent);
+/** What each link says to a pointer resting on it. */
+const linkTitles = (dialog: HTMLElement) => [...dialog.querySelectorAll('[data-link] title')].map(title => title.textContent);
+/** The readout's heading: the selected symbol's name and status, run together. */
+const who = (dialog: HTMLElement) => dialog.querySelector('[data-readout] .tb-chat-wi-who-line')?.textContent;
+/** A plan step's row. */
+const stepRow = (dialog: HTMLElement, id: string) => dialog.querySelector<HTMLElement>(`[data-plan-step="${id}"]`)!;
+/** The agents a plan step's row shows: as named to a screen reader, as written, and how many signatures are drawn. */
+const rowAgents = (dialog: HTMLElement, id: string) => {
+  const sub = stepRow(dialog, id).querySelector('.tb-chat-wi-sub');
+  if (!sub) return null;
+  const marks = sub.querySelector('.tb-chat-wi-inline-agents')!;
+  return { label: marks.getAttribute('aria-label'), role: marks.getAttribute('role'), glyphs: marks.querySelectorAll('.tb-chat-wi-glyph').length,
+    names: sub.querySelector('.tb-chat-wi-names')!.textContent, hidden: sub.querySelector('.tb-chat-wi-names')!.getAttribute('aria-hidden') };
+};
+/** What an opened plan step says of itself. */
+const explained = (dialog: HTMLElement, id: string) => stepRow(dialog, id).querySelector('.tb-chat-wi-explain')?.textContent ?? null;
+const planStep = (id: string, patch: Partial<WorkItemPlanStep> = {}): WorkItemPlanStep => ({ id, title: `Step ${id}`, status: 'pending', failureReason: null,
+  updatedAt: null, updatedBySession: null, updatedByYou: false, updatedByPerson: false, sessionKeys: [], assignmentIds: [], confirmations: [], ...patch });
+const planOf = (currentStepIds: readonly string[], steps: readonly WorkItemPlanStep[], patch: Partial<WorkItemPlan> = {}): WorkItemPlan => ({
+  currentStepId: currentStepIds[0] ?? null, currentStepIds, updatedAt: null, updatedBySession: null, updatedByYou: false, updatedByPerson: false, steps, ...patch });
 
 beforeEach(() => {
   Visible.all = [];
@@ -405,10 +454,18 @@ describe('the strip', () => {
     expect(shown.map((pill) => pill.textContent)).toEqual(['Item 1Assigned', 'Item 2Between hands', 'Item 3No direct assignment', 'Item 4Closed']);
     expect(shown[0].getAttribute('aria-label')).toBe('Product: Item 1. Assigned');
     expect(shown[3].getAttribute('aria-label')).toBe('Product: Item 4. Closed');
+    expect(shown.map((pill) => pill.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'false']);
     fireEvent.click(shown[3]);
     const dialog = await screen.findByRole('dialog', { name: 'Product: Item 4' });
-    expect(within(dialog).getByText('Closed', { exact: true })).toBeTruthy();
-    expect(run.counts).toEqual({ page: 1 });
+    expect(tag(dialog).textContent).toBe('Closed');
+    expect(tag(dialog).dataset.state).toBe('done');
+    // The pill of the open item is pressed, and pressing it again returns to the chat.
+    expect(shown.map((pill) => pill.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'true']);
+    await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 }));
+    fireEvent.click(shown[3]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(shown[3].getAttribute('aria-pressed')).toBe('false');
+    expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 });
   });
 
   it('marks a changed pill as past and rings only after its turn is read', async () => {
@@ -433,8 +490,9 @@ describe('the strip', () => {
     const pill = screen.getByRole('button', { name: 'Product: Item 1. Assigned' });
     fireEvent.click(pill);
     const dialog = screen.getByRole('dialog');
-    expect(await within(dialog).findByText('Working now', { exact: true })).toBeTruthy();
-    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(2);
+    await tagged(dialog, 'Working now');
+    expect(running(dialog)).toHaveLength(2);
+    expect(lede(dialog)).toBe('2 agents are working now.');
     expect(pill.querySelector('.tb-chat-work-ring')).not.toBeNull();
 
     const counts = { page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 2, name: 2 };
@@ -445,19 +503,19 @@ describe('the strip', () => {
     await run.emit({ kind: 'item', workItemId: item.id });
     await within(dialog).findByRole('heading', { name: 'Product: Renamed' }, { timeout: 8_000 });
     expect(pill.getAttribute('aria-label')).toBe('Product: Renamed. Working now');
-    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(2);
+    expect(running(dialog)).toHaveLength(2);
     expect(run.counts).toEqual({ ...counts, item: 1 });
     await act(async () => { Visible.all.at(-1)!.show(...(visible ? [item.id] : [])); });
 
     await run.emit({ kind: 'turn', workItemId: item.id, turnSeq: 11, ended: true });
     expect(pill.getAttribute('aria-label')).toBe('Product: Renamed. Working now');
     expect(pill.querySelector('.tb-chat-work-ring')).not.toBeNull();
-    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(1);
-    expect(within(dialog).getByText('Working now', { exact: true })).toBeTruthy();
+    expect(running(dialog)).toHaveLength(1);
+    expect(tag(dialog).textContent).toBe('Working now');
 
     await run.emit({ kind: 'turn', workItemId: item.id, turnSeq: 22, ended: true });
-    expect(within(dialog).getByText('Assigned', { exact: true })).toBeTruthy();
-    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(0);
+    expect(tag(dialog).textContent).toBe('Assigned');
+    expect(running(dialog)).toHaveLength(0);
     expect(pill.querySelector('.tb-chat-work-ring')).toBeNull();
     expect(pill.getAttribute('aria-label')).toBe('Product: Renamed. Assigned');
     expect(screen.getByRole('button', { name: 'Product: Item 2. No direct assignment' })).toBeTruthy();
@@ -488,10 +546,11 @@ describe('the strip', () => {
 });
 
 describe('the sheet', () => {
+  // Only work that was completed, or closed by a Gateway that records no reason, calls its links completed dependencies.
   it.each([
-    ['completed', 'Completed'], ['canceled', 'Canceled'], ['superseded', 'Superseded'],
-    [null, 'Closed'], ['unrecognized', 'Closed'], [undefined, 'Closed'],
-  ] as const)('shows the closed reason %s as %s without an extra read', async (closeReason, label) => {
+    ['completed', 'Completed', 'Completed dependency'], ['canceled', 'Canceled', 'Past dependency'], ['superseded', 'Superseded', 'Past dependency'],
+    [null, 'Closed', 'Past dependency'], ['unrecognized', 'Closed', 'Past dependency'], [undefined, 'Closed', 'Past dependency'],
+  ] as const)('shows the closed reason %s as %s, from the pill before its one read of the cards', async (closeReason, label, dependency) => {
     const item = decodeWorkItemSummary({ ...summary(1, { state: 'closed', holders: [] }), closeReason });
     const run = chat([item]);
     const pill = (await pills())[0];
@@ -499,8 +558,16 @@ describe('the sheet', () => {
     expect(pill.getAttribute('aria-label')).toBe(`Product: Item 1. ${label}`);
     fireEvent.click(pill);
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(label, { exact: true })).toBeTruthy();
-    expect(run.counts).toEqual({ page: 1 });
+    // The pill already says how it closed; the read adds who held it.
+    expect(tag(dialog).textContent).toBe(label);
+    expect(lede(dialog)).toBe(`${label}.`);
+    await waitFor(() => expect(symbols(dialog)).toEqual(['Coder · Assignment · Finished']));
+    expect(tag(dialog).textContent).toBe(label);
+    expect(lede(dialog)).toBe(`${label}.`);
+    // The card's own work was finished whatever became of the item; the legend speaks for the item.
+    expect(fact(dialog, 'Did')).toBe('Finished this work.');
+    expect(legend(dialog)).toEqual([dependency]);
+    expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 });
   });
 
   it('uses the closed reason from the existing dialog read', async () => {
@@ -510,8 +577,8 @@ describe('the sheet', () => {
     items[0] = summary(1, { state: 'closed', closeReason: 'superseded', holders: [], rowVersion: 2 });
     fireEvent.click(pill);
     const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText('Superseded', { exact: true })).toBeTruthy();
-    expect(run.counts).toEqual({ page: 1, cards: 1 });
+    await tagged(dialog, 'Superseded');
+    await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 }));
   });
 
   it.each([false, true])('updates the open dialog after an ordinary pill refresh (reopening: %s)', async reopening => {
@@ -524,7 +591,9 @@ describe('the sheet', () => {
     fireEvent.click(pill);
     const dialog = await screen.findByRole('dialog');
     const oldLabel = reopening ? 'Canceled' : 'Waiting';
-    await within(dialog).findByText(oldLabel, { exact: true });
+    await tagged(dialog, oldLabel);
+    await waitFor(() => expect(run.counts.name).toBe(1));
+    if (!reopening) expect(fact(dialog, 'Waiting on')).toContain('Next check');
     const reads = { ...run.counts };
 
     await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
@@ -533,9 +602,23 @@ describe('the sheet', () => {
     await run.emit({ kind: 'item', workItemId: uuid(1) });
     const label = reopening ? 'Assigned' : 'Completed';
     await waitFor(() => expect(pill.getAttribute('aria-label')).toBe(`Product: Item 1. ${label}`), { timeout: 8_000 });
-    expect(within(dialog).getByText(label, { exact: true })).toBeTruthy();
+    expect(tag(dialog).textContent).toBe(label);
     expect(within(dialog).queryByText(oldLabel, { exact: true })).toBeNull();
-    expect(within(dialog).queryByText('Next check')).toBeNull();
+    // Nothing of the earlier wait is left: no timer in the chain, and no agent drawn as waiting.
+    expect(dialog.textContent).not.toContain('Next check');
+    expect(symbols(dialog).filter(label => /Waiting|Timer/.test(label ?? ''))).toEqual([]);
+    expect(lede(dialog)).toBe(`${label}.`);
+    if (reopening) {
+      // Reopened since it was read: nothing read of the closed item says who has it now.
+      expect(symbols(dialog)).toEqual([]);
+      expect(dialog.querySelector('.tb-chat-wi-empty')?.textContent).toBe('This changed since it was read.');
+    } else {
+      // Ended while shown: who held it stays drawn, and nothing is said of what its agent is doing.
+      expect(symbols(dialog)).toEqual(['Coder · Assignment']);
+      expect(fact(dialog, 'Holds')).toBe('this work, still recorded as an open assignment.');
+      expect(fact(dialog, 'Doing')).toBe('Not read: this work item is no longer open.');
+      expect(fact(dialog, 'Waiting on')).toBeNull();
+    }
     expect(run.counts).toEqual({ ...reads, item: 1 });
   }, 12_000);
 
@@ -547,8 +630,10 @@ describe('the sheet', () => {
       const run = chat(items);
       fireEvent.click((await pills())[0]);
       const dialog = await screen.findByRole('dialog');
-      await within(dialog).findByText('Waiting', { exact: true });
+      await tagged(dialog, 'Waiting');
+      await waitFor(() => expect(symbols(dialog)).toEqual(['Coder · Assignment · Waiting', 'Timer · Timed wake · Timer set']));
       const reads = { ...run.counts };
+      const stale = () => symbols(dialog).filter(label => /Waiting|Timer/.test(label ?? ''));
 
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
@@ -561,19 +646,24 @@ describe('the sheet', () => {
 
       await refresh({ title: 'Renamed work item' });
       expect(within(dialog).getByRole('heading', { name: 'Renamed work item' })).toBeTruthy();
-      expect(within(dialog).getByText('Waiting', { exact: true })).toBeTruthy();
+      expect(tag(dialog).textContent).toBe('Waiting');
+      expect(stale()).toHaveLength(2);
 
       if (reopen) {
         await refresh({ state: 'closed', closeReason: 'completed', holders: [] });
-        expect(within(dialog).getByText('Completed', { exact: true })).toBeTruthy();
+        expect(tag(dialog).textContent).toBe('Completed');
+        expect(stale()).toEqual([]);
+        expect(dialog.textContent).not.toContain('Next check');
         await refresh({ state: 'open', closeReason: undefined, holders: ['agent:a'] });
-        expect(within(dialog).getByText('Assigned', { exact: true })).toBeTruthy();
+        expect(tag(dialog).textContent).toBe('Assigned');
       } else {
         await refresh({ holders: [] });
-        expect(within(dialog).getByText('Between hands', { exact: true })).toBeTruthy();
+        expect(tag(dialog).textContent).toBe('Between hands');
       }
-      expect(within(dialog).queryByText('Waiting', { exact: true })).toBeNull();
-      expect(within(dialog).queryByText('Coder')).toBeNull();
+      // A return to the same state does not revive what was read before it changed.
+      expect(stale()).toEqual([]);
+      expect(dialog.textContent).not.toContain('Next check');
+      expect(dialog.textContent).not.toContain('Coder');
       expect(run.counts).toEqual({ ...reads, item: reopen ? 3 : 2 });
     } finally {
       vi.useRealTimers();
@@ -611,40 +701,45 @@ describe('the sheet', () => {
       expect(run.counts).toEqual({ page: 1 });
       fireEvent.click(pill);
       const dialog = screen.getByRole('dialog');
-      expect(within(dialog).getByText('Assigned', { exact: true })).toBeTruthy();
-      expect(await within(dialog).findByText('Waiting', { exact: true })).toBeTruthy();
-      expect(dialog.textContent).toContain('Waiting');
-      expect(dialog.textContent).toContain('Coder');
-      const label = within(dialog).getByText('Next check');
-      expect(label.nextElementSibling?.querySelector('b')?.textContent).toBe(clockText(run.wakeDueAt, Date.now()));
-      expect(within(dialog).queryByText('No reason given')).toBeNull();
-      expect(within(dialog).queryByText(/Can’t tell what comes next|waiting for another agent|Tightbeam does not let Chat read/)).toBeNull();
-      expect(within(dialog).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([`/work-items/${uuid(1)}`]);
-      expect(dialog.querySelector('.tb-chat-work-why')?.textContent).toBe(waitReason);
+      expect(tag(dialog).textContent).toBe('Assigned');
+      await tagged(dialog, 'Waiting');
+      await waitFor(() => expect(symbols(dialog)).toEqual(['Coder · Assignment · Waiting', 'Timer · Timed wake · Timer set']));
+      const check = clockText(run.wakeDueAt, Date.now());
+      expect(lede(dialog).trim()).toBe(`Waiting. Coder resumes when its timer fires at ${check}.`);
+      // The readout opens on the waiting agent: the check, then the recorded reason and nothing in its place.
+      expect(dialog.querySelector('[data-readout] .tb-chat-wi-who-line')?.textContent).toBe('CoderWaiting');
+      expect(fact(dialog, 'Doing')).toBe('Holding this work. No turn is running.');
+      expect(fact(dialog, 'Waiting on')).toMatch(
+        new RegExp(`^A timer\\. Since [^.]+\\. Next check ${escaped(check)}, in 1 h\\.${waitReason ? ` ${escaped(waitReason)}` : ''}$`));
+      expect(dialog.textContent).not.toMatch(/No reason given|could not be read|does not record who will send it|not tied to this work/);
+      expect(within(dialog).getAllByRole('link').map(link => link.getAttribute('href')))
+        .toEqual([`/work-items/${uuid(1)}`, '/tuner?session=agent%3Aa']);
       expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 1, wait: 1, name: 1 });
-      expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Close work item' }));
+      expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: CLOSE }));
     });
 
-  it('shows parallel waits in separate groups with one actor label and each recorded check', async () => {
+  it('draws parallel waits as separate agents, each once, with its own timer and recorded check', async () => {
     const run = chat([summary(1, { holders: ['agent:a', 'agent:b'] })], {
       parallelWaits: true, waitReason: 'Check the build.',
     });
     const [pill] = await pills();
     fireEvent.click(pill);
     const dialog = screen.getByRole('dialog');
-    await within(dialog).findByRole('heading', { name: 'Check packaging.' });
-    expect(within(dialog).getAllByText('Coder')).toHaveLength(1);
-    expect(within(dialog).getAllByText('Tester')).toHaveLength(1);
+    // Each agent is one symbol with its own timer, side by side: neither hangs off the other.
+    await waitFor(() => expect(symbols(dialog)).toEqual(['Coder · Assignment · Waiting', 'Timer · Timed wake · Timer set',
+      'Tester · Assignment · Waiting', 'Timer · Timed wake · Timer set']));
+    const links = [...dialog.querySelectorAll('[data-link] title')].map(title => title.textContent);
+    expect(links).toEqual(['Coder waits for Timer', 'Tester waits for Timer']);
     expect(within(dialog).queryByText(/step by step/)).toBeNull();
-    expect(within(dialog).getByRole('heading', { name: 'Check the build.' })).toBeTruthy();
-    const chains = dialog.querySelectorAll('.tb-chat-work-chain');
-    expect(chains).toHaveLength(2);
-    for (const [index, chain] of Array.from(chains).entries()) {
-      expect(chain.children).toHaveLength(1);
-      const check = within(chain as HTMLElement).getByText('Next check');
-      expect(check.nextElementSibling?.querySelector('b')?.textContent)
-        .toBe(clockText(run.wakeDueAt + index * 60_000, Date.now()));
+    for (const [index, [agent, reason]] of [['Coder', 'Check the build.'], ['Tester', 'Check packaging.']].entries()) {
+      // The readout opens on the first agent; the second is read by selecting it.
+      if (index) fireEvent.click(symbol(dialog, `${agent} · Assignment · Waiting`));
+      expect(symbol(dialog, `${agent} · Assignment · Waiting`).getAttribute('aria-pressed')).toBe('true');
+      expect(dialog.querySelector('[data-readout] .tb-chat-wi-who-line')?.textContent).toBe(`${agent}Waiting`);
+      const check = clockText(run.wakeDueAt + index * 60_000, Date.now());
+      expect(fact(dialog, 'Waiting on')).toMatch(new RegExp(`^A timer\\. Since [^.]+\\. Next check ${escaped(check)}, in 1 h( 1 min)?\\. ${escaped(reason)}$`));
     }
+    expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 2, wait: 2, name: 2 });
   });
 
   it('shows the linked item without presenting its holder’s session reminder as a dependency', async () => {
@@ -654,34 +749,101 @@ describe('the sheet', () => {
     expect(run.counts).toEqual({ page: 1 });
     fireEvent.click(pill);
     const dialog = await screen.findByRole('dialog', { name: 'Product: Item 1' });
-    expect(await within(dialog).findByText(dependency.title)).toBeTruthy();
-    expect(within(dialog).getByText('Waiting', { exact: true })).toBeTruthy();
-    expect(within(dialog).queryByText('Packaging reminder for other work.')).toBeNull();
-    expect(within(dialog).queryByText('Next check')).toBeNull();
-    expect(within(dialog).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([`/work-items/${uuid(1)}`]);
-    expect(dialog.querySelectorAll('.tb-chat-work-chain > li')).toHaveLength(1);
+    // One agent and the one event it waits for: the other item's holder is no symbol here.
+    await waitFor(() => expect(symbols(dialog)).toEqual(['Coder · Assignment · Waiting', 'Work item · Notice about other work · Awaited']));
+    expect(tag(dialog).textContent).toBe('Waiting');
+    expect(lede(dialog).trim()).toBe(`Waiting. Coder waits for a notice about ${dependency.title}.`);
+    expect(fact(dialog, 'Waiting on')).toMatch(new RegExp(`^A notice about ${escaped(dependency.title)}\\. Since [^.]+\\. At the latest [^.]+, in 1 h\\.$`));
+    expect(within(dialog).getAllByRole('link').map(link => link.getAttribute('href')))
+      .toEqual([`/work-items/${uuid(1)}`, '/tuner?session=agent%3Aa']);
     expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 3, wait: 2, name: 2, item: 1 });
+    // The event's own readout names the item awaited and whom it wakes, and nothing of the reminder.
+    fireEvent.click(symbol(dialog, 'Work item · Notice about other work · Awaited'));
+    expect(fact(dialog, 'Wakes')).toMatch(/^Coder, waiting since [^.]+\. At the latest [^.]+, in 1 h\.$/);
+    expect(dialog.textContent).not.toContain('Packaging reminder for other work.');
+    expect(dialog.textContent).not.toContain('Next check');
+    expect(within(dialog).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([`/work-items/${uuid(1)}`]);
+    expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 3, wait: 2, name: 2, item: 1 });
+    // The holder's reminder is for other work, so nothing may say the holder waits as part of this chain.
+    expect(fact(dialog, 'Event')).toContain(`A notice about ${dependency.title}.`);
+    expect(fact(dialog, 'Event')).not.toContain('is waiting in turn');
   });
 
-  it('opens finished work without a read, and reads it once it has changed', async () => {
+  it('reads finished work’s cards at every opening, changed or not, and draws who held it as finished', async () => {
     const run = chat([summary(1, { state: 'failed', holders: [], failReason: 'A duplicate.' })]);
     fireEvent.click((await pills())[0]);
-    expect((await screen.findByRole('dialog')).textContent).toContain('A duplicate.');
-    expect(run.counts).toEqual({ page: 1 });
+    let dialog = await screen.findByRole('dialog');
+    expect(lede(dialog)).toBe('Failed. A duplicate.');
+    await waitFor(() => expect(symbols(dialog)).toEqual(['Coder · Assignment · Finished']));
+    // The item failed: what it depended on is past, not completed, though this card's own work was finished.
+    expect(legend(dialog)).toEqual(['Past dependency']);
+    expect(fact(dialog, 'Did')).toBe('Finished this work.');
+    expect(fact(dialog, 'Waiting on')).toBe('Nothing. Its assignment is closed.');
+    expect(lede(dialog)).toBe('Failed. A duplicate.');
+    // The cards, and the name of who held them: no question, wait or activity read for work that has ended.
+    expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 });
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click((await pills())[0]);
+    dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(symbols(dialog)).toEqual(['Coder · Assignment · Finished']));
+    expect(run.counts).toEqual({ page: 1, cards: 2, name: 1 });
+    fireEvent.keyDown(document, { key: 'Escape' });
     await run.emit({ kind: 'item', workItemId: uuid(1) });
     fireEvent.click((await pills())[0]);
-    await waitFor(() => expect(run.counts.cards).toBe(1));
+    await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 3, name: 1 }));
+  });
+
+  it('draws finished work as the chain of its closed cards under its owner, every link a completed dependency', async () => {
+    const closedAt = Date.now() - 3_600_000;
+    const run = chat([summary(1, { state: 'closed', closeReason: 'completed', holders: [] })], {
+      owner: 'agent:lead', names: { 'agent:lead': 'Lead', 'agent:a': 'Coder', 'agent:b': 'Tester' },
+      chain: [
+        { id: 'asg_1', open: false, holderKey: 'agent:a', openedBy: 'agent:lead', subject: 'Build the thing', closedAt, outcome: 'completed' },
+        { id: 'asg_2', open: false, holderKey: 'agent:b', parentId: 'asg_1', reviewsId: 'asg_1', openedBy: 'agent:a', subject: 'Review the build',
+          outcome: 'completed' },
+      ] });
+    fireEvent.click((await pills())[0]);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(symbols(dialog)).toEqual(['Lead · Delivery owner', 'Coder · Build the thing · Finished', 'Tester · Review the build · Finished']));
+    expect(tag(dialog).textContent).toBe('Completed');
+    expect(lede(dialog)).toBe('Completed.');
+    expect(within(dialog).getByRole('button', { name: 'Lead owns delivery' })).toBeTruthy();
+    // Nothing is left to wait on: the legend says so, there is no path to trace, and every link is dashed.
+    expect(legend(dialog)).toEqual(['Completed dependency']);
+    expect(within(dialog).queryByRole('button', { name: /critical path/ })).toBeNull();
+    expect(linkTitles(dialog)).toEqual(['Lead worked with Coder', 'Coder worked with Tester']);
+    expect([...dialog.querySelectorAll('.tb-chat-wi-node')].map(node => [node.getAttribute('data-tone'), node.getAttribute('data-outcome')]))
+      .toEqual([['idle', null], ['done', 'completed'], ['done', 'completed']]);
+    const wires = [...dialog.querySelectorAll('.tb-chat-wi-wire')];
+    expect(wires).toHaveLength(2);
+    expect(wires.map(wire => wire.getAttribute('stroke-dasharray'))).toEqual(['4 4', '4 4']);
+    expect(dialog.querySelectorAll('.tb-chat-wi-node[data-kind="event"]')).toHaveLength(0);
+    // The readout opens on the owner, and each agent's own says what it finished.
+    expect(symbol(dialog, 'Lead · Delivery owner').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(symbol(dialog, 'Coder · Build the thing · Finished'));
+    expect(fact(dialog, 'Did')).toBe('Finished Build the thing.');
+    expect(fact(dialog, 'Waiting on')).toBe(`Nothing. The assignment closed at ${clockText(closedAt, Date.now())}.`);
+    fireEvent.click(symbol(dialog, 'Tester · Review the build · Finished'));
+    expect(fact(dialog, 'Did')).toBe('Finished Review the build.');
+    expect(fact(dialog, 'Waiting on')).toBe('Nothing. Its assignment is closed.');
+    // One read of the cards and each agent's name: no question, wait or activity is read for work that has ended.
+    expect(run.counts).toEqual({ page: 1, cards: 1, name: 3 });
   });
 
   it('still reads the open questions of work between hands', async () => {
     const run = chat([summary(1, { holders: [] })]);
     fireEvent.click((await pills())[0]);
     const dialog = await screen.findByRole('dialog');
-    await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1 }));
-    expect(await within(dialog).findByText(/Go ahead\?/)).toBeTruthy();
-    expect(dialog.textContent).toContain('Waiting on you');
+    await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, name: 1 }));
+    await tagged(dialog, 'Waiting on you');
+    expect(lede(dialog)).toBe('A question is waiting on you. Go ahead?');
+    // The question hangs off whoever held the card it was asked on, and the readout opens on it.
+    expect(symbols(dialog)).toEqual(['Coder · Assignment · Finished', 'You · Decision request · Decision needed']);
+    expect(symbol(dialog, 'You · Decision request · Decision needed').getAttribute('aria-pressed')).toBe('true');
+    expect(fact(dialog, 'Question')).toBe('Go ahead?Yes');
+    expect(fact(dialog, 'Unblocks')).toMatch(/^An agent, who asked at /);
+    expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, name: 1 });
   });
 
   it('labels direct assignment coverage without inferring progress from separate work', async () => {
@@ -698,18 +860,21 @@ describe('the sheet', () => {
       expect(pill.textContent).toContain('No direct assignment');
       fireEvent.click(pill);
       const dialog = screen.getByRole('dialog', { name: item.title });
-      expect(within(dialog).getByText('No direct assignment', { exact: true })).toBeTruthy();
-      expect(await within(dialog).findByText('Work tracked on a separate item doesn’t affect this status.')).toBeTruthy();
+      expect(tag(dialog).textContent).toBe('No direct assignment');
+      const ending = 'Work tracked on a separate item doesn’t affect this status.';
+      await waitFor(() => expect(dialog.querySelector('.tb-chat-wi-empty')?.textContent).toBe(ending));
+      expect(lede(dialog)).toBe(`No direct assignment. ${ending}`);
+      expect(symbols(dialog)).toEqual([]);
       expect(within(dialog).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([`/work-items/${item.id}`]);
-      expect(within(dialog).queryByText(delivery.title)).toBeNull();
+      expect(dialog.textContent).not.toContain(delivery.title);
       expect(run.counts).toEqual({ page: 1, cards: index + 1, questions: index + 1 });
       fireEvent.keyDown(document, { key: 'Escape' });
     }
 
     fireEvent.click(screen.getByRole('button', { name: 'Separate delivery item. Assigned' }));
     const dialog = screen.getByRole('dialog', { name: delivery.title });
-    await within(dialog).findByText('Next check');
-    expect(within(dialog).getByText('Waiting', { exact: true })).toBeTruthy();
+    await waitFor(() => expect(fact(dialog, 'Waiting on')).toContain('Next check'));
+    expect(tag(dialog).textContent).toBe('Waiting');
     expect(run.counts).toEqual({ page: 1, cards: 3, questions: 3, 'agent questions': 1, breathing: 1, wait: 1, name: 1 });
   });
 
@@ -830,7 +995,8 @@ describe('the sheet', () => {
     expect(run.counts).toEqual({ page: 1 });
     fireEvent.click(pill);
     const dialog = screen.getByRole('dialog');
-    await within(dialog).findByText('Waiting', { exact: true });
+    await tagged(dialog, 'Waiting');
+    expect(running(dialog)).toHaveLength(0);
     await waitFor(() => expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Assigned'));
     expect(pill.querySelector('.tb-chat-work-ring')).toBeNull();
     expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 1, wait: 1, name: 1, ...extra });
@@ -844,15 +1010,15 @@ describe('the sheet', () => {
     await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
     fireEvent.click(pill);
     const dialog = screen.getByRole('dialog');
-    await within(dialog).findByText('Working now', { exact: true });
+    await tagged(dialog, 'Working now');
     options.turnAnswer = answer;
     items[0] = { ...items[0] };
     await run.lose();
     const tapped = { cards: 1, questions: 1, 'agent questions': 1, breathing: 1, name: 1 };
     await waitFor(() => expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 }), { timeout: 5_000 });
     await waitFor(() => expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now'));
-    expect(within(dialog).getByText('Working now', { exact: true })).toBeTruthy();
-    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(1);
+    expect(tag(dialog).textContent).toBe('Working now');
+    expect(running(dialog)).toHaveLength(1);
     expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 });
   }, 12_000);
 
@@ -864,16 +1030,16 @@ describe('the sheet', () => {
     await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
     fireEvent.click(pill);
     const dialog = screen.getByRole('dialog');
-    await within(dialog).findByText('Working now', { exact: true });
-    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(1);
+    await tagged(dialog, 'Working now');
+    expect(running(dialog)).toHaveLength(1);
     options.turnAnswer = 'other item';
     items[0] = { ...items[0] };
     await run.lose();
     const tapped = { cards: 1, questions: 1, 'agent questions': 1, breathing: 1, name: 1 };
     await waitFor(() => expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 }), { timeout: 5_000 });
     await waitFor(() => expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Assigned'));
-    expect(within(dialog).getByText('Assigned', { exact: true })).toBeTruthy();
-    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(0);
+    expect(tag(dialog).textContent).toBe('Assigned');
+    expect(running(dialog)).toHaveLength(0);
     expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 });
   }, 12_000);
 
@@ -887,16 +1053,18 @@ describe('the sheet', () => {
     const [pill] = await pills();
     fireEvent.click(pill);
     let dialog = screen.getByRole('dialog');
-    await within(dialog).findByText('Working now', { exact: true });
+    await tagged(dialog, 'Working now');
+    expect(running(dialog)).toHaveLength(1);
     expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 1, name: 1 });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Close work item' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: CLOSE }));
+    expect(screen.queryByRole('dialog')).toBeNull();
     Object.assign(options, { runningOnTap: false }, retap);
     fireEvent.click(pill);
     dialog = screen.getByRole('dialog');
     await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 2, questions: 2, 'agent questions': 2, name: 1, ...extra }));
     await waitFor(() => expect(pill.getAttribute('aria-label')).toBe(`Product: Item 1. ${label}`));
-    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(0);
-    if (label === 'Assigned') expect(within(dialog).getByText('Assigned', { exact: true })).toBeTruthy();
+    expect(running(dialog)).toHaveLength(0);
+    if (label === 'Assigned') expect(tag(dialog).textContent).toBe('Assigned');
   }, 12_000);
 
   it.each([
@@ -909,8 +1077,8 @@ describe('the sheet', () => {
     await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
     fireEvent.click(pill);
     const dialog = screen.getByRole('dialog');
-    expect(await within(dialog).findByText('Working now', { exact: true })).toBeTruthy();
-    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(1);
+    await tagged(dialog, 'Working now');
+    expect(running(dialog)).toHaveLength(1);
     expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now');
     const tapped = { cards: 1, questions: 1, 'agent questions': 1, breathing: 1, name: 1 };
     expect(run.counts).toEqual({ page: 1, ...tapped });
@@ -921,8 +1089,8 @@ describe('the sheet', () => {
     await waitFor(() => expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 }), { timeout: 5_000 });
     const label = finished ? 'Assigned' : 'Working now';
     await waitFor(() => expect(pill.getAttribute('aria-label')).toBe(`Product: Item 1. ${label}`));
-    expect(within(dialog).getByText(label, { exact: true })).toBeTruthy();
-    expect(dialog.querySelectorAll('.tb-chat-work-step-run')).toHaveLength(finished ? 0 : 1);
+    expect(tag(dialog).textContent).toBe(label);
+    expect(running(dialog)).toHaveLength(finished ? 0 : 1);
     expect(run.counts).toEqual({ page: 2, ...tapped, turn: 1 });
   }, 12_000);
 
@@ -932,39 +1100,143 @@ describe('the sheet', () => {
     const [pill] = await pills();
     fireEvent.click(pill);
     const dialog = screen.getByRole('dialog');
-    await within(dialog).findByText('Go ahead?');
-    expect(within(dialog).getAllByText('Waiting on you')).toHaveLength(2);
+    await tagged(dialog, 'Waiting on you');
+    expect(lede(dialog)).toBe('A question is waiting on you. Go ahead?');
+    // Both agents are drawn running; the question hangs off the one whose card it was asked on, and the readout opens on it.
+    expect(running(dialog)).toHaveLength(2);
+    expect(symbol(dialog, 'You · Decision request · Decision needed').getAttribute('aria-pressed')).toBe('true');
+    expect(dialog.querySelector('[data-link^="you"] title')?.textContent).toBe('Coder waits for You');
+    expect(fact(dialog, 'Question')).toBe('Go ahead?Yes');
     expect(pill.getAttribute('aria-label')).toBe('Product: Item 1. Working now');
     expect(run.counts).toEqual({ page: 1, cards: 1, questions: 1, 'agent questions': 1, breathing: 2, name: 2 });
   });
 
-  it('tabs from Close to the scroll region around both the title and details', async () => {
+  /** A browser says a control with the `hidden` attribute is not shown; jsdom lays nothing out and has no such check. */
+  const withVisibilityCheck = async (test: () => Promise<void>) => {
+    Object.defineProperty(Element.prototype, 'checkVisibility', { configurable: true, value(this: Element) { return !this.closest('[hidden]'); } });
+    try { await test(); } finally { Reflect.deleteProperty(Element.prototype, 'checkVisibility'); }
+  };
+  const tab = (shiftKey = false) => { fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey }); return document.activeElement; };
+
+  it('tabs from Close through the chain, the strip under it and the composer, around to the scroll region and the item’s own controls', () => withVisibilityCheck(async () => {
     const run = chat([summary(1)]);
     const pill = (await pills())[0];
     pill.focus();
     fireEvent.click(pill);
     const dialog = await screen.findByRole('dialog');
-    const detail = await within(dialog).findByText('Next check');
-    const close = within(dialog).getByRole('button', { name: 'Close work item' });
-    const scroll = dialog.querySelector<HTMLElement>('.tb-chat-work-sheet-scroll')!;
+    await waitFor(() => expect(fact(dialog, 'Waiting on')).toContain('Next check'));
+    await waitFor(() => expect(run.counts.name).toBe(1));
+    const close = within(dialog).getByRole('button', { name: CLOSE });
+    const scroll = dialog.querySelector<HTMLElement>('.tb-chat-wi-scroll')!;
     const counts = { ...run.counts };
+    expect(dialog.getAttribute('aria-modal')).toBeNull();
     expect(document.activeElement).toBe(close);
-    fireEvent.keyDown(close, { key: 'Tab' });
-    expect(document.activeElement).toBe(scroll);
-    expect(scroll.contains(within(dialog).getByRole('heading', { level: 2 }))).toBe(true);
-    expect(scroll.contains(detail)).toBe(true);
-    fireEvent.keyDown(scroll, { key: 'Tab' });
-    const caption = within(dialog).getByRole('link', { name: 'wi_0000' });
-    expect(document.activeElement).toBe(caption);
-    fireEvent.keyDown(caption, { key: 'Tab' });
-    const insert = within(dialog).getByRole('button', { name: 'Insert work item ID' });
-    expect(document.activeElement).toBe(insert);
-    fireEvent.keyDown(insert, { key: 'Tab' });
-    expect(document.activeElement).toBe(close);
+    // After Close: the chain's own controls, in the order they are drawn.
+    expect(tab()).toBe(within(dialog).getByRole('button', { name: 'Trace critical path' }));
+    expect(tab()).toBe(symbol(dialog, 'Coder · Assignment · Waiting'));
+    expect(tab()).toBe(symbol(dialog, 'Timer · Timed wake · Timer set'));
+    expect(tab()).toBe(within(dialog).getByRole('link', { name: /^Open Coder’s chat/ }));
+    // Then the strip under the view, which stays in reach: every control of it, once, in order.
+    const stripBox = run.view.container.querySelector<HTMLElement>('.tb-chat-work-strip')!;
+    const stripStops: Element[] = [];
+    let stop = tab();
+    for (; stop && stripBox.contains(stop) && stripStops.length < 20; stop = tab()) {
+      expect(stripStops).not.toContain(stop);
+      stripStops.push(stop);
+    }
+    expect(stripStops).toEqual([...stripBox.querySelectorAll('button')]);
+    expect(stripStops).toContain(pill);
+    // Then the composer under that, from its message box: the conversation is covered, the composer is not.
+    const composer = run.view.container.querySelector<HTMLFormElement>('form.tb-chat-composer')!;
+    const message = within(composer).getByRole('textbox', { name: /Message to/ });
+    const send = within(composer).getByRole<HTMLButtonElement>('button', { name: 'Send message' });
+    const pickers = [...composer.querySelectorAll<HTMLInputElement>('input[type="file"]')];
+    expect(stop).toBe(message);
+    const composerStops: Element[] = [];
+    for (; stop && composer.contains(stop) && composerStops.length < 20; stop = tab()) {
+      expect(composerStops).not.toContain(stop);
+      composerStops.push(stop);
+    }
+    expect(composerStops.length).toBeGreaterThan(1);
+    expect(composerStops).toEqual([...composer.querySelectorAll('textarea, button:not(:disabled)')]);
+    // Send has nothing to send and the file pickers are not shown: the keyboard reaches none of them, so neither does Tab.
+    expect(send.disabled).toBe(true);
+    expect(composerStops).not.toContain(send);
+    expect(pickers.map(input => input.hidden)).toEqual([true, true]);
+    for (const input of pickers) expect(composerStops).not.toContain(input);
+    // And back around to the view. Nothing of the conversation the view covers was a stop on the way.
+    expect(stop).toBe(scroll);
+    expect(tab(true)).toBe(composerStops.at(-1));
+    expect(tab()).toBe(scroll);
+    expect(scroll.contains(within(dialog).getByRole('heading', { level: 1, name: 'Product: Item 1' }))).toBe(true);
+    expect(scroll.contains(dialog.querySelector('[data-readout]'))).toBe(true);
+    expect(tab()).toBe(within(dialog).getByRole('link', { name: 'wi_0000' }));
+    const record = within(dialog).getByRole('button', { name: 'Record' });
+    expect(tab()).toBe(record);
+    expect(tab()).toBe(close);
+    expect(tab(true)).toBe(record);
+    // The record's own controls take their place in the order once it is open; Escape closes the record first.
+    fireEvent.click(record);
+    expect(record.getAttribute('aria-expanded')).toBe('true');
+    expect(tab()).toBe(close);
+    expect(tab()).toBe(within(dialog).getByRole('link', { name: uuid(1) }));
+    expect(tab()).toBe(within(dialog).getByRole('button', { name: 'Insert work item ID' }));
     fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(record.getAttribute('aria-expanded')).toBe('false');
+    expect(dialog.querySelector('[data-record]')).toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.activeElement).toBe(pill);
     expect(run.counts).toEqual(counts);
-  });
+  }));
+
+  it('leaves out of the Tab order what the keyboard cannot reach: taken out of the order, inert, hidden from assistive technology or not shown', () => withVisibilityCheck(async () => {
+    const run = chat([summary(1), summary(2)]);
+    fireEvent.click((await pills())[0]);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(fact(dialog, 'Waiting on')).toContain('Next check'));
+    await waitFor(() => expect(run.counts.name).toBe(1));
+    const close = within(dialog).getByRole('button', { name: CLOSE });
+    const composer = run.view.container.querySelector<HTMLFormElement>('form.tb-chat-composer')!;
+    /** One whole turn of the Tab order, from Close back to Close. */
+    const cycle = (shiftKey = false) => {
+      close.focus();
+      const stops: Element[] = [close];
+      for (let stop = tab(shiftKey); stop !== close && stops.length < 60; stop = tab(shiftKey)) stops.push(stop!);
+      return stops;
+    };
+    const all = cycle();
+    expect(new Set(all).size).toBe(all.length);
+    expect(cycle(true)).toEqual([close, ...all.slice(1).reverse()]);
+    const search = screen.getByRole('button', { name: 'Search work items' });
+    const second = screen.getByRole('button', { name: 'Product: Item 2. Assigned' });
+    const attach = within(composer).getByRole('button', { name: 'Add attachment' });
+    const trace = within(dialog).getByRole('button', { name: 'Trace critical path' });
+    const timer = symbol(dialog, 'Timer · Timed wake · Timer set');
+    const message = within(composer).getByRole<HTMLTextAreaElement>('textbox', { name: /Message to/ });
+    for (const stop of [search, second, attach, trace, timer, message]) expect(all).toContain(stop);
+    // Each is left out for its own reason, and everything else keeps its place.
+    search.setAttribute('tabindex', '-1');
+    second.setAttribute('inert', '');
+    attach.parentElement!.setAttribute('aria-hidden', 'true');
+    trace.hidden = true;
+    timer.setAttribute('tabindex', '-1');
+    message.disabled = true;
+    const out: Element[] = [search, second, trace, timer, message];
+    const left = all.filter(stop => !out.includes(stop) && !attach.parentElement!.contains(stop));
+    expect(left.length).toBeLessThan(all.length - 5);
+    expect(cycle()).toEqual(left);
+    expect(cycle(true)).toEqual([close, ...left.slice(1).reverse()]);
+    // Given back, each returns to where it was.
+    search.removeAttribute('tabindex');
+    second.removeAttribute('inert');
+    attach.parentElement!.removeAttribute('aria-hidden');
+    trace.hidden = false;
+    timer.setAttribute('tabindex', '0');
+    message.disabled = false;
+    expect(cycle()).toEqual(all);
+  }));
 
   it('tells a host when the sheet opens and closes', async () => {
     const events: { event: string; open?: boolean }[] = [];
@@ -978,6 +1250,317 @@ describe('the sheet', () => {
       await waitFor(() => expect(events.filter((event) => event.event === 'overlay').map((event) => event.open)).toEqual([true, false]));
       run.view.unmount();
     } finally { delete (window as unknown as Record<string, unknown>).__TIGHTBEAM_CHAT_HOST__; }
+  });
+});
+
+describe('the sheet: how each card ended', () => {
+  const names = { 'agent:lead': 'Lead', 'agent:a': 'Coder', 'agent:b': 'Tester', 'agent:c': 'Writer', 'agent:d': 'Checker', 'agent:e': 'Artist' };
+  const nodes = (dialog: HTMLElement) => [...dialog.querySelectorAll('.tb-chat-wi-node[data-kind="agent"]')]
+    .map(node => [node.getAttribute('aria-label'), node.getAttribute('data-tone'), node.getAttribute('data-outcome')]);
+
+  it('draws and reads out a card that was revoked, given up or closed with no recorded outcome as ended, never as finished', async () => {
+    const closedAt = Date.now() - 3_600_000;
+    chat([summary(1)], { owner: 'agent:lead', names, chain: [
+      { id: 'asg_1', open: true, holderKey: 'agent:a', openedBy: 'agent:lead', subject: 'Build the thing' },
+      { id: 'asg_2', open: false, holderKey: 'agent:b', parentId: 'asg_1', subject: 'Review the build', closedAt, outcome: 'revoked' },
+      { id: 'asg_3', open: false, holderKey: 'agent:c', parentId: 'asg_1', subject: 'Write the notes', closedAt, outcome: 'surrendered' },
+      { id: 'asg_4', open: false, holderKey: 'agent:d', parentId: 'asg_1', subject: 'Check the links', outcome: null },
+      { id: 'asg_5', open: false, holderKey: 'agent:e', parentId: 'asg_1', subject: 'Draw the diagram', closedAt, outcome: 'completed' },
+    ] });
+    fireEvent.click((await pills())[0]);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(symbols(dialog)).toEqual(['Lead · Delivery owner', 'Coder · Build the thing · Waiting',
+      'Tester · Review the build · Revoked', 'Writer · Write the notes · Surrendered', 'Checker · Check the links · Closed',
+      'Artist · Draw the diagram · Finished', 'Timer · Timed wake · Timer set']));
+    // Only finished work is drawn in its colour; each closed card says how it ended.
+    expect(nodes(dialog)).toEqual([['Lead · Delivery owner', 'idle', null], ['Coder · Build the thing · Waiting', 'waiting', null],
+      ['Tester · Review the build · Revoked', 'idle', 'revoked'], ['Writer · Write the notes · Surrendered', 'idle', 'surrendered'],
+      ['Checker · Check the links · Closed', 'idle', 'closed'], ['Artist · Draw the diagram · Finished', 'done', 'completed']]);
+    // A link to work that was not finished does not say the two worked together.
+    expect(linkTitles(dialog)).toEqual(['Lead depends on Coder', 'Coder no longer depends on Tester', 'Coder no longer depends on Writer',
+      'Coder no longer depends on Checker', 'Coder worked with Artist', 'Coder waits for Timer']);
+    // Each link to a closed card is dashed, however the card ended.
+    expect([...dialog.querySelectorAll('[data-link] .tb-chat-wi-wire')].map(wire => wire.getAttribute('stroke-dasharray')))
+      .toEqual([null, '4 4', '4 4', '4 4', '4 4', null]);
+    expect(legend(dialog)).toEqual(['Depends on', 'Trace critical path']);
+    const at = clockText(closedAt, Date.now());
+    const tone = () => dialog.querySelector('[data-readout] .tb-chat-wi-who')?.getAttribute('data-tone');
+
+    fireEvent.click(symbol(dialog, 'Tester · Review the build · Revoked'));
+    expect(who(dialog)).toBe('TesterRevoked');
+    expect(tone()).toBe('idle');
+    expect(fact(dialog, 'Ended')).toBe(`The assignment for Review the build was revoked at ${at}. It is not recorded as finished.`);
+    expect(fact(dialog, 'Waiting on')).toBe('Nothing. Its assignment is closed.');
+    expect(fact(dialog, 'Did')).toBeNull();
+    expect(dialog.querySelector('[data-readout]')!.textContent).not.toMatch(/Finished/);
+
+    fireEvent.click(symbol(dialog, 'Writer · Write the notes · Surrendered'));
+    expect(who(dialog)).toBe('WriterSurrendered');
+    expect(tone()).toBe('idle');
+    expect(fact(dialog, 'Ended')).toBe(`Writer gave up the assignment for Write the notes at ${at}. It is not recorded as finished.`);
+    expect(fact(dialog, 'Waiting on')).toBe('Nothing. Its assignment is closed.');
+    expect(fact(dialog, 'Did')).toBeNull();
+
+    // No outcome and no closing time were recorded: it says so, and guesses neither.
+    fireEvent.click(symbol(dialog, 'Checker · Check the links · Closed'));
+    expect(who(dialog)).toBe('CheckerClosed');
+    expect(tone()).toBe('idle');
+    expect(fact(dialog, 'Ended')).toBe('The assignment for Check the links closed. How it ended is not recorded here.');
+    expect(fact(dialog, 'Waiting on')).toBe('Nothing. Its assignment is closed.');
+    expect(fact(dialog, 'Did')).toBeNull();
+    expect(dialog.querySelector('[data-readout]')!.textContent).not.toMatch(/[Ff]inished/);
+
+    fireEvent.click(symbol(dialog, 'Artist · Draw the diagram · Finished'));
+    expect(who(dialog)).toBe('ArtistFinished');
+    expect(tone()).toBe('done');
+    expect(fact(dialog, 'Did')).toBe('Finished Draw the diagram.');
+    expect(fact(dialog, 'Waiting on')).toBe(`Nothing. The assignment closed at ${at}.`);
+    expect(fact(dialog, 'Ended')).toBeNull();
+  });
+
+  it('takes how an agent’s cards ended from the one that closed last', async () => {
+    const closedAt = Date.now() - 3_600_000;
+    chat([summary(1)], { owner: 'agent:lead', names, chain: [
+      { id: 'asg_1', open: true, holderKey: 'agent:a', openedBy: 'agent:lead' },
+      // Finished once, then given the same work again and had it revoked; and the other way round.
+      { id: 'asg_2', open: false, holderKey: 'agent:b', parentId: 'asg_1', subject: 'Review the build', closedAt: closedAt - 60_000, outcome: 'completed' },
+      { id: 'asg_3', open: false, holderKey: 'agent:b', parentId: 'asg_1', subject: 'Review the build', closedAt, outcome: 'revoked' },
+      { id: 'asg_4', open: false, holderKey: 'agent:c', parentId: 'asg_1', subject: 'Write the notes', closedAt, outcome: 'completed' },
+      { id: 'asg_5', open: false, holderKey: 'agent:c', parentId: 'asg_1', subject: 'Write the notes', closedAt: closedAt - 60_000, outcome: 'surrendered' },
+    ] });
+    fireEvent.click((await pills())[0]);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(nodes(dialog).slice(2)).toEqual([['Tester · Review the build · Revoked', 'idle', 'revoked'],
+      ['Writer · Write the notes · Finished', 'done', 'completed']]));
+    expect(linkTitles(dialog).slice(1, 3)).toEqual(['Coder no longer depends on Tester', 'Coder worked with Writer']);
+    fireEvent.click(symbol(dialog, 'Tester · Review the build · Revoked'));
+    expect(fact(dialog, 'Ended')).toBe(`The assignment for Review the build was revoked at ${clockText(closedAt, Date.now())}. It is not recorded as finished.`);
+    fireEvent.click(symbol(dialog, 'Writer · Write the notes · Finished'));
+    expect(fact(dialog, 'Did')).toBe('Finished Write the notes.');
+  });
+
+  it.each([
+    ['failed', { state: 'failed', failReason: 'A duplicate.' }, 'Failed'],
+    ['shelved', { state: 'iceboxed' }, 'Shelved'],
+  ] as const)('calls the links of %s work past dependencies, each saying how its card ended', async (_, patch, label) => {
+    const closedAt = Date.now() - 3_600_000;
+    const run = chat([summary(1, { ...patch, holders: [] })], { owner: 'agent:lead', names, chain: [
+      { id: 'asg_1', open: false, holderKey: 'agent:a', openedBy: 'agent:lead', subject: 'Build the thing', closedAt, outcome: 'revoked' },
+      { id: 'asg_2', open: false, holderKey: 'agent:b', parentId: 'asg_1', subject: 'Review the build', closedAt, outcome: 'completed' },
+      // Still recorded as open when the item ended: the link is past, and nothing says how the card ended.
+      { id: 'asg_3', open: true, holderKey: 'agent:c', parentId: 'asg_1', subject: 'Write the notes' },
+    ] });
+    fireEvent.click((await pills())[0]);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(nodes(dialog)).toEqual([['Lead · Delivery owner', 'idle', null], ['Coder · Build the thing · Revoked', 'idle', 'revoked'],
+      ['Tester · Review the build · Finished', 'done', 'completed'], ['Writer · Write the notes', 'idle', null]]));
+    expect(tag(dialog).textContent).toBe(label);
+    expect(legend(dialog)).toEqual(['Past dependency']);
+    expect(linkTitles(dialog)).toEqual(['Lead no longer depends on Coder', 'Coder worked with Tester', 'Coder depended on Writer']);
+    expect([...dialog.querySelectorAll('[data-link] .tb-chat-wi-wire')].map(wire => wire.getAttribute('stroke-dasharray'))).toEqual(['4 4', '4 4', '4 4']);
+    fireEvent.click(symbol(dialog, 'Coder · Build the thing · Revoked'));
+    expect(fact(dialog, 'Ended')).toBe(`The assignment for Build the thing was revoked at ${clockText(closedAt, Date.now())}. It is not recorded as finished.`);
+    expect(fact(dialog, 'Did')).toBeNull();
+    expect(run.counts).toEqual({ page: 1, cards: 1, name: 4 });
+  });
+});
+
+describe('the sheet: plan steps and the agents recorded with them', () => {
+  const names = { 'agent:lead': 'Lead', 'agent:a': 'Coder', 'agent:b': 'Tester', 'agent:x': 'Publisher', 'agent:y': null };
+  const chain: WorkItemCards['cards'] = [
+    { id: 'asg_1', open: true, holderKey: 'agent:a', openedBy: 'agent:lead', subject: 'Build the thing' },
+    { id: 'asg_2', open: true, holderKey: 'agent:b', reviewsId: 'asg_1', openedBy: 'agent:a', subject: 'Review the build' },
+  ];
+  const LEAD = 'Lead · Delivery owner', CODER = 'Coder · Build the thing · Idle', TESTER = 'Tester · Review the build · Idle';
+  /** The planned item, opened, with its chain read: the owner, the coder under it and the tester reviewing the coder. */
+  async function planned(plan: WorkItemPlan, options: Parameters<typeof chat>[1] = {}) {
+    const run = chat([summary(1, { plan })], { owner: 'agent:lead', names, chain, idleOnTap: true, ...options });
+    fireEvent.click((await pills())[0]);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(symbols(dialog)).toEqual([LEAD, CODER, TESTER]));
+    return { run, dialog };
+  }
+  const pick = (dialog: HTMLElement, id: string) => fireEvent.click(within(stepRow(dialog, id)).getByRole('button'));
+  /** The symbols lit, and the one of them the readout is on. */
+  const lit = (dialog: HTMLElement) => ({
+    pressed: [...dialog.querySelectorAll('.tb-chat-wi-node[aria-pressed="true"]')].map(node => node.getAttribute('aria-label')),
+    primary: [...dialog.querySelectorAll('.tb-chat-wi-node[data-primary]')].map(node => node.getAttribute('aria-label')),
+  });
+  const marked = (dialog: HTMLElement, attribute: string) =>
+    [...dialog.querySelectorAll<HTMLElement>(`[data-plan-step][${attribute}]`)].map(row => row.dataset.planStep);
+  const updatedAt = Date.now() - 3_600_000;
+
+  it('shows on each step’s row the agents recorded with it, primary first, and none for a step that records none', async () => {
+    const { dialog } = await planned(planOf(['build'], [
+      planStep('outline', { status: 'done', sessionKeys: ['agent:lead'] }),
+      // A session, then the holder of a card: the session comes first.
+      planStep('build', { sessionKeys: ['agent:b'], assignmentIds: ['asg_1'] }),
+      planStep('review', { assignmentIds: ['asg_2'] }),
+      planStep('all', { sessionKeys: ['agent:a', 'agent:b', 'agent:lead'], assignmentIds: ['asg_2', 'asg_1'] }),
+      // Edited and confirmed by agents of the chain, and recorded with none.
+      planStep('notes', { status: 'done', updatedBySession: 'agent:a', confirmations: [
+        { kind: 'attest', at: updatedAt, byProcess: false, summary: null, bySession: 'agent:b', byYou: false, byPerson: false }] }),
+      planStep('unlinked', { assignmentIds: ['asg_gone'] }),
+    ], { updatedBySession: 'agent:lead' }));
+    const shown = (label: string, text: string, glyphs: number) => ({ label, role: 'img', glyphs, names: text, hidden: 'true' });
+    expect(rowAgents(dialog, 'outline')).toEqual(shown('Lead', 'Lead', 1));
+    expect(rowAgents(dialog, 'build')).toEqual(shown('Tester and Coder', 'Tester & Coder', 2));
+    expect(rowAgents(dialog, 'review')).toEqual(shown('Tester', 'Tester', 1));
+    expect(rowAgents(dialog, 'all')).toEqual(shown('Coder, Tester and Lead', 'Coder & Tester & Lead', 3));
+    expect(rowAgents(dialog, 'notes')).toBeNull();
+    expect(rowAgents(dialog, 'unlinked')).toBeNull();
+    expect(stepRow(dialog, 'build').querySelector('.tb-chat-wi-sub')?.getAttribute('title')).toBe('Tester and Coder');
+    expect(dialog.querySelector('ol.tb-chat-wi-steps')?.getAttribute('data-agents')).toBe('true');
+    // Each agent has one signature wherever it is drawn: on a row, and on its symbol.
+    const ink = (root: Element) => [...root.querySelectorAll('[data-ink]')].map(glyph => glyph.getAttribute('data-ink') + glyph.innerHTML);
+    expect(ink(stepRow(dialog, 'review'))).toEqual(ink(symbol(dialog, TESTER)));
+    expect(ink(stepRow(dialog, 'build'))).toEqual([...ink(symbol(dialog, TESTER)), ...ink(symbol(dialog, CODER))]);
+    expect(ink(stepRow(dialog, 'outline'))).toEqual(ink(symbol(dialog, LEAD)));
+  });
+
+  it('marks no row as carrying agents when no step records any', async () => {
+    const { dialog } = await planned(planOf(['build'], [planStep('outline', { status: 'done', updatedBySession: 'agent:a' }),
+      planStep('build', { updatedBySession: 'agent:a' })], { updatedBySession: 'agent:a' }));
+    expect(dialog.querySelector('ol.tb-chat-wi-steps')).not.toBeNull();
+    expect(dialog.querySelector('ol.tb-chat-wi-steps')?.hasAttribute('data-agents')).toBe(false);
+    expect(dialog.querySelectorAll('.tb-chat-wi-sub')).toHaveLength(0);
+  });
+
+  it('shows an agent recorded with a step but not drawn in the chain only once its name has been read', async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const { dialog } = await planned(planOf([], [
+      planStep('publish', { sessionKeys: ['agent:x'] }),
+      planStep('both', { sessionKeys: ['agent:x', 'agent:a'] }),
+      // Its name cannot be read: it is never shown by its key.
+      planStep('unnamed', { sessionKeys: ['agent:y'] }),
+    ]), { holdNames: { 'agent:x': held } });
+    expect(rowAgents(dialog, 'publish')).toBeNull();
+    expect(rowAgents(dialog, 'both')).toMatchObject({ label: 'Coder', names: 'Coder', glyphs: 1 });
+    expect(rowAgents(dialog, 'unnamed')).toBeNull();
+    pick(dialog, 'publish');
+    expect(explained(dialog, 'publish')).toBe('Not started.');
+    await act(async () => { release(); });
+    await waitFor(() => expect(rowAgents(dialog, 'publish')).toMatchObject({ label: 'Publisher', names: 'Publisher', glyphs: 1 }));
+    expect(rowAgents(dialog, 'both')).toMatchObject({ label: 'Publisher and Coder', names: 'Publisher & Coder', glyphs: 2 });
+    expect(rowAgents(dialog, 'unnamed')).toBeNull();
+    expect(explained(dialog, 'publish')).toBe('Not started. Recorded with Publisher.');
+    expect(dialog.textContent).not.toMatch(/agent:[xy]/);
+    // It has no symbol to select: the chain is as it was, and the readout stays where it was.
+    expect(symbols(dialog)).toEqual([LEAD, CODER, TESTER]);
+    pick(dialog, 'both');
+    expect(lit(dialog)).toEqual({ pressed: [CODER], primary: [CODER] });
+    pick(dialog, 'publish');
+    expect(who(dialog)).toBe('CoderIdle');
+    expect(lit(dialog)).toEqual({ pressed: [CODER], primary: [CODER] });
+  });
+
+  it('selects a step’s primary agent for the readout, lights every agent recorded with it, and marks an agent’s steps when the agent is selected', async () => {
+    const { dialog } = await planned(planOf(['build'], [
+      planStep('outline', { status: 'done', sessionKeys: ['agent:lead'] }),
+      planStep('build', { sessionKeys: ['agent:b'], assignmentIds: ['asg_1'] }),
+      planStep('review', { assignmentIds: ['asg_2'] }),
+      planStep('notes'),
+      // Edited by the tester and confirmed by the coder: neither is recorded with it.
+      planStep('edited', { status: 'done', updatedBySession: 'agent:b', confirmations: [
+        { kind: 'attest', at: updatedAt, byProcess: false, summary: null, bySession: 'agent:a', byYou: false, byPerson: false }] }),
+    ]));
+    // Opening the build step: the tester, named first, takes the readout; the coder, holder of the card it names, is lit with it.
+    pick(dialog, 'build');
+    expect(within(stepRow(dialog, 'build')).getByRole('button').getAttribute('aria-expanded')).toBe('true');
+    expect(marked(dialog, 'data-selected')).toEqual(['build']);
+    expect(who(dialog)).toBe('TesterIdle');
+    expect(lit(dialog)).toEqual({ pressed: [CODER, TESTER], primary: [TESTER] });
+    expect(dialog.querySelector('[data-readout]')?.getAttribute('data-readout')).toBe(symbol(dialog, TESTER).getAttribute('data-node'));
+    // No step is marked as an agent's while a step is open.
+    expect(marked(dialog, 'data-related')).toEqual([]);
+    // Another step: its one agent.
+    pick(dialog, 'outline');
+    expect(marked(dialog, 'data-selected')).toEqual(['outline']);
+    expect(who(dialog)).toMatch(/^Lead/);
+    expect(lit(dialog)).toEqual({ pressed: [LEAD], primary: [LEAD] });
+    // A step that records nobody leaves the readout where it is, and lights only that.
+    pick(dialog, 'edited');
+    expect(who(dialog)).toMatch(/^Lead/);
+    expect(lit(dialog)).toEqual({ pressed: [LEAD], primary: [LEAD] });
+    pick(dialog, 'notes');
+    expect(lit(dialog)).toEqual({ pressed: [LEAD], primary: [LEAD] });
+    // Selecting an agent closes the step and marks the steps recorded with that agent: not ones it only edited or confirmed.
+    fireEvent.click(symbol(dialog, TESTER));
+    expect(marked(dialog, 'data-selected')).toEqual([]);
+    expect(lit(dialog)).toEqual({ pressed: [TESTER], primary: [TESTER] });
+    expect(marked(dialog, 'data-related')).toEqual(['build', 'review']);
+    fireEvent.click(symbol(dialog, CODER));
+    expect(marked(dialog, 'data-related')).toEqual(['build']);
+    fireEvent.click(symbol(dialog, LEAD));
+    expect(marked(dialog, 'data-related')).toEqual(['outline']);
+    // Closing an open step leaves its primary agent selected, with its steps marked.
+    pick(dialog, 'review');
+    expect(lit(dialog)).toEqual({ pressed: [TESTER], primary: [TESTER] });
+    pick(dialog, 'review');
+    expect(marked(dialog, 'data-selected')).toEqual([]);
+    expect(who(dialog)).toBe('TesterIdle');
+    expect(marked(dialog, 'data-related')).toEqual(['build', 'review']);
+  });
+
+  it('shows Now on every step the plan records as in progress', async () => {
+    const { dialog } = await planned(planOf(['review', 'build'], [planStep('outline', { status: 'done' }), planStep('build'), planStep('review'),
+      planStep('publish')]));
+    const badges = () => [...dialog.querySelectorAll('[data-plan-step]')].map(row => [row.getAttribute('data-plan-step'), row.getAttribute('data-mark'),
+      row.getAttribute('data-current'), row.querySelector('.tb-chat-wi-badge')?.textContent ?? null]);
+    expect(badges()).toEqual([['outline', 'done', null, null], ['build', 'now', 'true', 'Now'], ['review', 'now', 'true', 'Now'],
+      ['publish', 'todo', null, null]]);
+    expect(dialog.querySelector('ol.tb-chat-wi-steps')?.hasAttribute('data-quiet')).toBe(false);
+  });
+
+  it('shows no step as in progress when the plan records none, and marks the list quiet', async () => {
+    const { dialog } = await planned(planOf([], [planStep('outline', { status: 'done' }), planStep('build'), planStep('review')]));
+    expect(dialog.querySelectorAll('.tb-chat-wi-badge')).toHaveLength(0);
+    expect(marked(dialog, 'data-current')).toEqual([]);
+    expect(dialog.querySelector('ol.tb-chat-wi-steps')?.getAttribute('data-quiet')).toBe('true');
+  });
+
+  it('says of an opened step who is recorded with it and who last updated it, and never that its editor is on it', async () => {
+    const at = clockText(updatedAt, Date.now());
+    const edit = { updatedBySession: 'agent:lead', updatedAt };
+    const { dialog } = await planned(planOf(['two', 'one', 'bare', 'edited', 'yours', 'someone'], [
+      planStep('two', { ...edit, sessionKeys: ['agent:b'], assignmentIds: ['asg_1'] }),
+      planStep('one', { assignmentIds: ['asg_2'] }),
+      planStep('bare'),
+      planStep('edited', { updatedBySession: 'agent:a', updatedAt }),
+      planStep('yours', { updatedByYou: true, updatedAt }),
+      planStep('someone', { updatedByPerson: true }),
+      planStep('pending', { updatedBySession: 'agent:a', updatedAt }),
+      planStep('pending-with', { ...edit, sessionKeys: ['agent:a', 'agent:b'] }),
+      planStep('done', { ...edit, status: 'done' }),
+      planStep('done-with', { ...edit, status: 'done', sessionKeys: ['agent:lead'] }),
+      planStep('sealed-with', { ...edit, status: 'done', sessionKeys: ['agent:a'], confirmations: [
+        { kind: 'attest', at: updatedAt, byProcess: false, summary: null, bySession: 'agent:b', byYou: false, byPerson: false }] }),
+      planStep('failed', { ...edit, status: 'failed', failureReason: 'Checks failed' }),
+      planStep('failed-with', { ...edit, status: 'failed', failureReason: 'Checks failed', assignmentIds: ['asg_2', 'asg_1'] }),
+    ], { updatedBySession: 'agent:lead' }));
+    const said = (id: string) => { pick(dialog, id); return explained(dialog, id); };
+    // In progress: the agents recorded with it, then who last edited it, as an edit.
+    expect(said('two')).toBe(`Tester and Coder are recorded on this step, which is in progress. Lead last updated it at ${at}.`);
+    expect(said('one')).toBe('Tester is recorded on this step, which is in progress.');
+    expect(said('bare')).toBe('This step is in progress.');
+    expect(said('edited')).toBe(`This step is in progress. Coder last updated it at ${at}.`);
+    expect(said('yours')).toBe(`This step is in progress. You last updated it at ${at}.`);
+    expect(said('someone')).toBe('This step is in progress. Someone last updated it.');
+    // Not started: nothing of who wrote the plan or edited the step.
+    expect(said('pending')).toBe('Not started.');
+    expect(said('pending-with')).toBe('Not started. Recorded with Coder and Tester.');
+    // Done and failed keep who marked them, and add who is recorded with them.
+    expect(said('done')).toBe(`Lead marked this step done at ${at}. Nobody else has confirmed it.`);
+    expect(said('done-with')).toBe(`Lead marked this step done at ${at}. Nobody else has confirmed it. Recorded with Lead.`);
+    expect(said('sealed-with')).toBe(`Lead marked this step done at ${at}. Recorded with Coder.Confirmed by Tester at ${at}.`);
+    expect(said('failed')).toBe(`Lead marked this step failed at ${at}.`);
+    expect(said('failed-with')).toBe(`Lead marked this step failed at ${at}. Recorded with Tester and Coder.`);
+    // One step is open at a time, and none of them says its editor is on it or has not started it.
+    expect(dialog.querySelectorAll('.tb-chat-wi-explain')).toHaveLength(1);
+    for (const row of dialog.querySelectorAll<HTMLElement>('[data-plan-step]')) {
+      expect(said(row.dataset.planStep!), row.dataset.planStep).not.toMatch(/on this step now|has not started|have not started/);
+    }
   });
 });
 
@@ -1097,18 +1680,53 @@ describe('work item IDs in messages and the composer', () => {
     link.focus();
     fireEvent.click(link);
     const dialog = await screen.findByRole('dialog', { name: 'Product: Item 1' });
-    expect(within(dialog).getByText('Closed', { exact: true })).toBeTruthy();
-    expect(run.counts).toEqual({ page: 1, cards: 1 });
+    await tagged(dialog, 'Closed');
+    await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 }));
     fireEvent.keyDown(dialog, { key: 'Escape' });
     expect(document.activeElement).toBe(link);
+  });
+
+  it('closes a view opened from an ID in a message when its pressed pill is pressed, and opens another item from that item’s pill', async () => {
+    const run = chat([summary(1, { state: 'closed', holders: [] }), summary(2, { state: 'closed', holders: [] })], { message: `Check ${id}.` });
+    const [first, second] = await pills();
+    const link = await reference();
+    expect([first, second].map(pill => pill.getAttribute('aria-pressed'))).toEqual(['false', 'false']);
+    fireEvent.click(link);
+    expect(await screen.findByRole('dialog', { name: 'Product: Item 1' })).toBeTruthy();
+    // The view was opened from the message, and the item's pill is the one shown pressed.
+    expect([first, second].map(pill => pill.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
+    await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 }));
+    fireEvent.click(first);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect([first, second].map(pill => pill.getAttribute('aria-pressed'))).toEqual(['false', 'false']);
+    expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 });
+    // Pressed again it opens the item, as from any pill, and once more closes it.
+    fireEvent.click(first);
+    expect(await screen.findByRole('dialog', { name: 'Product: Item 1' })).toBeTruthy();
+    expect(first.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(first);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // From the message again: a pill that is not pressed opens its own item in place of the one shown.
+    fireEvent.click(link);
+    expect(await screen.findByRole('dialog', { name: 'Product: Item 1' })).toBeTruthy();
+    fireEvent.click(second);
+    expect(await screen.findByRole('dialog', { name: 'Product: Item 2' })).toBeTruthy();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect([first, second].map(pill => pill.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+    expect(run.send).not.toHaveBeenCalled();
   });
 
   it('shows the unavailable message for an unknown item with one scoped lookup', async () => {
     const run = chat([], { message: `Check ${id} and wi_1234.` });
     fireEvent.click(await reference());
     const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText('This work item is no longer available.')).toBeTruthy();
+    await waitFor(() => expect(lede(dialog)).toBe('This work item is no longer available.'));
+    expect(dialog.querySelector('.tb-chat-wi-empty')?.textContent).toBe('This work item is no longer available.');
+    // Nothing offers its ID: not the caption, and not the record's link or Insert.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record' }));
+    expect(dialog.querySelector('[data-record]')).not.toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Insert work item ID' })).toBeNull();
+    expect(within(dialog).queryAllByRole('link')).toEqual([]);
     expect(run.counts).toEqual({ cards: 1 });
   });
 
@@ -1119,9 +1737,9 @@ describe('work item IDs in messages and the composer', () => {
     expect(run.counts).toEqual({ page: 1 });
     fireEvent.click(await reference());
     const dialog = await screen.findByRole('dialog', { name: 'Product: Item 1' });
-    expect(within(dialog).getByText('Completed', { exact: true })).toBeTruthy();
+    await tagged(dialog, 'Completed');
     expect(screen.getByText('Couldn’t load work items')).toBeTruthy();
-    expect(run.counts).toEqual({ page: 1, cards: 1 });
+    await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 }));
   });
 
   it.each([false, true])('hides the ID action after a cached open item is confirmed gone (legacy host: %s)', async legacyHost => {
@@ -1131,8 +1749,11 @@ describe('work item IDs in messages and the composer', () => {
     expect(run.counts).toEqual({ page: 1 });
     fireEvent.click(await reference());
     const dialog = await screen.findByRole('dialog');
-    await within(dialog).findByText('This work item is no longer available.');
+    await waitFor(() => expect(lede(dialog)).toBe('This work item is no longer available.'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record' }));
+    expect(dialog.querySelector('[data-record]')).not.toBeNull();
     expect(within(dialog).queryByRole('button', { name: /Insert work item ID|Copy ID/ })).toBeNull();
+    expect(within(dialog).queryAllByRole('link')).toEqual([]);
     expect(run.counts).toEqual({ page: 1, cards: 1 });
     expect(run.send).not.toHaveBeenCalled();
   });
@@ -1151,12 +1772,16 @@ describe('work item IDs in messages and the composer', () => {
     composer.setSelectionRange(0, composer.value.length);
     fireEvent.click((await pills())[0]);
     const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 }));
+    // Insert sits in the record, which the reader opens; opening it reads nothing this transport does not offer.
+    expect(within(dialog).queryByRole('button', { name: 'Insert work item ID' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Insert work item ID' }));
     expect(composer.value).toBe(`Keep my draft ${id}`);
     expect(document.activeElement).toBe(composer);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(run.send).not.toHaveBeenCalled();
-    expect(run.counts).toEqual({ page: 1 });
+    expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 });
   });
 
   it('links the short caption without copying or changing the draft', async () => {
@@ -1178,7 +1803,7 @@ describe('work item IDs in messages and the composer', () => {
       expect(writeText).not.toHaveBeenCalled();
       expect(within(dialog).queryByRole('button', { name: /Copy ID/ })).toBeNull();
       expect(composer.value).toBe('Keep my draft');
-      expect(run.counts).toEqual({ page: 1 });
+      await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 }));
       expect(run.send).not.toHaveBeenCalled();
     } finally {
       if (original) Object.defineProperty(navigator, 'clipboard', original);
@@ -1198,6 +1823,9 @@ describe('work item IDs in messages and the composer', () => {
     fireEvent.click((await pills())[0]);
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('link', { name: 'wi_0000' })).toBeTruthy();
+    await waitFor(() => expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record' }));
+    expect(within(dialog).getByRole('link', { name: id }).getAttribute('href')).toBe(`/work-items/${id}`);
     if (supportsInsert) {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Insert work item ID' }));
       const ready = events.find(event => event.event === 'ready')!;
@@ -1211,6 +1839,6 @@ describe('work item IDs in messages and the composer', () => {
       expect(events.some(event => event.event === 'draft-insert-requested')).toBe(false);
     }
     expect(run.send).not.toHaveBeenCalled();
-    expect(run.counts).toEqual({ page: 1 });
+    expect(run.counts).toEqual({ page: 1, cards: 1, name: 1 });
   });
 });

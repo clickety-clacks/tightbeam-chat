@@ -1,8 +1,10 @@
 // The work item viewer against one Tightbeam package on an isolated scratch base, with a stand-in
 // model and headless Chromium. On a Gateway with plans: an agent writes a plan, another agent's
 // review seals a step, the agent's own verdict cannot, and the viewer shows it from a pill, from
-// search and on its own page, following live changes across a Gateway restart. On a Gateway
-// without plans: the current-state view, and search falling back to the reader's own list.
+// search and on its own page, following live changes across a Gateway restart, with the item's
+// own agents drawn as the dependency diagram under the plan and the selected agent's readout.
+// On a Gateway without plans: the same view without a plan, and search falling back to the
+// reader's own list.
 // No secrets and no network model.
 // Usage: CHAT_REPLAY_TOOLS=<tools> node scripts/compat/viewer.mjs <tightbeam package dir> <chat app dir> <out dir> [version]
 import { execFile, spawn } from 'node:child_process';
@@ -136,32 +138,52 @@ async function step(name, body) {
   }
 }
 
-const shownSteps = viewer => viewer.locator('.tb-chat-plan-steps > li[data-plan-step]').evaluateAll(rows => rows.map(row => {
-  const name = row.querySelector('.tb-chat-plan-name');
-  const failure = name?.querySelector('.tb-chat-plan-failure')?.textContent ?? '';
-  return { step: row.dataset.planStep, mark: row.querySelector('.tb-chat-plan-mark')?.dataset.mark,
-    name: name ? name.textContent.slice(0, name.textContent.length - failure.length).trim() : null,
-    failure: failure || null, current: row.dataset.current === 'true' };
-}));
+const shownSteps = viewer => viewer.locator('.tb-chat-wi-steps > li[data-plan-step]').evaluateAll(rows => rows.map(row => ({
+  step: row.dataset.planStep, mark: row.dataset.mark,
+  name: row.querySelector('.tb-chat-wi-step-title')?.textContent.trim() ?? null,
+  failure: row.querySelector('.tb-chat-wi-failure')?.textContent ?? null, current: row.dataset.current === 'true' })));
 async function expand(viewer, id) {
   const row = viewer.locator(`li[data-plan-step="${id}"]`);
-  if (!await row.locator('.tb-chat-plan-detail').count()) await row.locator('button.tb-chat-plan-row').click();
-  await row.locator('.tb-chat-plan-detail').waitFor();
-  return (await row.locator('.tb-chat-plan-detail').innerText()).replace(/\s+/g, ' ').trim();
+  const button = row.locator('button').first();
+  if (await button.getAttribute('aria-expanded') !== 'true') await button.click();
+  await row.locator('.tb-chat-wi-explain').waitFor();
+  return (await row.locator('.tb-chat-wi-explain').innerText()).replace(/\s+/g, ' ').trim();
 }
 async function checkPlan(viewer, label) {
-  await viewer.locator('.tb-chat-plan').waitFor();
+  await viewer.locator('.tb-chat-wi-steps').waitFor();
   const rows = await shownSteps(viewer);
   const want = [['outline', 'sealed', null, false], ['code', 'done', null, false],
-    ['checks', 'done', 'Two checks failed on the sample build', false], ['ship', 'now', null, true], ['release', 'todo', null, false]];
+    ['checks', 'failed', 'Two checks failed on the sample build', false], ['ship', 'now', null, true], ['release', 'todo', null, false]];
   check(JSON.stringify(rows.map(row => [row.step, row.mark, row.failure, row.current])) === JSON.stringify(want),
     `${label}: marks ${JSON.stringify(rows)}`);
   const outline = await expand(viewer, 'outline');
-  check(/Confirmed by Compat reviewer\./.test(outline), `${label}: reviewer named as confirmer: ${outline}`);
+  check(/Confirmed by Compat reviewer/.test(outline), `${label}: reviewer named as confirmer: ${outline}`);
   const code = await expand(viewer, 'code');
   check(/Nobody else has confirmed it\./.test(code), `${label}: own verdict does not confirm: ${code}`);
   const text = await viewer.innerText();
   for (const hidden of ['att_', USER, 'agent:']) check(!text.includes(hidden), `${label}: "${hidden}" stays off screen`);
+}
+/**
+ * The item's own agents as the view draws them from the Gateway's rows: each agent holding a card is a
+ * symbol, the selected one has its readout under the drawing, Record opens and reads, and selecting an
+ * agent or a step marks the other. The reviewer's card hangs under the builder's it reviews.
+ */
+async function checkChain(viewer, label, agents) {
+  await until(async () => (await viewer.locator('g[data-node]').count()) >= agents.length, 60_000, `${label}: the chain is drawn`);
+  const drawn = await viewer.locator('g[data-node]').evaluateAll(rows => rows.map(row => row.getAttribute('aria-label').split(' · ')[0]));
+  for (const name of agents) check(drawn.includes(name), `${label}: ${name} is drawn (${JSON.stringify(drawn)})`);
+  check(await viewer.locator('.tb-chat-wi-readout[data-readout]').count() === 1, `${label}: a readout under the drawing`);
+  const first = viewer.locator('g[data-node]').filter({ hasText: agents[0] }).first();
+  await first.click();
+  check(await first.getAttribute('aria-pressed') === 'true', `${label}: selecting an agent selects its symbol`);
+  check((await viewer.locator('.tb-chat-wi-readout').innerText()).includes(agents[0]), `${label}: the readout names the selected agent`);
+  // Record opens on what the Gateway returns; the request text and activity may be absent on older Gateways.
+  const record = viewer.getByRole('button', { name: /^Record/ });
+  await record.click();
+  await viewer.locator('[data-record]').waitFor();
+  check((await viewer.locator('[data-record] .tb-chat-wi-fullid').innerText()).startsWith('wi_'), `${label}: the record carries the full ID`);
+  await record.click();
+  await viewer.locator('[data-record]').waitFor({ state: 'detached' });
 }
 
 let passed = false;
@@ -205,6 +227,9 @@ try {
     });
     id = filed?.workItem?.id ?? filed?.id;
     check(/^wi_/.test(id ?? ''), `work item id from ${JSON.stringify(filed)}`);
+    // The builder holds a card on every path, so the chain has its agent; the key makes this and write-plan's assign one card.
+    await cli('assign', '--session', keys['test:builder'], '--subject', 'Build the sample viewer', '--work-item', id,
+      '--effect-kind', 'code', '--key', 'viewer-build');
     facts.workItemId = id;
   });
   fs.writeFileSync(path.join(root, 'map.json'), JSON.stringify({ version: 1, gateways: [{ origin: GATEWAY, baseDir: base }] }));
@@ -270,9 +295,10 @@ try {
   await step('standalone-page', async () => {
     standalone = await open(`${CHAT}/work-item?wi=${id}`);
     const viewer = standalone.locator(`section[data-work-item-viewer="${id}"]`);
-    await viewer.locator('.tb-chat-work-sheet-meta').waitFor();
+    await viewer.locator('.tb-chat-wi-meta').waitFor();
     if (plans) await checkPlan(viewer, 'standalone');
-    else check(await viewer.locator('.tb-chat-plan').count() === 0, 'no plan on a Gateway without plans');
+    else check(await viewer.locator('.tb-chat-wi-steps').count() === 0, 'no plan on a Gateway without plans');
+    await checkChain(viewer, 'standalone', plans ? ['Compat builder', 'Compat reviewer'] : ['Compat builder']);
     await standalone.screenshot({ path: path.join(outDir, 'standalone.png') });
   });
 
@@ -284,12 +310,14 @@ try {
     if (await notes.count()) await notes.click();
     await pill.click();
     let viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${id}"]`);
-    await viewer.locator('.tb-chat-work-sheet-meta').waitFor();
+    await viewer.locator('.tb-chat-wi-meta').waitFor();
     if (plans) await checkPlan(viewer, 'pill');
-    else check(await viewer.locator('.tb-chat-plan').count() === 0, 'pill: no plan');
+    else check(await viewer.locator('.tb-chat-wi-steps').count() === 0, 'pill: no plan');
+    check(await pill.getAttribute('aria-pressed') === 'true', 'pill: the open item\'s pill is pressed');
     await tab.screenshot({ path: path.join(outDir, 'pill.png') });
-    await viewer.getByRole('button', { name: 'Close work item', exact: true }).click();
+    await viewer.locator('button[data-close]').click();
     await viewer.waitFor({ state: 'detached' });
+    check(await pill.getAttribute('aria-pressed') === 'false', 'pill: back at the strip');
     await tab.getByRole('button', { name: 'Search work items', exact: true }).click();
     const finder = tab.getByRole('dialog', { name: 'Find a work item', exact: true });
     await finder.getByRole('searchbox').fill(plans ? 'outline' : 'sample viewer');
@@ -300,10 +328,10 @@ try {
     if (plans) {
       await finder.locator('.tb-chat-work-search-step[data-plan-step="outline"]').click();
       viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${id}"]`);
-      await viewer.locator('li[data-plan-step="outline"] .tb-chat-plan-detail').waitFor();
+      await viewer.locator('li[data-plan-step="outline"] .tb-chat-wi-explain').waitFor();
     } else {
       await result.click();
-      await tab.locator(`[role="dialog"][data-work-item-viewer="${id}"] .tb-chat-work-sheet-meta`).waitFor();
+      await tab.locator(`[role="dialog"][data-work-item-viewer="${id}"] .tb-chat-wi-meta`).waitFor();
     }
     await tab.close();
   });
@@ -315,12 +343,13 @@ try {
     await until(async () => (await viewer.locator('li[data-plan-step="release"]').getAttribute('data-current')) === 'true',
       30_000, 'the open page follows a live plan change');
     check(await viewer.locator('li[data-plan-step="ship"]').getAttribute('data-mark') === 'done', 'ship marked done, unconfirmed');
+    check(await viewer.locator('g[data-node]').count() >= 2, 'the drawing is still there after the plan changed');
     // Across a Gateway restart the page subscribes again and reads the change it missed.
     await stopGateway();
     if (gateway.exitCode === null && gateway.signalCode === null) await once(gateway, 'exit', { signal: AbortSignal.timeout(90_000) });
     await startGateway();
     await as('test:builder', 'work-item-plan', id, '--step', 'release', '--status', 'failed', '--reason', 'The sample registry is offline');
-    await until(async () => (await viewer.locator('li[data-plan-step="release"] .tb-chat-plan-failure').count()) === 1,
+    await until(async () => (await viewer.locator('li[data-plan-step="release"] .tb-chat-wi-failure').count()) === 1,
       120_000, 'the page reads the plan again after reconnecting');
     await standalone.screenshot({ path: path.join(outDir, 'standalone-live.png') });
   });

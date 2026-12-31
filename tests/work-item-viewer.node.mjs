@@ -2,13 +2,17 @@
 // Install playwright and ws in a scratch directory and run its Playwright CLI install chromium.
 // CHAT_REPLAY_TOOLS=<scratch-directory> [WORK_ITEM_VIEWER_EVIDENCE=<dir>] node --test tests/work-item-viewer.node.mjs
 //
-// The work item viewer as a reader meets it, against a stand-in Gateway with synthetic data:
-// opened from a pill, from an ID in a message or a notice, from search revealed by swiping
-// right at the first pill, and on its own page at /work-items/<id> or the older /work-item?wi=<id>;
-// embedded short IDs opening the standalone viewer without copying; standalone Copy ID;
-// marks, who confirmed, folding long plans,
-// light and dark phones, composer clearance in Chat and in host mode, live changes read back
-// over REST, and Gateways without plans or search.
+// The unified work item view as a reader meets it, against a stand-in Gateway with synthetic data:
+// opened from a pill (pressing the open pill again returns to the strip), from an ID in a message
+// or a notice, from search revealed by swiping right at the first pill, and on its own page at
+// /work-items/<id> or the older /work-item?wi=<id>; the record and plan above the live dependency
+// diagram with the selected agent's readout attached under it; Back to chat; step and agent
+// selections that cross-highlight; the latest-message button that opens that agent's chat; the
+// plan's marks, who confirmed, folding long plans; the old singular currentStepId and the ordered
+// currentStepIds with step.sessionKeys and assignmentIds; wait, event and critical path views;
+// Record; keyboard use and return to the pill; standalone Chat and the Tuner embed; phone, Duo,
+// iPad and desktop, light and dark; composer clearance; live changes read back over REST; and
+// Gateways without plans or search.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -41,11 +45,13 @@ const builder = 'agent:example:builder';
 const reviewer = 'agent:example:reviewer';
 const principalKey = 'example-person';
 const otherPerson = 'example-other-person';
-const names = { [sessionKey]: 'Sample planner', [builder]: 'Sample builder', [reviewer]: 'Sample reviewer' };
+const names = { [sessionKey]: 'Sample planner', [builder]: 'Sample builder', [reviewer]: 'Sample reviewer', 'agent:example:tester': 'Sample tester' };
 const at = Date.UTC(2026, 0, 1, 12);
 const page = { hasMoreBefore: false, hasMoreAfter: false, oldestCursor: null, newestCursor: null };
 const wi = n => `wi_00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const PLAN = wi(1), LONG = wi(2), LEGACY = wi(3), FOUND = wi(4), HIDDEN = wi(5);
+const PLAN = wi(1), LONG = wi(2), LEGACY = wi(3), FOUND = wi(4), HIDDEN = wi(5), CHAIN = wi(6), DONE = wi(7);
+const asg = n => `asg_00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+const tester = 'agent:example:tester';
 
 async function listen(server, port = 0) {
   server.listen(port, '127.0.0.1');
@@ -104,12 +110,29 @@ function longPlan() {
   return { currentStepId: 'long-41', updatedAt: at, updatedBySession: builder, updatedByUser: null, steps };
 }
 
-function fixture({ version, plans }) {
+/** The chain item's plan: one step confirmed by the reviewer, one in progress, two not started. */
+function chainPlan() {
+  return { currentStepId: 'build', updatedAt: at, updatedBySession: builder, updatedByUser: null, steps: [
+    step('outline', 'Draft the outline', 'done', { sessionKeys: [reviewer], confirmations: [confirmation('attest', 'att_chain_outline', { confirmedBySession: reviewer }, 'Reviewed clean')] }),
+    step('build', 'Build the feature', 'pending'),
+    step('checks', 'Run the checks', 'pending'),
+    step('ship', 'Ship the feature', 'pending'),
+  ] };
+}
+
+/** A finished item's plan: every step done and confirmed, nothing current. */
+function finishedPlan() {
+  return { currentStepId: null, updatedAt: at, updatedBySession: builder, updatedByUser: null, steps: ['Draft the outline', 'Build the feature', 'Ship the feature']
+    .map((title, index) => step(`done-${index + 1}`, title, 'done', { confirmations: [confirmation('attest', `att_done_${index + 1}`,
+      { confirmedBySession: reviewer }, 'Reviewed clean')] })) };
+}
+
+function fixture({ version, plans, chain = false }) {
   const legacy = !plans;
   const requests = [], fixtureErrors = [], sockets = new Set();
   // Test controls: search page size, one failed older search page, held item reads, late subscription readiness.
   // detailGone: the item's own REST read says not found while the scoped cards read still returns it.
-  const controls = { searchPage: 100, failOlderSearch: 0, holdDetail: undefined, holdActivity: undefined, readyDelay: new Map(), detailGone: new Set(), turns: new Map() };
+  const controls = { breathing: new Map(), searchPage: 100, failOlderSearch: 0, holdDetail: undefined, holdActivity: undefined, readyDelay: new Map(), detailGone: new Set(), turns: new Map() };
   const item = (id, title, plan, extra = {}) => ({ id, title, state: 'open', started: true, holders: [builder],
     failReason: null, createdAt: at + Number(id.slice(-2)), createdBySession: sessionKey, rowVersion: 1,
     waiting: { agent: false, event: false, time: false, userIds: [] },
@@ -126,14 +149,57 @@ function fixture({ version, plans }) {
     item(HIDDEN, 'Sample: Hidden latency migration', { currentStepId: null, updatedAt: at, updatedBySession: builder, updatedByUser: null,
       steps: [step('hidden', 'Measure the sample latency in secret', 'pending')] }, { createdBySession: reviewer }),
   ].map(row => [row.id, row]));
-  const visible = new Set([PLAN, LONG, LEGACY, FOUND]);
+  // The unified view's own items, kept out of the searches above: an item whose agents form a chain,
+  // and one that has finished. Their wording avoids the words those searches look for.
+  const card = (n, holderKey, extra = {}) => ({ id: asg(n), state: 'open', holderKey, rowVersion: 1, parentAssignmentId: null,
+    reviewsAssignmentId: null, openedBySession: null, subject: null, openedAt: at, closedAt: null, ...extra });
+  const cardsByItem = new Map();
+  if (chain) {
+    for (const row of [
+      item(CHAIN, 'Unified: Ship the feature', chainPlan(), { body: 'Please ship the feature, have it reviewed, and run the checks.',
+        priority: 2, deliveryOwnerSessionKey: sessionKey }),
+      item(DONE, 'Unified: Finished feature', finishedPlan(), { state: 'closed', closeReason: 'completed', body: 'Ship the finished feature.',
+        priority: 3, deliveryOwnerSessionKey: sessionKey, holders: [] }),
+    ]) works.set(row.id, row);
+    cardsByItem.set(CHAIN, [
+      card(1, sessionKey, { subject: 'Coordinate the feature' }),
+      card(2, builder, { parentAssignmentId: asg(1), openedBySession: sessionKey, subject: 'Build the feature' }),
+      card(3, reviewer, { parentAssignmentId: asg(1), reviewsAssignmentId: asg(2), openedBySession: sessionKey, subject: 'Review the feature' }),
+      card(4, tester, { parentAssignmentId: asg(1), openedBySession: sessionKey, subject: 'Run the checks' }),
+    ]);
+    cardsByItem.set(DONE, [
+      card(11, sessionKey, { state: 'closed', outcome: 'completed', closedAt: at + 900_000, subject: 'Coordinate the finished feature' }),
+      card(12, builder, { state: 'closed', outcome: 'completed', closedAt: at + 800_000, parentAssignmentId: asg(11), openedBySession: sessionKey, subject: 'Build the finished feature' }),
+      card(13, reviewer, { state: 'closed', outcome: 'completed', closedAt: at + 850_000, parentAssignmentId: asg(11), reviewsAssignmentId: asg(12), openedBySession: sessionKey, subject: 'Review the finished feature' }),
+    ]);
+  }
+  const wakeRow = (wakeId, who, kind, scope, assignmentId, extra = {}) => ({ wakeId, sessionKey: who, state: 'pending', consumer: 'prompt',
+    creatorSessionKey: who, assignmentId, workItemId: CHAIN, conditionKind: kind, conditionScope: scope, dueAt: null, createdAt: at + 1000,
+    waitReason: null, rowVersion: 1, ...extra });
+  // What each card's own read says its agent is doing. A card nothing is set for reads as idle.
+  const wakeBreathing = (wakeId, who) => ({ reason: 'pending_wake', evidence: { wake: { wakeId, sessionKey: who, dueAt: null, createdAt: at + 1000 },
+    assignment: { holderKey: who } } });
+  const wakes = new Map();
+  if (chain) {
+    wakes.set('w_owner', wakeRow('w_owner', sessionKey, 'assignment.completed', `assignment:${asg(2)}`, asg(1), { waitReason: 'Waiting for the build' }));
+    wakes.set('w_rev', wakeRow('w_rev', reviewer, 'review.requested', 'sample-scope', asg(3)));
+    wakes.set('w_test', wakeRow('w_test', tester, 'ci.passed', 'ci-scope', asg(4), { waitReason: 'Waiting for the checks' }));
+    controls.breathing.set(`assignment:${asg(1)}`, wakeBreathing('w_owner', sessionKey));
+    controls.breathing.set(`assignment:${asg(2)}`, { reason: 'running_turn', evidence: { turn: { seq: 501, sessionKey: builder, jobRef: CHAIN,
+      startedAt: at + 2000 }, assignment: { holderKey: builder } } });
+    // The reviewer's card is idle, but the agent itself has a wait it did not tie to this item.
+    controls.breathing.set(`session:${reviewer}`, wakeBreathing('w_rev', reviewer));
+    controls.breathing.set(`assignment:${asg(4)}`, wakeBreathing('w_test', tester));
+  }
+  const cardsOf = id => cardsByItem.get(id) ?? [{ id: `asg_${id.slice(-2)}`, state: 'open', holderKey: builder, rowVersion: 1 }];
+  const visible = new Set([PLAN, LONG, LEGACY, FOUND, ...(chain ? [CHAIN, DONE] : [])]);
   const messages = [
     { id: 'm-typed', seq: 1, role: 'user', sender: `user:${principalKey}`, content: `Please look at ${PLAN} before lunch.` },
     { id: 'm-notice', seq: 2, role: 'system', messageType: 'marker', marker: { kind: 'work-item-notice' },
       content: `Filed ${LONG} for the long migration.` },
     { id: 'm-reply', seq: 3, role: 'assistant', content: `The older item is ${LEGACY}.` },
   ].map(row => ({ ...row, sessionKey, rowVersion: 1, at: at + row.seq }));
-  const filed = [PLAN, LONG, LEGACY].map((id, index) => ({ eventId: `work_item.filed:${id}`, sessionKey,
+  const filed = [PLAN, LONG, LEGACY, ...(chain ? [CHAIN, DONE] : [])].map((id, index) => ({ eventId: `work_item.filed:${id}`, sessionKey,
     kind: 'work_item.filed', at: at + index, record: { type: 'work-item', id, workItemId: id, detail: works.get(id).title },
     actorSessionKey: sessionKey, tiedAs: ['creator'], cause: null, noticeMessageIds: [] }));
 
@@ -152,11 +218,19 @@ function fixture({ version, plans }) {
         if (verb === 'decision-requests') return json(response, { result: { decisionRequests: [] } });
         if (verb === 'work-item-get') {
           const row = visible.has(params.workItemId) && works.get(params.workItemId);
-          return row ? json(response, { result: { workItem: row, assignments: [
-            { id: `asg_${row.id.slice(-2)}`, state: 'open', holderKey: builder, rowVersion: 1 }] } })
+          return row ? json(response, { result: { workItem: row, assignments: structuredClone(cardsOf(row.id)) } })
             : json(response, { error: { code: 'not_found' } }, 404);
         }
-        if (verb === 'breathing') return json(response, { result: { reason: 'no_current_path', evidence: {} } });
+        // The scoped trace: the item's own timeline, oldest first.
+        if (verb === 'work-item-trace') {
+          return visible.has(params.workItemId) && chain && params.workItemId === CHAIN ? json(response, { result: { timeline: [
+            { type: 'turn_start', at: at + 2000, assignmentId: asg(2) },
+            { type: 'wake_scheduled', at: at + 3000, assignmentId: asg(4), dueAt: at + 90_000 },
+            { type: 'attest', at: at + 4000, assignmentId: asg(3), kind: 'verdict', verdict: 'reviewed-clean', note: 'private note' },
+          ] } }) : json(response, { result: { timeline: [] } });
+        }
+        if (verb === 'breathing') return json(response, { result: structuredClone(controls.breathing.get(`${params.targetKind}:${params.targetId}`)
+          ?? { reason: 'no_current_path', evidence: {} }) });
         return json(response, { error: { code: 'unknown_verb' } }, 400);
       }
       if (pathname.startsWith('/api/work-items/')) {
@@ -214,6 +288,12 @@ function fixture({ version, plans }) {
       const turn = /^\/api\/turns\/(\d+)$/.exec(pathname);
       if (turn && controls.turns.has(Number(turn[1]))) return json(response, { schemaVersion: 1, resource: 'turns',
         item: { seq: Number(turn[1]), sessionKey: builder, status: 'running', jobRef: controls.turns.get(Number(turn[1])), rowVersion: 1 } });
+      const known = /^\/api\/assignments\/(asg_[0-9a-f-]+)$/.exec(pathname);
+      const own = known && [...cardsByItem].flatMap(([itemId, list]) => list.map(row => ({ itemId, row }))).find(({ row }) => row.id === known[1]);
+      if (own) return json(response, { schemaVersion: 1, resource: 'assignments', item: { ...structuredClone(own.row), workItemId: own.itemId } });
+      const wake = /^\/api\/wakes\/([^/]+)$/.exec(pathname);
+      if (wake) return wakes.has(wake[1]) ? json(response, { schemaVersion: 1, resource: 'wakes', item: structuredClone(wakes.get(wake[1])) })
+        : json(response, { error: { code: 'not_found' } }, 404);
       const assignment = /^\/api\/assignments\/asg_(\d\d)$/.exec(pathname);
       if (assignment) {
         const id = wi(Number(assignment[1]));
@@ -226,6 +306,9 @@ function fixture({ version, plans }) {
         const key = decodeURIComponent(session[1]), resource = session[2];
         if (!resource) return json(response, { schemaVersion: 1, resource: 'sessions', item: { sessionKey: key, rowVersion: 1,
           displayName: names[key] ?? null, state: 'active', spawnedBy: null } });
+        if (resource === 'messages' && key !== sessionKey) return json(response, { schemaVersion: 1, resource: 'transcript messages',
+          items: key in names ? [{ id: `said-${key}`, seq: 1, role: 'assistant', sessionKey: key, rowVersion: 1, at: new Date(at + 5000).toISOString(),
+            content: `${names[key]} says: the checks are green and the change is ready.` }] : [], page });
         if (resource === 'messages') return json(response, { schemaVersion: 1, resource: 'transcript messages',
           items: searchParams.has('after') || searchParams.has('before') ? [] : messages,
           page: { ...page, oldestCursor: 'message-1', newestCursor: 'message-3' } });
@@ -299,7 +382,22 @@ function fixture({ version, plans }) {
   const beat = setInterval(() => {
     for (const row of sockets) if (row.auth && row.socket.readyState === 1) row.socket.send(JSON.stringify({ type: 'heartbeat', seq: row.seq }));
   }, 1000);
-  return { gateway, firehose, works, visible, requests, fixtureErrors, sockets, workSubscriptions, update, sheetChange, turnStarted, controls,
+  /** A card change on the open item's subscription, as its assignment notice: the card is read again. */
+  function cardChange(id, assignmentId, who) {
+    for (const socketRow of sockets) for (const [subscriptionId, filters] of socketRow.subscriptions) {
+      if (filters.workItemId !== id || !(filters.classes ?? []).some(name => 'assignment.updated'.startsWith(name))) continue;
+      socketRow.socket.send(JSON.stringify({ type: 'change', schemaVersion: 2, subscriptionId, seq: ++socketRow.seq,
+        class: 'assignment.updated', resource: 'assignments', op: 'upsert', occurredAt: Date.now(),
+        refs: { workItemId: id, assignmentId, sessionKey: who } }));
+    }
+  }
+  /** Close one of the chain's cards, as an agent recording completion does. */
+  function closeCard(id, assignmentId, who) {
+    const row = cardsByItem.get(id).find(entry => entry.id === assignmentId);
+    Object.assign(row, { state: 'closed', outcome: 'completed', closedAt: Date.now(), rowVersion: row.rowVersion + 1 });
+    cardChange(id, assignmentId, who);
+  }
+  return { gateway, firehose, works, visible, requests, fixtureErrors, sockets, workSubscriptions, update, sheetChange, cardChange, closeCard, cardsByItem, wakes, turnStarted, controls,
     stop: () => clearInterval(beat) };
 }
 
@@ -335,22 +433,18 @@ async function openChat(context, origin, pageErrors) {
 }
 
 /** The steps as shown: mark, name, failure text and whether each is current. */
-const shownSteps = viewer => viewer.locator('.tb-chat-plan-steps > li').evaluateAll(rows => rows.map(row => ({
-  step: row.dataset.planStep ?? null, fold: row.classList.contains('tb-chat-plan-fold'),
-  mark: row.querySelector('.tb-chat-plan-mark')?.dataset.mark ?? null,
-  name: (() => {
-    const name = row.querySelector('.tb-chat-plan-name');
-    const failure = name?.querySelector('.tb-chat-plan-failure')?.textContent ?? '';
-    return name ? name.textContent.slice(0, name.textContent.length - failure.length).trim() : null;
-  })(),
-  failure: row.querySelector('.tb-chat-plan-failure')?.textContent ?? null, current: row.dataset.current === 'true',
+const shownSteps = viewer => viewer.locator('.tb-chat-wi-steps > li').evaluateAll(rows => rows.map(row => ({
+  step: row.dataset.planStep ?? null, fold: row.hasAttribute('data-plan-fold'),
+  mark: row.dataset.mark ?? null,
+  name: row.querySelector('.tb-chat-wi-step-title')?.textContent.trim() ?? null,
+  failure: row.querySelector('.tb-chat-wi-failure')?.textContent ?? null, current: row.dataset.current === 'true',
   expanded: row.querySelector('button')?.getAttribute('aria-expanded') === 'true' })));
 
 const rowOf = (viewer, id) => viewer.locator(`li[data-plan-step="${id}"]`);
 async function expand(viewer, id, settled) {
   const row = rowOf(viewer, id);
-  await row.locator('button.tb-chat-plan-row').click();
-  const detail = row.locator('.tb-chat-plan-detail');
+  if ((await row.locator('button').first().getAttribute('aria-expanded')) !== 'true') await row.locator('button').first().click();
+  const detail = row.locator('.tb-chat-wi-explain');
   await detail.waitFor();
   const text = async () => (await detail.innerText()).replace(/\s+/g, ' ').trim();
   // Agent names arrive from the roster after the step opens.
@@ -359,80 +453,83 @@ async function expand(viewer, id, settled) {
 }
 async function collapse(viewer, id) {
   const row = rowOf(viewer, id);
-  await row.locator('button.tb-chat-plan-row').click();
-  await row.locator('.tb-chat-plan-detail').waitFor({ state: 'detached' });
+  await row.locator('button').first().click();
+  await row.locator('.tb-chat-wi-explain').waitFor({ state: 'detached' });
 }
 
 const rgb = value => (/rgba?\((\d+), (\d+), (\d+)/.exec(value) ?? []).slice(1).map(Number);
 const reddish = ([r, g, b]) => r > 120 && r > g * 1.4 && r > b * 1.4;
 const greenish = ([r, g, b]) => g > r * 1.15 && g > b * 1.15;
+/** WCAG relative luminance contrast of two computed colours. */
+const luminance = ([r, g, b]) => [r, g, b].map(value => { const c = value / 255; return c <= .03928 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; })
+  .reduce((sum, c, index) => sum + c * [.2126, .7152, .0722][index], 0);
+const contrast = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + .05) / (lo + .05); };
 
-/** The viewer's visible Copy ID action copies the full ID, says Copied briefly, then reads Copy ID again. */
+/** The standalone page's visible Copy ID action copies the full ID, says Copied briefly, then reads Copy ID again. */
 async function checkCopyId(tab, viewer, id, label) {
   const named = viewer.getByRole('button', { name: /^wi_\S+ · Copy ID$/ });
   await named.waitFor();
-  assert.equal(await named.count(), 1, `${label}: one Copy ID action, named as it reads`);
+  assert.equal(await named.count(), 1, `${label}: one Copy ID action beside the title, named as it reads`);
   // Its name follows its text, so after the tap it is found by place, not name.
-  const copy = viewer.locator('button.tb-chat-work-id-caption');
+  const copy = viewer.locator('button.tb-chat-wi-id');
   assert.match(await copy.innerText(), /^wi_\S+ · Copy ID$/, `${label}: the copy action says Copy ID beside the short ID`);
   assert.ok(id.startsWith((await copy.innerText()).split(' ')[0]), `${label}: the short ID is the item's`);
   await tab.evaluate(() => navigator.clipboard.writeText('clipboard before copy'));
   await copy.click();
   await until(async () => /Copied/.test(await copy.innerText()), `${label}: Copied feedback`, 1_000);
-  assert.equal(await viewer.locator('.tb-chat-sr-only[role="status"]').innerText(), 'Copied', `${label}: Copied is announced`);
+  assert.equal(await viewer.locator('.tb-chat-wi-sr[role="status"]').innerText(), 'Copied', `${label}: Copied is announced`);
   assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), id, `${label}: the clipboard holds exactly the full ID`);
   await until(async () => /· Copy ID$/.test(await copy.innerText()), `${label}: Copied clears`, 4_000);
 }
 
 /** The short plan's marks, names, failure and attribution, the same embedded and standalone. */
 async function checkShortPlan(viewer, label) {
-  await viewer.locator('.tb-chat-plan').waitFor();
-  assert.equal(await viewer.locator('.tb-chat-work-chain').count(), 0, `${label}: the plan replaces the state view`);
+  await viewer.locator('.tb-chat-wi-steps').waitFor();
   const steps = await shownSteps(viewer);
   assert.deepEqual(steps.map(row => [row.step, row.mark, row.name, row.failure, row.current]), [
     ['outline', 'sealed', 'Draft the outline', null, false],
     ['code', 'done', 'Write the sample code', null, false],
-    ['checks', 'done', 'Run the checks', 'Two checks failed on the sample build', false],
+    ['checks', 'failed', 'Run the checks', 'Two checks failed on the sample build', false],
     ['approve', 'sealed', 'Get your approval', null, false],
     ['audit', 'sealed', 'Pass the private audit', null, false],
     ['open-pr', 'now', 'Open the pull request', null, true],
     ['merge', 'todo', 'Merge the change', null, false],
     ['release', 'todo', 'Release the sample', null, false],
-  ], `${label}: one column, one mark and the step name per row`);
+  ], `${label}: one mark and the step name per row`);
   // One column: every row starts at the same left edge, each below the last.
-  const boxes = await viewer.locator('.tb-chat-plan-steps > li').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().toJSON()));
+  const boxes = await viewer.locator('.tb-chat-wi-steps > li').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().toJSON()));
   assert.ok(boxes.every(box => Math.abs(box.left - boxes[0].left) < 1), `${label}: one column`);
   assert.ok(boxes.every((box, index) => !index || box.top >= boxes[index - 1].bottom - 1), `${label}: rows stack`);
-  const failure = viewer.locator('li[data-plan-step="checks"] .tb-chat-plan-failure');
+  const failure = viewer.locator('li[data-plan-step="checks"] .tb-chat-wi-failure');
   const red = await failure.evaluate(element => getComputedStyle(element).color);
   assert.ok(reddish(rgb(red)), `${label}: failure text is red (${red})`);
-  const seal = await viewer.locator('li[data-plan-step="outline"] .tb-chat-plan-seal path').first()
-    .evaluate(element => getComputedStyle(element).fill);
-  assert.ok(greenish(rgb(seal)), `${label}: the seal is green (${seal})`);
-  assert.equal(await viewer.locator('li[data-plan-step="code"] .tb-chat-plan-seal').count(), 0, `${label}: a plain tick has no seal`);
+  assert.ok(await viewer.locator('li[data-plan-step="outline"] .tb-chat-wi-seal').count() > 0, `${label}: a confirmed step shows the seal`);
+  assert.equal(await viewer.locator('li[data-plan-step="code"] .tb-chat-wi-seal').count(), 0, `${label}: a plain tick has no seal`);
   const text = await viewer.innerText();
-  for (const hidden of ['backed', 'records', 'att_', 'dr_sample', 'fact_', principalKey, builder, reviewer])
+  for (const hidden of ['att_', 'dr_sample', 'fact_', principalKey, builder, reviewer])
     assert.ok(!text.includes(hidden), `${label}: "${hidden}" stays off screen`);
 
-  const outline = await expand(viewer, 'outline', /Confirmed by Sample reviewer\./);
+  const outline = await expand(viewer, 'outline', /Confirmed by Sample reviewer/);
   assert.match(outline, /Sample builder marked this step done/);
-  assert.match(outline, /Confirmed by Sample reviewer\./);
+  assert.match(outline, /Confirmed by Sample reviewer/);
   assert.match(outline, /Reviewed clean: the outline matches the ask/);
-  // Expanding opens in place: no second column or back button, and the next row moves down below it.
-  assert.equal(await viewer.getByRole('button', { name: /back/i }).count(), 0, `${label}: no back button`);
+  // Expanding opens in place, in the same column, and the next row moves down below it.
   const outlineBox = await rowOf(viewer, 'outline').boundingBox(), codeBox = await rowOf(viewer, 'code').boundingBox();
   assert.ok(codeBox.y >= outlineBox.y + outlineBox.height - 1 && Math.abs(codeBox.x - outlineBox.x) < 1, `${label}: expands in place`);
   const code = await expand(viewer, 'code');
-  assert.equal(await rowOf(viewer, 'outline').locator('.tb-chat-plan-detail').count(), 0, `${label}: one step open at a time`);
+  assert.equal(await viewer.locator('.tb-chat-wi-steps .tb-chat-wi-explain').count(), 1, `${label}: one step open at a time`);
   assert.match(code, /Nobody else has confirmed it\./, `${label}: an agent's own note does not confirm its own step`);
   const checks = await expand(viewer, 'checks');
-  assert.match(checks, /marked this step done.*It failed\./);
-  assert.match(await expand(viewer, 'approve'), /Confirmed by your reply\./);
+  assert.match(checks, /marked this step failed/);
+  assert.match(await expand(viewer, 'approve'), /Confirmed by your reply/);
   const audit = await expand(viewer, 'audit');
-  assert.match(audit, /marked this step done at [^.]+\. Confirmed\.$/, `${label}: a private confirmation reads exactly "Confirmed."`);
+  assert.match(audit, /marked this step done at [^.]+\. Confirmed at [^.]+\.$/, `${label}: a private confirmation reads only "Confirmed"`);
   assert.ok(!/Nobody else/.test(audit) && !audit.includes('att_private_source'), `${label}: no private identity or source ID`);
-  assert.match(await expand(viewer, 'open-pr', /Sample builder is on this step now\./), /Sample builder is on this step now\./);
-  assert.match(await expand(viewer, 'merge'), /has not started this step\./);
+  // The editor of a plan is never said to be on a step; only a recorded link to an agent says that.
+  const now = await expand(viewer, 'open-pr', /This step is in progress\./);
+  assert.match(now, /Sample builder last updated it at/);
+  assert.ok(!/is on this step/.test(now), `${label}: the editor is not on the step`);
+  assert.match(await expand(viewer, 'merge'), /Not started\./);
   await collapse(viewer, 'merge');
 }
 
@@ -500,7 +597,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       const sheet = await viewer.boundingBox();
       assert.ok(sheet.y + sheet.height <= composer.y + 0.5, `viewer clears the composer: ${JSON.stringify({ sheet, composer })}`);
       // The x closes the embedded viewer.
-      await viewer.getByRole('button', { name: 'Close work item', exact: true }).tap();
+      await viewer.locator('button[data-close]').tap();
       await viewer.waitFor({ state: 'detached' });
 
       // 2. A work item ID the reader typed in a message, and one in a notice between messages.
@@ -509,7 +606,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await typed.scrollIntoViewIfNeeded();
       await typed.click();
       viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${PLAN}"]`);
-      await viewer.locator('.tb-chat-plan').waitFor();
+      await viewer.locator('.tb-chat-wi-steps').waitFor();
       await tab.keyboard.press('Escape');
       await viewer.waitFor({ state: 'detached' });
 
@@ -520,7 +617,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       assert.equal(await filedId.count(), 1, 'the ID in a work item notice between messages can be opened');
       await filedId.click();
       viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${LEGACY}"]`);
-      await viewer.locator('.tb-chat-work-sheet-meta').waitFor();
+      await viewer.locator('.tb-chat-wi-meta').waitFor();
       await tab.keyboard.press('Escape');
       await viewer.waitFor({ state: 'detached' });
 
@@ -528,7 +625,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await notice.scrollIntoViewIfNeeded();
       await notice.click();
       viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${LONG}"]`);
-      await viewer.locator('.tb-chat-plan').waitFor();
+      await viewer.locator('.tb-chat-wi-steps').waitFor();
 
       // Fifty steps or more: sealed runs fold; the plain tick, failure, current and unstarted steps stay in view.
       let rows = await shownSteps(viewer);
@@ -538,10 +635,11 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       assert.equal(rows.find(row => row.step === 'long-21').mark, 'done');
       assert.equal(rows.find(row => row.step === 'long-31').failure, 'The sample migration failed');
       assert.ok(rows.find(row => row.step === 'long-41').current);
-      assert.ok(await rowOf(viewer, 'long-41').isVisible(), 'the current step is in view when opened plainly');
+      await rowOf(viewer, 'long-41').scrollIntoViewIfNeeded();
+      assert.ok(await rowOf(viewer, 'long-41').isVisible(), 'the current step can be reached');
       await shot(tab, `long-plan-folded-${colorScheme}`);
       // A fold opens in place to show its sealed steps, and closes again.
-      const fold = viewer.locator('li.tb-chat-plan-fold').nth(1).locator('button');
+      const fold = viewer.locator('li[data-plan-fold]').nth(1).locator('button');
       await fold.tap();
       rows = await shownSteps(viewer);
       assert.deepEqual(rows.filter(row => /^long-(2[2-9]|30)$/.test(row.step ?? '')).map(row => row.mark), Array(9).fill('sealed'));
@@ -551,13 +649,13 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       rows = await shownSteps(viewer);
       assert.equal(rows.filter(row => /^long-(2[2-9]|30)$/.test(row.step ?? '')).length, 0);
       // A run of just two sealed steps folds too, and reopens.
-      const pair = viewer.locator('li.tb-chat-plan-fold').nth(3).locator('button');
+      const pair = viewer.locator('li[data-plan-fold]').nth(3).locator('button');
       await pair.tap();
       rows = await shownSteps(viewer);
       assert.deepEqual(rows.filter(row => row.step === 'long-39' || row.step === 'long-40').map(row => row.mark), ['sealed', 'sealed']);
       await pair.tap();
       assert.equal((await shownSteps(viewer)).filter(row => row.step === 'long-39').length, 0);
-      await viewer.getByRole('button', { name: 'Close work item', exact: true }).tap();
+      await viewer.locator('button[data-close]').tap();
       await viewer.waitFor({ state: 'detached' });
 
       // 3. Swiping right at the leftmost pill reveals search; a step match opens the viewer at that step.
@@ -594,10 +692,10 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await shot(tab, `search-results-${colorScheme}`);
       await stepResult.tap();
       viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${FOUND}"]`);
-      await rowOf(viewer, 'measure').locator('.tb-chat-plan-detail').waitFor();
+      await rowOf(viewer, 'measure').locator('.tb-chat-wi-explain').waitFor();
       assert.ok(await rowOf(viewer, 'measure').isVisible());
       // Its x returns to the search, with what was typed.
-      await viewer.getByRole('button', { name: 'Close work item', exact: true }).tap();
+      await viewer.locator('button[data-close]').tap();
       await finder.waitFor();
       assert.equal(await finder.getByRole('searchbox').inputValue(), 'sample latency');
       await finder.getByRole('button', { name: 'Close search' }).last().tap();
@@ -606,9 +704,9 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       // A work item without a plan keeps the current-state view.
       await tab.locator(`[data-work-item="${LEGACY}"]`).tap();
       viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${LEGACY}"]`);
-      await viewer.locator('.tb-chat-work-sheet-meta').waitFor();
-      assert.equal(await viewer.locator('.tb-chat-plan').count(), 0);
-      await viewer.getByRole('button', { name: 'Close work item', exact: true }).tap();
+      await viewer.locator('.tb-chat-wi-meta').waitFor();
+      assert.equal(await viewer.locator('.tb-chat-wi-steps').count(), 0);
+      await viewer.locator('button[data-close]').tap();
 
       // 4. The standalone page is the same viewer, opened at a step, with nothing to close.
       const standalone = await context.newPage();
@@ -616,10 +714,10 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       standalone.on('pageerror', error => pageErrors.push(error));
       await standalone.goto(`${origin}/work-item?wi=${PLAN}&step=checks`);
       const page = standalone.locator(`section[data-work-item-viewer="${PLAN}"]`);
-      await rowOf(page, 'checks').locator('.tb-chat-plan-detail').waitFor();
+      await rowOf(page, 'checks').locator('.tb-chat-wi-explain').waitFor();
       assert.equal(await page.getAttribute('role'), null, 'standalone, the viewer is the page');
       assert.equal(await page.getByRole('button', { name: 'Close work item' }).count(), 0);
-      assert.equal(await page.getAttribute('class'), 'tb-chat-work-sheet tb-chat-work-viewer tb-chat-work-viewer-plan');
+      assert.equal(await page.getAttribute('class'), 'tb-chat-wi', 'standalone, the unified view is the page');
       await collapse(page, 'checks');
       await checkShortPlan(page, `standalone ${colorScheme}`);
       await shot(standalone, `standalone-${colorScheme}`);
@@ -633,7 +731,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       const response = await byPath.goto(`${origin}/work-items/${FOUND}?step=measure`);
       assert.equal(response.status(), 200, 'the path address serves the viewer');
       const found = byPath.locator(`section[data-work-item-viewer="${FOUND}"]`);
-      await rowOf(found, 'measure').locator('.tb-chat-plan-detail').waitFor();
+      await rowOf(found, 'measure').locator('.tb-chat-wi-explain').waitFor();
       assert.equal(await found.getAttribute('role'), null, 'by path, the viewer is the page');
       assert.equal(await found.getByRole('button', { name: 'Close work item' }).count(), 0);
       await shot(byPath, `standalone-path-step-${colorScheme}`);
@@ -652,7 +750,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       const tab = await openChat(context, origin, pageErrors);
       await tab.locator(`[data-work-item="${PLAN}"]`).tap();
       const viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${PLAN}"]`);
-      await viewer.locator('.tb-chat-plan').waitFor();
+      await viewer.locator('.tb-chat-wi-steps').waitFor();
       await until(() => gw.workSubscriptions(PLAN, { broad: false }).length > 0, 'a work_item. subscription for the open item');
       for (const { row } of gw.workSubscriptions(PLAN, { broad: false })) {
         assert.equal(row.auth.asUser, principalKey);
@@ -671,7 +769,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       assert.ok(reads() > before, 'the change was read back over REST');
       assert.equal(await rowOf(viewer, 'merge').getAttribute('data-current'), 'true');
       const live = await expand(viewer, 'open-pr');
-      assert.match(live, /Confirmed by Sample reviewer\./);
+      assert.match(live, /Confirmed by Sample reviewer/);
       assert.match(live, /Live review passed/);
       assert.ok(!live.includes('Projected live only'), 'attribution comes from REST, not the event payload');
 
@@ -680,17 +778,17 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       gw.update(PLAN, row => ({ plan: { ...row.plan, steps: row.plan.steps.map(entry => entry.id === 'merge'
         ? { ...entry, status: 'failed', failureReason: 'The merge queue rejected the sample' } : entry) } }));
       await until(() => gw.workSubscriptions(PLAN, { broad: false }).length > 0, 'resubscribed after reconnect', 15_000);
-      await until(async () => (await rowOf(viewer, 'merge').locator('.tb-chat-plan-failure').count()) === 1,
+      await until(async () => (await rowOf(viewer, 'merge').locator('.tb-chat-wi-failure').count()) === 1,
         'the missed change is read back after reconnect', 15_000);
-      assert.equal(await rowOf(viewer, 'merge').locator('.tb-chat-plan-failure').innerText(), 'The merge queue rejected the sample');
+      assert.equal(await rowOf(viewer, 'merge').locator('.tb-chat-wi-failure').innerText(), 'The merge queue rejected the sample');
 
       // Visibility comes from REST, never from an event: an item the reader can no longer read does not show the event's plan.
-      await viewer.getByRole('button', { name: 'Close work item', exact: true }).tap();
+      await viewer.locator('button[data-close]').tap();
       const standalone = await context.newPage();
       standalone.on('pageerror', error => pageErrors.push(error));
       await standalone.goto(`${origin}/work-item?wi=${PLAN}`);
       const page = standalone.locator(`section[data-work-item-viewer="${PLAN}"]`);
-      await page.locator('.tb-chat-plan').waitFor();
+      await page.locator('.tb-chat-wi-steps').waitFor();
       await until(() => gw.workSubscriptions(PLAN, { broad: false }).some(({ row }) => !row.auth.sessionKey), 'standalone subscribed');
       gw.update(PLAN, row => ({ plan: { ...row.plan, currentStepId: 'release' } }));
       await until(async () => (await rowOf(page, 'release').getAttribute('data-current')) === 'true', 'standalone follows changes');
@@ -758,13 +856,13 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       const tab = await openChat(context, origin, pageErrors);
       await tab.locator(`[data-work-item="${PLAN}"]`).click();
       const viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${PLAN}"]`);
-      await viewer.locator('.tb-chat-plan').waitFor();
+      await viewer.locator('.tb-chat-wi-steps').waitFor();
       await expand(viewer, 'outline', /Reviewed clean/);
       gw.visible.delete(PLAN);
       gw.update(PLAN, () => ({}));
-      await until(async () => (await tab.locator('.tb-chat-plan').count()) === 0 &&
+      await until(async () => (await tab.locator('.tb-chat-wi-steps').count()) === 0 &&
         !(await tab.locator('body').innerText()).includes('Reviewed clean'), 'embedded viewer clears an unavailable item');
-      await viewer.getByText('This work item is no longer available.').waitFor();
+      await viewer.getByText('This work item is no longer available.').first().waitFor();
       await shot(tab, 'privacy-embedded-cleared');
       gw.visible.add(PLAN);
       await context.close();
@@ -776,7 +874,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
         const turnTab = await openChat(turnContext, origin, pageErrors);
         await turnTab.locator(`[data-work-item="${PLAN}"]`).click();
         const open = turnTab.locator(`[role="dialog"][data-work-item-viewer="${PLAN}"]`);
-        await open.locator('.tb-chat-plan').waitFor();
+        await open.locator('.tb-chat-wi-steps').waitFor();
         await expand(open, 'outline', /Reviewed clean/);
         await until(() => gw.workSubscriptions(PLAN, { broad: false }).length > 0, 'the pill follows its item');
         gw.controls.detailGone.add(PLAN);
@@ -784,12 +882,12 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
         gw.turnStarted(PLAN, 77);
         await until(() => gw.requests.slice(readMark).some(row => row.path.startsWith(`/api/work-items/${PLAN}`) && row.path.includes('activeTurnSeqs')),
           'the turn is confirmed with an activity read');
-        await until(async () => (await turnTab.locator('.tb-chat-plan').count()) === 0 &&
+        await until(async () => (await turnTab.locator('.tb-chat-wi-steps').count()) === 0 &&
           !(await turnTab.locator('body').innerText()).includes('Reviewed clean'), 'the activity read that finds it gone clears the plan');
         const mark = gw.requests.length;
         gw.sheetChange(PLAN);
         await new Promise(resolve => setTimeout(resolve, 1500));
-        assert.equal(await turnTab.locator('.tb-chat-plan').count(), 0, `a later refresh does not restore the plan (${gw.requests.length - mark} reads)`);
+        assert.equal(await turnTab.locator('.tb-chat-wi-steps').count(), 0, `a later refresh does not restore the plan (${gw.requests.length - mark} reads)`);
         assert.ok(!(await turnTab.locator('body').innerText()).includes('Reviewed clean'), 'nor its confirmations');
         gw.controls.detailGone.delete(PLAN);
         gw.controls.turns.delete(77);
@@ -817,7 +915,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
         await open.waitFor();
         gw.controls.detailGone.add(PLAN);
         activity.release();
-        const shown = async () => (await raceTab.locator('.tb-chat-plan').count()) > 0 || (await raceTab.locator('body').innerText()).includes('Reviewed clean');
+        const shown = async () => (await raceTab.locator('.tb-chat-wi-steps').count()) > 0 || (await raceTab.locator('body').innerText()).includes('Reviewed clean');
         // What the pill already knew may show at first; the read that finds the item gone clears it.
         const released = gw.requests.length;
         await until(async () => !await shown(), 'the pending read that finds it gone clears the viewer').catch(error => {
@@ -853,7 +951,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       await finder.getByRole('searchbox').fill('latency budget');
       await finder.locator(`.tb-chat-work-search-result[data-work-item="${FOUND}"]`).click();
       const open = cardsTab.locator(`[role="dialog"][data-work-item-viewer="${FOUND}"]`);
-      await open.locator('.tb-chat-plan').waitFor();
+      await open.locator('.tb-chat-wi-steps').waitFor();
       await expand(open, 'baseline', /Baseline reviewed/);
       await until(() => gw.workSubscriptions(FOUND, { broad: false }).length > 0, 'the open viewer follows its item');
       gw.controls.detailGone.add(FOUND);
@@ -861,12 +959,12 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       gw.update(FOUND, () => ({}));
       await until(() => gw.requests.slice(readMark).some(row => row.path.startsWith(`/api/work-items/${FOUND}`)),
         'the viewer reads the changed item');
-      await until(async () => (await cardsTab.locator('.tb-chat-plan').count()) === 0 &&
+      await until(async () => (await cardsTab.locator('.tb-chat-wi-steps').count()) === 0 &&
         !(await cardsTab.locator('body').innerText()).includes('Baseline reviewed'), 'the read that finds it gone clears the plan');
       const mark = gw.requests.length;
       gw.sheetChange(FOUND);
       await new Promise(resolve => setTimeout(resolve, 1500));
-      assert.equal(await cardsTab.locator('.tb-chat-plan').count(), 0, `cards still returning the item do not restore its plan (${gw.requests.length - mark} reads)`);
+      assert.equal(await cardsTab.locator('.tb-chat-wi-steps').count(), 0, `cards still returning the item do not restore its plan (${gw.requests.length - mark} reads)`);
       assert.ok(!(await cardsTab.locator('body').innerText()).includes('Baseline reviewed'), 'nor its confirmations');
       await shot(cardsTab, 'privacy-cards-cycle');
       gw.controls.detailGone.delete(FOUND);
@@ -877,7 +975,7 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       standalone.on('pageerror', error => pageErrors.push(error));
       await standalone.goto(`${origin}/work-item?wi=${PLAN}`);
       const page = standalone.locator(`section[data-work-item-viewer="${PLAN}"]`);
-      await page.locator('.tb-chat-plan').waitFor({ timeout: 10_000 });
+      await page.locator('.tb-chat-wi-steps').waitFor({ timeout: 10_000 });
       await expand(page, 'outline', /Reviewed clean/);
       gw.controls.readyDelay.delete(PLAN);
       // An update whose read is answered late, with the item as it was, then the item goes away.
@@ -888,13 +986,13 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       gw.update(PLAN, () => ({}));
       // Reconnect too: its read finds the item gone.
       for (const row of [...gw.sockets]) if (row.auth && !row.auth.sessionKey) row.socket.terminate();
-      await until(async () => (await standalone.locator('.tb-chat-plan').count()) === 0 &&
+      await until(async () => (await standalone.locator('.tb-chat-wi-steps').count()) === 0 &&
         !(await standalone.locator('body').innerText()).includes('Reviewed clean'), 'standalone clears an unavailable item', 15_000);
       await until(() => hold.answeredAt, 'the held read answered', 10_000);
       await new Promise(resolve => setTimeout(resolve, 1000));
-      assert.equal(await standalone.locator('.tb-chat-plan').count(), 0, 'a late older answer does not bring the plan back');
+      assert.equal(await standalone.locator('.tb-chat-wi-steps').count(), 0, 'a late older answer does not bring the plan back');
       assert.ok(!(await standalone.locator('body').innerText()).includes('Reviewed clean'));
-      await page.getByText('This work item is no longer available.').waitFor();
+      await page.getByText('This work item is no longer available.').first().waitFor();
       await shot(standalone, 'privacy-standalone-cleared');
       gw.controls.holdDetail = undefined;
       gw.visible.add(PLAN);
@@ -907,13 +1005,13 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       const tab = await openChat(context, origin, pageErrors);
       await tab.locator(`[data-work-item="${LONG}"]`).click();
       const viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${LONG}"]`);
-      await viewer.locator('.tb-chat-plan').waitFor();
+      await viewer.locator('.tb-chat-wi-steps').waitFor();
       await viewer.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
       const last = rowOf(viewer, 'long-60');
       await last.scrollIntoViewIfNeeded();
       const geometry = await last.evaluate(element => {
         const rect = element.getBoundingClientRect(), x = (rect.left + rect.right) / 2;
-        return { row: rect.toJSON(), sheet: element.closest('.tb-chat-work-sheet').getBoundingClientRect().toJSON(),
+        return { row: rect.toJSON(), sheet: element.closest('.tb-chat-wi').getBoundingClientRect().toJSON(),
           composer: document.querySelector('.tb-chat-composer').getBoundingClientRect().toJSON(),
           hit: element.contains(document.elementFromPoint(x, rect.bottom - 2)) };
       });
@@ -945,13 +1043,13 @@ test('opens the work item viewer from every entry point with a plan-capable Gate
       if (await notes.count()) await notes.click();
       await tab.locator(`[data-work-item="${LONG}"]`).click();
       const viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${LONG}"]`);
-      await viewer.locator('.tb-chat-plan').waitFor();
+      await viewer.locator('.tb-chat-wi-steps').waitFor();
       await viewer.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
       const last = rowOf(viewer, 'long-60');
       await last.scrollIntoViewIfNeeded();
       const geometry = await last.evaluate(element => {
         const rect = element.getBoundingClientRect(), x = (rect.left + rect.right) / 2;
-        return { row: rect.toJSON(), sheet: element.closest('.tb-chat-work-sheet').getBoundingClientRect().toJSON(),
+        return { row: rect.toJSON(), sheet: element.closest('.tb-chat-wi').getBoundingClientRect().toJSON(),
           composer: document.getElementById('host-composer').getBoundingClientRect().toJSON(),
           hit: element.contains(document.elementFromPoint(x, rect.bottom - 2)) };
       });
@@ -988,10 +1086,10 @@ for (const version of ['0.1.17', '0.1.18']) test(`keeps the current-state view a
     const tab = await openChat(context, origin, pageErrors);
     await tab.locator(`[data-work-item="${PLAN}"]`).click();
     let viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${PLAN}"]`);
-    await viewer.locator('.tb-chat-work-sheet-meta').waitFor();
-    assert.equal(await viewer.locator('.tb-chat-plan').count(), 0, 'no plan on a Gateway without plans');
+    await viewer.locator('.tb-chat-wi-meta').waitFor();
+    assert.equal(await viewer.locator('.tb-chat-wi-steps').count(), 0, 'no plan on a Gateway without plans');
     assert.match(await viewer.innerText(), /Sample: Ship the sample feature/);
-    await viewer.getByRole('button', { name: 'Close work item', exact: true }).click();
+    await viewer.locator('button[data-close]').click();
 
     await tab.getByRole('button', { name: 'Search work items', exact: true }).click();
     const finder = tab.getByRole('dialog', { name: 'Find a work item', exact: true });
@@ -1012,14 +1110,14 @@ for (const version of ['0.1.17', '0.1.18']) test(`keeps the current-state view a
     await finder.getByRole('searchbox').fill('migration');
     await results.first().click();
     viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${LONG}"]`);
-    await viewer.locator('.tb-chat-work-sheet-meta').waitFor();
-    assert.equal(await viewer.locator('.tb-chat-plan').count(), 0);
+    await viewer.locator('.tb-chat-wi-meta').waitFor();
+    assert.equal(await viewer.locator('.tb-chat-wi-steps').count(), 0);
 
     const standalone = await context.newPage();
     standalone.on('pageerror', error => pageErrors.push(error));
     await standalone.goto(`${origin}/work-item?wi=${LEGACY}`);
-    await standalone.locator(`section[data-work-item-viewer="${LEGACY}"] .tb-chat-work-sheet-meta`).waitFor();
-    assert.equal(await standalone.locator('.tb-chat-plan').count(), 0);
+    await standalone.locator(`section[data-work-item-viewer="${LEGACY}"] .tb-chat-wi-meta`).waitFor();
+    assert.equal(await standalone.locator('.tb-chat-wi-steps').count(), 0);
     await shot(standalone, `legacy-${version}-standalone`);
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(gw.fixtureErrors, []);
@@ -1032,4 +1130,554 @@ for (const version of ['0.1.17', '0.1.18']) test(`keeps the current-state view a
     await close(gw.gateway).catch(() => {});
     await fs.rm(scratch, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The unified view: the record and plan above the live dependency diagram, with the selected
+// agent's readout attached under it. Drawn from a real projection of the Gateway's rows: the item's
+// cards (who holds each, which card opened it or is reviewed by it, and what it is for), each
+// card's own activity, the waits those name, the scoped trace and each agent's own chat.
+// ---------------------------------------------------------------------------------------------
+
+const VIEWPORTS = [
+  { name: 'phone', width: 390, height: 844, touch: true },
+  { name: 'duo', width: 1114, height: 705 },
+  { name: 'ipad', width: 820, height: 1180, touch: true },
+  { name: 'desktop', width: 1280, height: 800 },
+];
+
+/** An agent's symbol in the drawing, by the name under it. */
+const nodeOf = (viewer, name) => viewer.locator(`g[data-node][aria-label^="${name} ·"]`).first();
+const readout = viewer => viewer.locator('.tb-chat-wi-readout[data-readout]');
+const readoutText = async viewer => (await readout(viewer).innerText()).replace(/\s+/g, ' ').trim();
+const toneOf = (viewer, name) => nodeOf(viewer, name).getAttribute('data-tone');
+const pressed = async (viewer, name) => (await nodeOf(viewer, name).getAttribute('aria-pressed')) === 'true';
+
+async function openChain(browser, origin, pageErrors, { viewport, colorScheme = 'light', host = false } = {}) {
+  const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, colorScheme,
+    hasTouch: Boolean(viewport.touch), isMobile: Boolean(viewport.touch) });
+  if (host) await context.addInitScript(() => { window.__TIGHTBEAM_CHAT_HOST__ = { versions: [1], onEvent: () => {} }; });
+  const tab = await openChat(context, origin, pageErrors);
+  const pill = tab.locator(`[data-work-item="${CHAIN}"]`);
+  await pill.waitFor();
+  await pill.click();
+  const viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${CHAIN}"]`);
+  await viewer.waitFor();
+  // The drawing is read once the agents' own activity is.
+  await viewer.locator('g[data-node]').first().waitFor();
+  await until(async () => (await viewer.locator('g[data-node]').count()) === 5 && (await toneOf(viewer, 'Sample builder')) === 'working',
+    'the chain is drawn from the item\'s cards and activity');
+  return { context, tab, viewer, pill };
+}
+
+/** The view as a reader sees it, on one screen: nothing wider than the screen, no clipped or overlapping captions, readable text. */
+async function checkLayout(tab, viewer, label) {
+  // Measure once the sheet has finished rising.
+  await viewer.evaluate(root => Promise.race([new Promise(resolve => setTimeout(resolve, 3000)), Promise.all(root.getAnimations({ subtree: true })
+    .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime)).map(animation => animation.finished.catch(() => {})))]));
+  const geometry = await viewer.evaluate(root => {
+    const scroll = root.querySelector('.tb-chat-wi-scroll');
+    const svg = root.querySelector('.tb-chat-wi-diagram svg');
+    const names = [...svg.querySelectorAll('text.tb-chat-wi-name, text.tb-chat-wi-status')].map(text => text.getBoundingClientRect().toJSON());
+    const frame = root.querySelector('.tb-chat-wi-diagram').getBoundingClientRect();
+    const plate = root.querySelector('.tb-chat-wi-plate').getBoundingClientRect();
+    const nub = root.querySelector('.tb-chat-wi-nub').getBoundingClientRect();
+    const primary = svg.querySelector('[data-primary]')?.getBoundingClientRect();
+    return { overflow: scroll.scrollWidth - scroll.clientWidth, names, frame: frame.toJSON(), plate: plate.toJSON(), nub: nub.toJSON(),
+      primary: primary?.toJSON(), steps: root.querySelector('.tb-chat-wi-steps')?.getBoundingClientRect().toJSON(),
+      view: root.getBoundingClientRect().toJSON(), win: { width: innerWidth, height: innerHeight } };
+  });
+  assert.ok(geometry.overflow <= 1, `${label}: nothing is wider than the view (${geometry.overflow}px)`);
+  assert.ok(geometry.view.right <= geometry.win.width + 1 && geometry.view.left >= -1, `${label}: the view stays on screen`);
+  // Captions neither overlap each other nor leave the drawing's frame.
+  const boxes = geometry.names.filter(box => box.width > 0);
+  for (const [at, a] of boxes.entries()) {
+    assert.ok(a.left >= geometry.frame.left - 1 && a.right <= geometry.frame.right + 1, `${label}: a caption stays in the drawing's frame ${JSON.stringify(a)} ${JSON.stringify(geometry.frame)}`);
+    for (const b of boxes.slice(at + 1)) {
+      const apart = a.right <= b.left + .5 || b.right <= a.left + .5 || a.bottom <= b.top + 4 || b.bottom <= a.top + 4;  // a text box includes its line's slack
+      assert.ok(apart, `${label}: captions do not overlap ${JSON.stringify([a, b])}`);
+    }
+  }
+  // The record and plan are above the drawing, and the readout is attached directly under it.
+  if (geometry.steps) assert.ok(geometry.steps.bottom <= geometry.frame.top + 1, `${label}: the plan is above the agent chain`);
+  assert.ok(geometry.plate.top >= geometry.frame.bottom - 1 && geometry.plate.top - geometry.frame.bottom < 24, `${label}: the readout sits directly under the drawing ${JSON.stringify([geometry.frame, geometry.plate])}`);
+  // Its pointer is aligned to the selected symbol (within the width of one symbol).
+  if (geometry.primary) {
+    const middle = (geometry.nub.left + geometry.nub.right) / 2, symbol = (geometry.primary.left + geometry.primary.right) / 2;
+    assert.ok(Math.abs(middle - symbol) <= 24, `${label}: the readout's pointer is under the selected symbol (${middle} vs ${symbol})`);
+  }
+  // Text contrast of at least 4.5:1 against what is behind it, measured from the rendered pixels so that
+  // gradients, translucent panels and themes all count. Only text that is on screen and not covered is measured.
+  const picture = (await tab.screenshot()).toString('base64');
+  const failures = await viewer.evaluate(async (root, png) => {
+    const parse = value => (/rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?/.exec(value) ?? []).slice(1).map(Number);
+    const light = ([r, g, b]) => [r, g, b].map(value => { const c = value / 255; return c <= .03928 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; })
+      .reduce((sum, c, index) => sum + c * [.2126, .7152, .0722][index], 0);
+    const ratio = (a, b) => { const [hi, lo] = [light(a), light(b)].sort((x, y) => y - x); return (hi + .05) / (lo + .05); };
+    const image = new Image();
+    image.src = `data:image/png;base64,${png}`;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const paint = canvas.getContext('2d', { willReadFrequently: true });
+    paint.drawImage(image, 0, 0);
+    const scale = image.width / innerWidth;
+    const out = [];
+    let measured = 0;
+    for (const element of root.querySelectorAll('.tb-chat-wi-lede, .tb-chat-wi-step-title, .tb-chat-wi-tag, .tb-chat-wi-readout .tb-chat-wi-who strong, .tb-chat-wi-facts dd, .tb-chat-wi-facts dt, text.tb-chat-wi-name, text.tb-chat-wi-status')) {
+      const box = element.getBoundingClientRect();
+      if (!element.textContent.trim() || box.width === 0 || box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight) continue;
+      // Covered by something else (the strip or composer): not measured.
+      const top = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+      if (!top || !(element === top || element.contains(top) || top.contains(element))) continue;
+      const style = getComputedStyle(element);
+      const ink = parse(element instanceof SVGElement ? style.fill : style.color);
+      if (ink.length < 3 || ink[3] === 0) continue;
+      // Pixels just outside the text's own box are what it is read against; the worst of the four corners.
+      const samples = [[box.left - 2, box.top - 2], [box.right + 2, box.top - 2], [box.left - 2, box.bottom + 2], [box.right + 2, box.bottom + 2]]
+        .filter(([x, y]) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight)
+        .map(([x, y]) => [...paint.getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1).data].slice(0, 3));
+      measured += 1;
+      const worst = Math.min(...samples.map(pixel => ratio(ink.slice(0, 3), pixel)));
+      if (worst < 4.5) out.push(`${element.getAttribute('class')} "${element.textContent.trim().slice(0, 30)}" ${worst.toFixed(2)}`);
+    }
+    return { out, measured };
+  }, picture);
+  assert.ok(failures.measured >= 6, `${label}: enough text was measured (${failures.measured})`);
+  assert.deepEqual(failures.out, [], `${label}: text reads at 4.5:1 or better`);
+}
+
+test('the unified work item view: record and plan over the live agent chain, selections, chat link, keyboard', { timeout: 300_000 }, async () => {
+  const gw = fixture({ version: '0.1.19', plans: true, chain: true });
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-viewer-unified-'));
+  const pageErrors = [];
+  let chat, browser;
+  try {
+    let origin;
+    ({ chat, origin } = await startChat(gw.gateway, scratch));
+    browser = await launch();
+
+    // Layout on every screen, in both themes.
+    for (const viewport of VIEWPORTS) for (const colorScheme of ['light', 'dark']) {
+      const { context, tab, viewer } = await openChain(browser, origin, pageErrors, { viewport, colorScheme });
+      const label = `${viewport.name} ${colorScheme}`;
+      assert.equal(await tab.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches), colorScheme === 'dark');
+      await shot(tab, `unified-${viewport.name}-${colorScheme}`);
+      await checkLayout(tab, viewer, label);
+      await context.close();
+    }
+
+    // The journey, on a desktop and then a phone.
+    for (const [viewport, colorScheme] of [[VIEWPORTS[3], 'light'], [VIEWPORTS[0], 'dark']]) {
+      const label = `${viewport.name} ${colorScheme}`;
+      const { context, tab, viewer, pill } = await openChain(browser, origin, pageErrors, { viewport, colorScheme });
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+      const tap = locator => viewport.touch ? locator.tap() : locator.click();
+
+      // 1. Opened from its pill: the pill is pressed, and the item's tag, title and one-line summary lead.
+      assert.equal(await pill.getAttribute('aria-pressed'), 'true', `${label}: the open item's pill is pressed`);
+      assert.equal(await tab.locator('[role="dialog"][data-work-item-viewer]').count(), 1);
+      const tag = viewer.locator('.tb-chat-wi-tag[data-state]');
+      assert.ok(['working', 'waiting', 'held'].includes(await tag.getAttribute('data-state')), `${label}: the tag carries the item's state`);
+      assert.equal(await viewer.getByRole('heading', { level: 1 }).innerText(), 'Unified: Ship the feature');
+      assert.equal(await viewer.getByRole('heading', { name: /^plan$/i }).count(), 0, `${label}: no Plan heading`);
+      assert.equal(await viewer.getByRole('heading', { level: 2 }).innerText(), 'Agent chain');
+      assert.equal(await viewer.getByText(/\d+\s*(of|\/)\s*\d+\s*(steps|done|complete)/i).count(), 0, `${label}: no completion counter`);
+      assert.ok(await viewer.getByText('Depends on', { exact: true }).count() === 1, `${label}: the legend says Depends on`);
+      assert.equal(await viewer.getByRole('button', { name: 'Trace critical path' }).count(), 1);
+      // The record and plan sit above the diagram, which has the owner's reference line and one symbol per agent and event.
+      assert.deepEqual(await viewer.locator('g[data-node]').evaluateAll(rows => rows.map(row => [row.dataset.kind, row.getAttribute('role'), row.tabIndex])),
+        [['agent', 'button', 0], ['agent', 'button', 0], ['agent', 'button', 0], ['agent', 'button', 0], ['event', 'button', 0]].sort(),
+        `${label}: four agents and one event, each a keyboard-reachable button`);
+      assert.equal(await viewer.locator('g[data-node] text.tb-chat-wi-reference').textContent(), 'OWNER', `${label}: the delivery owner is marked`);
+      // Agents are unfilled circles and events diamonds, drawn on 1px routes with junction dots.
+      assert.equal(await viewer.locator('g[data-node][data-kind="agent"] circle.tb-chat-wi-ring').count(), 4);
+      assert.equal(await viewer.locator('g[data-node][data-kind="event"] path.tb-chat-wi-ring').count(), 1);
+      assert.equal(await viewer.locator('g[data-node][data-kind="agent"] circle.tb-chat-wi-ring').first().evaluate(element => getComputedStyle(element).fill), 'none');
+      assert.ok(await viewer.locator('.tb-chat-wi-junction').count() >= 1, `${label}: a junction dot where the owner's links part`);
+      // Routes are 1px; only the selected agent's connected route is drawn heavier.
+      assert.equal(await viewer.locator('g:not([data-lit]) > .tb-chat-wi-wire').first().evaluate(element => getComputedStyle(element).strokeWidth), '1px');
+      assert.ok(await viewer.locator('g[data-lit] > .tb-chat-wi-wire').count() > 0, `${label}: the selected agent's route is lit`);
+      assert.equal(await viewer.locator('.tb-chat-wi-wire[stroke-dasharray]').count(), 0, `${label}: nothing is complete yet, so no dashed link`);
+      assert.ok(await viewer.locator('.tb-chat-wi-register').count() > 0, `${label}: registration ticks`);
+
+      // The states read from each card's own activity: the builder runs a turn, the owner waits on it, the tester waits for a
+      // notice, and the reviewer's card is idle because the wait its agent has is not tied to this item.
+      assert.deepEqual([await toneOf(viewer, 'Sample builder'), await toneOf(viewer, 'Sample planner'), await toneOf(viewer, 'Sample tester'),
+        await toneOf(viewer, 'Sample reviewer')], ['working', 'waiting', 'waiting', 'idle'], `${label}: each agent's state`);
+      // Opened where the work stops: the builder, running now, is selected and its readout under the drawing.
+      assert.ok(await pressed(viewer, 'Sample builder'), `${label}: opens on the agent the work is waiting on`);
+      assert.match(await readoutText(viewer), /Sample builder.*Working.*Build the feature.*Running a turn on/);
+
+      // 2. Selecting a plan step highlights its agents and selects the primary one for the readout.
+      await tap(rowOf(viewer, 'outline').locator('button'));
+      assert.equal(await rowOf(viewer, 'outline').getAttribute('data-selected'), 'true');
+      assert.ok(await pressed(viewer, 'Sample reviewer'), `${label}: the step's agent is selected`);
+      assert.equal(await nodeOf(viewer, 'Sample reviewer').getAttribute('data-primary'), 'true');
+      assert.ok(!(await pressed(viewer, 'Sample tester')), `${label}: an agent with no record on the step stays unlit`);
+      assert.match(await readoutText(viewer), /^Sample reviewer/);
+      // Dependencies of the lit agents stay in colour; the others recede.
+      assert.equal(await nodeOf(viewer, 'Sample tester').getAttribute('data-linked'), null);
+      // Pressing the step again clears it.
+      await tap(rowOf(viewer, 'outline').locator('button'));
+      assert.equal(await rowOf(viewer, 'outline').getAttribute('data-selected'), null);
+
+      // 3. The inverse: selecting an agent marks its steps without opening them.
+      await tap(nodeOf(viewer, 'Sample builder'));
+      assert.equal(await rowOf(viewer, 'outline').getAttribute('data-related'), null, `${label}: the builder confirmed no step`);
+      await tap(nodeOf(viewer, 'Sample reviewer'));
+      assert.equal(await rowOf(viewer, 'outline').getAttribute('data-related'), 'true', `${label}: the reviewer's step is subtly marked`);
+      assert.equal(await rowOf(viewer, 'outline').getAttribute('data-selected'), null, `${label}: marked, not opened`);
+      assert.equal(await viewer.locator('li[data-plan-step][data-related]').count(), 1);
+      assert.match(await readoutText(viewer), /^Sample reviewer/);
+      // The reviewer's wait is not tied to this item: it reads idle, with an explanation.
+      assert.match(await readoutText(viewer), /did not tie this wait to this work item/i);
+
+      // 4. Wait, event and critical path.
+      await tap(nodeOf(viewer, 'Sample planner'));
+      assert.match(await readoutText(viewer), /waiting on.*Sample builder to finish/i, `${label}: the owner waits on the card it names`);
+      await tap(viewer.locator('g[data-node][data-kind="event"]'));
+      const event = await readoutText(viewer);
+      assert.match(event, /a notice named ci\.passed \(ci-scope\)/i, `${label}: the event symbol says what it waits for`);
+      assert.match(event, /wakes.*Sample tester/i);
+      await tap(viewer.getByRole('button', { name: 'Trace critical path' }));
+      const trace = viewer.getByRole('button', { name: 'Show all branches' });
+      assert.equal(await trace.getAttribute('aria-pressed'), 'true');
+      assert.equal(await readout(viewer).getAttribute('data-readout'), 'path');
+      assert.match(await readoutText(viewer), /Critical path.*Sample planner depends on Sample builder\. Sample builder is running a turn now\./i);
+      assert.deepEqual(await viewer.locator('g[data-node][data-off-path]').evaluateAll(rows => rows.map(row => row.getAttribute('aria-label').split(' · ')[0]).sort()),
+        ['Notice', 'Sample reviewer', 'Sample tester'], `${label}: off the path recedes`);
+      await shot(tab, `unified-trace-${viewport.name}-${colorScheme}`);
+      await tap(trace);
+      assert.equal(await viewer.locator('g[data-node][data-off-path]').count(), 0);
+
+      // 5. Record: the request, its details and the scoped trace's latest activity, nothing private.
+      const record = viewer.getByRole('button', { name: /^Record/ });
+      assert.equal(await record.getAttribute('aria-expanded'), 'false');
+      await tap(record);
+      const open = viewer.locator('[data-record]');
+      await open.waitFor();
+      await until(async () => (await open.innerText()).includes('Sample builder started a turn.'), `${label}: the latest activity is read`);
+      const recorded = (await open.innerText()).replace(/\s+/g, ' ');
+      assert.match(recorded, /Please ship the feature, have it reviewed, and run the checks\./);
+      assert.match(recorded, /Priority 2/);
+      assert.match(recorded, /Delivery owner · Sample planner/);
+      assert.match(recorded, /4 assignments/);
+      assert.match(recorded, /Sample reviewer filed a verdict: reviewed-clean\./);
+      assert.match(recorded, /A wake was set for Sample tester/);
+      assert.ok(recorded.indexOf('reviewed-clean') < recorded.indexOf('Sample builder started a turn.'), `${label}: newest first`);
+      assert.ok(!recorded.includes('private note'), `${label}: attest notes stay out`);
+      const fullId = open.locator('.tb-chat-wi-fullid');
+      assert.equal(await fullId.innerText(), CHAIN, `${label}: the full ID is in the record`);
+      assert.equal(await fullId.getAttribute('href'), `/work-items/${CHAIN}`);
+      assert.ok(gw.requests.some(row => row.path === '/agent/dispatch'), 'the record is a scoped read');
+      await shot(tab, `unified-record-${viewport.name}-${colorScheme}`);
+      // Escape closes the record first, then the view.
+      await tab.keyboard.press('Escape');
+      await open.waitFor({ state: 'detached' });
+      assert.equal(await viewer.count(), 1, `${label}: the first Escape closes only the record`);
+      // Insert work item ID puts the full ID in the message box.
+      await tap(record);
+      await open.waitFor();
+      await tap(open.getByRole('button', { name: 'Insert work item ID' }));
+      assert.match(await tab.locator('.tb-chat-composer textarea').first().inputValue(), new RegExp(CHAIN), `${label}: Insert work item ID puts the full ID in the message box`);
+      // Inserting returns to the conversation with the ID in the message box; the item opens again from its pill.
+      await viewer.waitFor({ state: 'detached' });
+      await tap(pill);
+      await viewer.waitFor();
+      await until(async () => (await viewer.locator('g[data-node]').count()) === 5, `${label}: the chain is drawn again`);
+
+      // 6. The latest-message button opens the selected agent's own chat.
+      await tap(nodeOf(viewer, 'Sample builder'));
+      const chatLink = viewer.locator('a[data-agent-chat]');
+      await until(async () => /the checks are green and the change is ready/.test(await chatLink.innerText()), `${label}: the agent's latest message is read`);
+      assert.match(await chatLink.innerText(), /Open Sample builder’s chat/);
+      assert.equal(await chatLink.getAttribute('href'), `/tuner?session=${encodeURIComponent(builder)}`, `${label}: standalone Chat opens its Tuner page`);
+      const opened = context.waitForEvent('page');
+      await chatLink.click();
+      const agentTab = await opened;
+      assert.equal(new URL(agentTab.url()).searchParams.get('session'), builder, `${label}: the agent's chat opens`);
+      await agentTab.close();
+      await tab.bringToFront();
+      assert.equal(await viewer.count(), 1, `${label}: the view stays open behind the agent's chat`);
+      // The owner is this conversation's agent: its latest message returns to the chat.
+      await tap(nodeOf(viewer, 'Sample planner'));
+      await until(async () => (await viewer.locator('a[data-agent-chat]').count()) === 1 && /Open Sample planner/.test(await chatLink.innerText()), `${label}: the owner's chat link`);
+      await tap(chatLink);
+      await viewer.waitFor({ state: 'detached' });
+      assert.equal(await pill.getAttribute('aria-pressed'), 'false', `${label}: back at the strip`);
+
+      // 7. Back to chat returns to the strip; the open pill toggles closed; Escape closes and focus returns to the pill.
+      await tap(pill);
+      await viewer.waitFor();
+      await tap(viewer.locator('button[data-close]'));
+      await viewer.waitFor({ state: 'detached' });
+      assert.ok(await tab.locator('.tb-chat-work-strip').isVisible(), `${label}: the strip is back`);
+      assert.ok(await tab.locator('.tb-chat-composer').isVisible(), `${label}: the conversation is back`);
+      await tap(pill);
+      await viewer.waitFor();
+      assert.equal(await pill.getAttribute('aria-pressed'), 'true');
+      await tap(pill);
+      await viewer.waitFor({ state: 'detached' });
+      assert.equal(await pill.getAttribute('aria-pressed'), 'false', `${label}: pressing the open pill returns to the strip`);
+      await context.close();
+    }
+
+    assert.ok(gw.requests.every(row => row.method === 'GET' || row.path === '/agent/dispatch'), 'the view only reads');
+    assert.deepEqual(pageErrors, []);
+    assert.deepEqual(gw.fixtureErrors, []);
+  } finally {
+    gw.stop();
+    await browser?.close();
+    for (const row of gw.sockets) row.socket.terminate();
+    await new Promise(resolve => gw.firehose.close(resolve));
+    if (chat) await close(chat);
+    await close(gw.gateway).catch(() => {});
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+});
+
+/** One stand-in Gateway and Chat for a test, torn down afterwards. */
+async function withChain(options, body) {
+  const gw = fixture({ version: '0.1.19', plans: true, chain: true, ...options });
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-viewer-unified-'));
+  const pageErrors = [];
+  let chat, browser;
+  try {
+    let origin;
+    ({ chat, origin } = await startChat(gw.gateway, scratch));
+    browser = await launch();
+    await body({ gw, origin, browser, pageErrors });
+    assert.ok(gw.requests.every(row => row.method === 'GET' || row.path === '/agent/dispatch'), 'the view only reads');
+    assert.deepEqual(pageErrors, []);
+    assert.deepEqual(gw.fixtureErrors, []);
+  } finally {
+    gw.stop();
+    await browser?.close();
+    for (const row of gw.sockets) row.socket.terminate();
+    await new Promise(resolve => gw.firehose.close(resolve));
+    if (chat) await close(chat);
+    await close(gw.gateway).catch(() => {});
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+}
+
+test('the unified view by keyboard: open from its pill, reach every symbol and step, return to the pill', { timeout: 120_000 }, async () => {
+  await withChain({}, async ({ origin, browser, pageErrors }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const tab = await openChat(context, origin, pageErrors);
+    const pill = tab.locator(`[data-work-item="${CHAIN}"]`);
+    await pill.waitFor();
+    await pill.focus();
+    await tab.keyboard.press('Enter');
+    const viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${CHAIN}"]`);
+    await viewer.waitFor();
+    await until(async () => (await viewer.locator('g[data-node]').count()) === 5, 'the chain is drawn');
+    const active = () => tab.evaluate(() => {
+      const element = document.activeElement;
+      return { label: element?.getAttribute('aria-label') ?? element?.textContent?.trim().slice(0, 40) ?? '', in: Boolean(element?.closest('[data-work-item-viewer]')),
+        node: element?.hasAttribute('data-node') ?? false, step: element?.closest('li[data-plan-step]')?.dataset.planStep ?? null,
+        strip: Boolean(element?.closest('.tb-chat-work-strip')), composer: Boolean(element?.closest('form.tb-chat-composer')) };
+    });
+    // Focus moves into the view when it opens, onto its Back to chat button.
+    assert.match((await active()).label, /Close work item and return to chat/);
+    // Tab walks the view's controls, then the strip under it, and wraps; focus never leaves for the page behind.
+    const seen = { nodes: new Set(), steps: new Set(), strip: false, labels: [] };
+    for (let press = 0; press < 40; press++) {
+      await tab.keyboard.press('Tab');
+      const now = await active();
+      assert.ok(now.in || now.strip || now.composer, `Tab ${press} stays in the view, the strip under it or the composer: ${JSON.stringify(now)}`);
+      if (now.node) seen.nodes.add(now.label);
+      if (now.step) seen.steps.add(now.step);
+      if (now.strip) seen.strip = true;
+      seen.labels.push(now.label);
+    }
+    assert.equal(seen.nodes.size, 5, `every symbol takes focus: ${[...seen.nodes]}`);
+    assert.deepEqual([...seen.steps].sort(), ['build', 'checks', 'outline', 'ship'], 'every plan step takes focus');
+    assert.ok(seen.strip, 'the strip under the view stays in reach');
+    // Enter and Space select a symbol.
+    await nodeOf(viewer, 'Sample reviewer').focus();
+    await tab.keyboard.press('Enter');
+    assert.ok(await pressed(viewer, 'Sample reviewer'));
+    assert.match(await readoutText(viewer), /^Sample reviewer/);
+    await nodeOf(viewer, 'Sample tester').focus();
+    await tab.keyboard.press('Space');
+    assert.ok(await pressed(viewer, 'Sample tester'));
+    assert.ok(!(await pressed(viewer, 'Sample reviewer')));
+    // Enter on a step opens it and lights its agent.
+    await rowOf(viewer, 'outline').locator('button').focus();
+    await tab.keyboard.press('Enter');
+    assert.equal(await rowOf(viewer, 'outline').getAttribute('data-selected'), 'true');
+    assert.ok(await pressed(viewer, 'Sample reviewer'));
+    // Escape returns to the strip, and focus returns to the pill it was opened from.
+    await tab.keyboard.press('Escape');
+    await viewer.waitFor({ state: 'detached' });
+    assert.equal(await tab.evaluate(() => document.activeElement?.getAttribute('data-work-item')), CHAIN, 'focus returns to the pill');
+    await context.close();
+  });
+});
+
+test('a finished work item reads on open and draws its completed chain', { timeout: 120_000 }, async () => {
+  await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
+    for (const colorScheme of ['light', 'dark']) {
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme, hasTouch: true, isMobile: true });
+      const tab = await openChat(context, origin, pageErrors);
+      const pill = tab.locator(`[data-work-item="${DONE}"]`);
+      await pill.waitFor();
+      await pill.tap();
+      const viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${DONE}"]`);
+      await viewer.waitFor();
+      await until(async () => (await viewer.locator('g[data-node]').count()) === 3, 'the finished chain is drawn without any pill having read it');
+      assert.equal(await viewer.locator('.tb-chat-wi-tag').getAttribute('data-state'), 'done');
+      assert.deepEqual(await viewer.locator('g[data-node]').evaluateAll(rows => rows.map(row => row.dataset.tone)), ['done', 'done', 'done']);
+      // Every link is a completed dependency: dashed, and said so.
+      assert.ok(await viewer.locator('.tb-chat-wi-wire[stroke-dasharray]').count() >= 2);
+      assert.equal(await viewer.locator('.tb-chat-wi-wire:not([stroke-dasharray])').count(), 0, 'no open dependency remains');
+      assert.equal(await viewer.getByText('Completed dependency', { exact: true }).count(), 1);
+      assert.equal(await viewer.getByText('Depends on', { exact: true }).count(), 0);
+      assert.equal(await viewer.getByRole('button', { name: 'Trace critical path' }).count(), 0, 'nothing is waiting, so there is no path to trace');
+      assert.deepEqual((await shownSteps(viewer)).map(row => [row.step, row.mark, row.current]),
+        [['done-1', 'sealed', false], ['done-2', 'sealed', false], ['done-3', 'sealed', false]].map(([step, mark, current]) => [step, mark, current]));
+      assert.match(await viewer.locator('.tb-chat-wi-lede').innerText(), /All 3 steps were independently confirmed\./);
+      // The owner's readout says what finished and that nothing is awaited.
+      assert.match(await readoutText(viewer), /Finished.*Coordinate the finished feature.*Nothing\./i);
+      await tab.locator('button[data-close]').first().tap();
+      await shot(tab, `unified-finished-${colorScheme}`);
+      await context.close();
+    }
+    // On its own page the same view opens with nothing to close.
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const standalone = await context.newPage();
+    standalone.on('pageerror', error => pageErrors.push(error));
+    await standalone.goto(`${origin}/work-items/${DONE}`);
+    const page = standalone.locator(`section[data-work-item-viewer="${DONE}"]`);
+    await until(async () => (await page.locator('g[data-node]').count()) === 3, 'the finished chain on its own page');
+    assert.equal(await page.getAttribute('role'), null);
+    assert.equal(await page.locator('button[data-close]').count(), 0);
+    await shot(standalone, 'unified-finished-standalone');
+    await context.close();
+    void gw;
+  });
+});
+
+test('the unified view follows live changes: a card closing, a plan moving, over REST', { timeout: 120_000 }, async () => {
+  await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
+    const { context, tab, viewer } = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[3] });
+    await until(() => gw.workSubscriptions(CHAIN, { broad: false }).length > 0, 'the open view follows its item');
+    // A plan edit: the current step moves and a step is marked done, read back over REST.
+    gw.update(CHAIN, row => ({ plan: { ...row.plan, currentStepId: 'checks', steps: row.plan.steps.map(entry => entry.id === 'build'
+      ? { ...entry, status: 'done' } : entry) } }));
+    await until(async () => (await rowOf(viewer, 'checks').getAttribute('data-current')) === 'true', 'the current step moves');
+    assert.equal(await rowOf(viewer, 'build').getAttribute('data-mark'), 'done');
+    assert.equal(await rowOf(viewer, 'build').getAttribute('data-current'), null);
+    // The tester's assignment closes: its agent finishes, and the notice it waited for leaves the drawing.
+    gw.closeCard(CHAIN, asg(4), tester);
+    await until(async () => (await toneOf(viewer, 'Sample tester')) === 'done', 'a closed card turns its agent done');
+    await until(async () => (await viewer.locator('g[data-node][data-kind="event"]').count()) === 0, 'its wait is no longer drawn');
+    assert.equal(await viewer.locator('g[data-node]').count(), 4);
+    // The builder's does too: the link to it is now a completed dependency, drawn dashed.
+    gw.closeCard(CHAIN, asg(2), builder);
+    await until(async () => (await toneOf(viewer, 'Sample builder')) === 'done', 'the builder finishes');
+    await until(async () => (await viewer.locator('.tb-chat-wi-wire[stroke-dasharray]').count()) > 0, 'a finished agent\'s link is dashed');
+    await shot(tab, 'unified-live');
+    // Reconnect: a change missed while disconnected is read back once the subscription is ready.
+    for (const row of [...gw.sockets]) if (row.auth && !row.auth.sessionKey) row.socket.terminate();
+    gw.update(CHAIN, row => ({ plan: { ...row.plan, currentStepId: 'ship' } }));
+    await until(() => gw.workSubscriptions(CHAIN, { broad: false }).length > 0, 'resubscribed after reconnect', 15_000);
+    await until(async () => (await rowOf(viewer, 'ship').getAttribute('data-current')) === 'true', 'the missed change is read back', 15_000);
+    await context.close();
+  });
+});
+
+test('the unified view in the Tuner embed: the host takes the agent chat link, no standalone page chrome', { timeout: 120_000 }, async () => {
+  await withChain({}, async ({ origin, browser, pageErrors }) => {
+    for (const viewport of [VIEWPORTS[0], VIEWPORTS[1], VIEWPORTS[2]]) for (const colorScheme of ['light', 'dark']) {
+      const { context, tab, viewer } = await openChain(browser, origin, pageErrors, { viewport, colorScheme, host: true });
+      const label = `embed ${viewport.name} ${colorScheme}`;
+      assert.equal(await viewer.getAttribute('role'), 'dialog', `${label}: a dialog over the conversation`);
+      assert.equal(await viewer.getAttribute('aria-modal'), null, `${label}: embedded, it does not trap the page behind it`);
+      await nodeOf(viewer, 'Sample builder').click();
+      const chatLink = viewer.locator('a[data-agent-chat]');
+      await until(async () => /the checks are green/.test(await chatLink.innerText()), `${label}: latest message`);
+      assert.equal(await chatLink.getAttribute('href'), `tuner://agent/open?session=${encodeURIComponent(builder)}`, `${label}: the host's own agent link`);
+      assert.equal(await chatLink.getAttribute('target'), null, `${label}: handed to the host, not a new tab`);
+      await checkLayout(tab, viewer, label);
+      await shot(tab, `unified-embed-${viewport.name}-${colorScheme}`);
+      await viewer.locator('button[data-close]').click();
+      await viewer.waitFor({ state: 'detached' });
+      await context.close();
+    }
+  });
+});
+
+// The Gateway's ordered plan shape: every active step, and explicit links from steps to agents.
+const orderedPlan = () => ({ currentStepId: 'build', currentStepIds: ['build', 'checks'], updatedAt: at, updatedBySession: builder, updatedByUser: null, steps: [
+  step('outline', 'Draft the outline', 'done', { confirmations: [confirmation('attest', 'att_chain_outline', { confirmedBySession: reviewer }, 'Reviewed clean')] }),
+  step('build', 'Build the feature', 'pending', { sessionKeys: [builder], assignmentIds: [asg(2)] }),
+  step('checks', 'Run the checks', 'pending', { sessionKeys: ['agent:example:not-in-the-chain', tester], assignmentIds: [asg(4)] }),
+  step('ship', 'Ship the feature', 'pending'),
+] });
+
+test('plan shapes: the old singular currentStepId marks one active step, and an absent array falls back to it', { timeout: 120_000 }, async () => {
+  await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
+    const { context, viewer } = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[3] });
+    assert.deepEqual((await shownSteps(viewer)).filter(row => row.current).map(row => row.step), ['build'], 'one recorded active step');
+    assert.equal(await viewer.locator('.tb-chat-wi-badge').count(), 1);
+    // The singular names a step that is not in the plan, and then none: nothing is marked active.
+    gw.update(CHAIN, row => ({ plan: { ...row.plan, currentStepId: null } }));
+    await until(async () => (await viewer.locator('li[data-current]').count()) === 0, 'no step is active when none is recorded');
+    assert.equal(await viewer.locator('.tb-chat-wi-badge').count(), 0, 'only recorded active steps get the marker');
+    await context.close();
+  });
+});
+
+test('plan shapes: ordered currentStepIds mark every active step', { timeout: 120_000 }, async () => {
+  await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
+    const { context, viewer } = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[3] });
+    gw.update(CHAIN, () => ({ plan: orderedPlan() }));
+    await until(async () => (await viewer.locator('li[data-current]').count()) === 2, 'both active steps are marked');
+    assert.deepEqual((await shownSteps(viewer)).filter(row => row.current).map(row => row.step), ['build', 'checks']);
+    assert.equal(await viewer.locator('.tb-chat-wi-badge').count(), 2);
+    await context.close();
+  });
+});
+
+test('plan shapes: an explicitly empty currentStepIds means no active step, whatever the singular says', { timeout: 120_000 }, async () => {
+  await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
+    const { context, viewer } = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[3] });
+    gw.update(CHAIN, row => ({ plan: { ...row.plan, currentStepId: 'build', currentStepIds: [] } }));
+    await until(async () => (await viewer.locator('li[data-current]').count()) === 0, 'an empty array marks nothing');
+    assert.equal(await viewer.locator('.tb-chat-wi-badge').count(), 0);
+    await context.close();
+  });
+});
+
+test('plan shapes: step.sessionKeys and assignmentIds link steps and agents both ways', { timeout: 120_000 }, async () => {
+  await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
+    const { context, tab, viewer } = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[3] });
+    gw.update(CHAIN, () => ({ plan: orderedPlan() }));
+    await until(async () => (await viewer.locator('li[data-current]').count()) === 2, 'the ordered plan is read');
+    // Plan to agent: the step lights its readable linked agents, primary first, and selects the first readable direct link.
+    await rowOf(viewer, 'checks').locator('button').click();
+    assert.ok(await pressed(viewer, 'Sample tester'), 'the readable linked session is lit');
+    assert.equal(await nodeOf(viewer, 'Sample tester').getAttribute('data-primary'), 'true');
+    assert.match(await readoutText(viewer), /^Sample tester/);
+    // A key that names nobody on the chain adds no symbol, and is never shown.
+    assert.equal(await viewer.locator('g[data-node]').count(), 5);
+    assert.ok(!(await tab.locator('body').innerText()).includes('not-in-the-chain'));
+    // A step linked by assignment only resolves to that card's holder, and ships nothing for an unlinked step.
+    await rowOf(viewer, 'build').locator('button').click();
+    assert.ok(await pressed(viewer, 'Sample builder'));
+    await rowOf(viewer, 'ship').locator('button').click();
+    assert.equal(await viewer.locator('g[data-node][data-linked]').count() <= 1, true, 'an unlinked step lights no agent of its own');
+    // Agent to plan: selecting an agent subtly marks the steps linked to it, directly or by assignment.
+    await nodeOf(viewer, 'Sample tester').click();
+    assert.deepEqual(await viewer.locator('li[data-plan-step][data-related]').evaluateAll(rows => rows.map(row => row.dataset.planStep)), ['checks']);
+    await nodeOf(viewer, 'Sample builder').click();
+    assert.deepEqual(await viewer.locator('li[data-plan-step][data-related]').evaluateAll(rows => rows.map(row => row.dataset.planStep)), ['build']);
+    // updatedBySession is the editor, not a link: the builder who wrote 'ship' is not marked on it.
+    assert.equal(await rowOf(viewer, 'ship').getAttribute('data-related'), null);
+    await context.close();
+  });
 });

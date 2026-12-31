@@ -1,10 +1,11 @@
-import { isIdleBreathing, onePerChain, raiserSession, waitTargetItem, type AgentNames, type ChainGroup, type ChainStep,
-  type WorkItemBreathing, type WorkItemCards, type WorkItemQuestion, type WorkItemSheetData, type WorkItemSheetTransport, type WorkItemWait } from './workItemChain';
+import { isIdleBreathing, onePerChain, raiserSession, waitTargetCard, waitTargetItem, type AgentNames, type ChainGroup, type ChainStep,
+  type WorkItemBreathing, type WorkItemCard, type WorkItemCardLinks, type WorkItemCards, type WorkItemQuestion, type WorkItemSheetData,
+  type WorkItemSheetTransport, type WorkItemWait } from './workItemChain';
 import type { WorkItemNoticeRefs, WorkItemTurn } from './workItemPills';
 import type { WorkItemSummary } from './types';
 
 /** One card, read by its key. */
-export interface WorkItemCardRow {
+export interface WorkItemCardRow extends WorkItemCardLinks {
   readonly id: string;
   readonly open: boolean;
   readonly workItemId: string | null;
@@ -46,6 +47,8 @@ export interface WorkItemSheetNotice {
   readonly refs: WorkItemNoticeRefs;
   /** `pill` notices are the strip's own; it reads their turns, so the dialog never does. */
   readonly via: 'pill' | 'item' | 'session' | 'linked-turn';
+  /** For `session` notices: the agent whose own subscription brought it. */
+  readonly session?: string;
 }
 
 export interface WorkItemSheetLiveOptions {
@@ -107,6 +110,7 @@ interface Read<T> {
  */
 export class WorkItemSheetLive {
   private readonly listeners = new Set<() => void>();
+  private followed: { readonly sessionKey: string; readonly heard: () => void; owed: boolean; turn?: number } | undefined;
   private readonly coalesceMs: number;
   private base: WorkItemSheetData | undefined;
   private early: WorkItemSheetNotice[] = [];
@@ -149,6 +153,8 @@ export class WorkItemSheetLive {
   private requestCounter = 0;
 
   private cards = new Map<string, { readonly open: boolean; readonly holderKey: string | null }>();
+  /** Each card's newest row with its place in the agent chain, for cards a notice opened, closed or moved. */
+  private cardRows = new Map<string, WorkItemCard>();
   private waits = new Map<string, WorkItemWait>();
   private heads = new Map<string, readonly ChainStep[]>();
   private breathingHeads = new Map<string, readonly ChainStep[]>();
@@ -173,10 +179,38 @@ export class WorkItemSheetLive {
 
   getSnapshot = (): WorkItemSheetLiveView => this.snapshot;
 
-  /** Agents whose own notices the dialog needs: the holders its cards showed. */
+  /** Agents whose own notices the dialog needs: the holders its cards showed, and the agent the reader has selected. */
   sessions(): readonly string[] {
     const groups = this.scopedRefs ? this.snapshot.data?.groups : this.base?.groups;
-    return [...new Set(groups?.flatMap(group => group.holder ?? []) ?? [])].slice(0, MAX_SHEET_SESSIONS);
+    const keys = [...new Set(groups?.flatMap(group => group.holder ?? []) ?? [])].slice(0, MAX_SHEET_SESSIONS);
+    const selected = this.followed?.sessionKey;
+    if (selected && !keys.includes(selected)) keys.splice(MAX_SHEET_SESSIONS - 1, 1, selected);
+    return keys;
+  }
+
+  /**
+   * Follow one agent's own turns while the reader has it selected. `heard` is called when
+   * one ends, and after a reconnect, so that what the agent last said can be read again.
+   * It is never called while the page is hidden: it is owed once, for when the page is
+   * shown. The agent's notices come through the same per-agent subscription as the other
+   * agents the view shows. The returned function stops following.
+   */
+  follow = (sessionKey: string, heard: () => void): (() => void) => {
+    if (this.disposed) return () => {};
+    const followed = { sessionKey, heard, owed: false };
+    this.followed = followed;
+    for (const listener of this.listeners) listener();
+    return () => {
+      if (this.followed !== followed) return;
+      this.followed = undefined;
+      for (const listener of this.listeners) listener();
+    };
+  };
+
+  private hear(): void {
+    const followed = this.followed;
+    if (!followed) return;
+    if (this.active) followed.heard(); else followed.owed = true;
   }
 
   /** The subscription generation a read starts in; pass it back to `setBase` or `readFailed`. */
@@ -195,6 +229,7 @@ export class WorkItemSheetLive {
       this.missedMembership = false;
     }
     this.cards = new Map((data.cards ?? []).map(card => [card.id, { open: card.open, holderKey: card.holderKey }]));
+    this.cardRows.clear();
     this.waits.clear();
     this.goneWakes.clear();
     this.heads.clear();
@@ -217,6 +252,12 @@ export class WorkItemSheetLive {
   receive(notice: WorkItemSheetNotice): void {
     if (this.disposed) return;
     const { className, refs } = notice;
+    // One turn's end can come through several subscriptions; it is heard once.
+    if (className === 'turn.ended' && this.followed && (notice.session ?? refs.sessionKey) === this.followed.sessionKey &&
+        (refs.turnSeq === undefined || refs.turnSeq !== this.followed.turn)) {
+      this.followed.turn = refs.turnSeq;
+      this.hear();
+    }
     // Older Gateways could already add an item ref to a scheduled wake when
     // WaitLinks was enabled. A fired wake's full refs distinguish the new path.
     if (refs.workItemId === this.options.id && refs.assignmentId && refs.sessionKey &&
@@ -250,8 +291,11 @@ export class WorkItemSheetLive {
       this.abandonRead();
       return;
     }
+    const owed = this.followed?.owed === true;
+    if (this.followed && owed) { this.followed.owed = false; this.followed.heard(); }
     if (!this.base || this.reading) return;
     const reconnect = this.reconnectWanted && this.readyIn === this.generation;
+    if (reconnect && !owed) this.hear();
     if (reconnect || this.now() - this.lastReadAt >= this.cycleMs) {
       this.reconnectWanted = false;
       this.startRead(reconnect);
@@ -283,6 +327,7 @@ export class WorkItemSheetLive {
     this.readyIn = this.generation;
     if (!this.reconnectWanted || !this.base || this.reading || !this.active) return;
     this.reconnectWanted = false;
+    this.hear();
     this.startRead(true);
   }
 
@@ -495,8 +540,14 @@ export class WorkItemSheetLive {
       if (row && !this.newer(`assignment ${id}`, row.rowVersion)) return;
       const before = this.cards.get(id);
       const ours = row !== undefined && row.workItemId === this.options.id;
-      if (ours) this.cards.set(id, { open: row.open, holderKey: row.holderKey });
-      else this.cards.delete(id);
+      if (ours) {
+        this.cards.set(id, { open: row.open, holderKey: row.holderKey });
+        const { workItemId: _item, ...card } = row;
+        this.cardRows.set(id, card);
+      } else {
+        this.cards.delete(id);
+        this.cardRows.delete(id);
+      }
       const holder = (ours ? row.holderKey : before?.holderKey) ?? null;
       const open = ours && row.open;
       if (!open || before?.holderKey !== holder) {
@@ -721,8 +772,10 @@ export class WorkItemSheetLive {
     const title = item && (item === this.options.id ? this.base?.item.title : this.options.itemTitle?.(item));
     // A wait on another item names it when it is already loaded; following it would be another read.
     if (title) return [tag({ ...base, target: { kind: 'item', title } })];
-    return [tag({ ...base, target: { kind: 'notice', name: wait.conditionKind, scope: wait.conditionScope } }),
-      { kind: 'unreadable', what: 'notice' }];
+    const card = waitTargetCard(wait.conditionScope, [...this.cards.keys()].map(id => ({ id })));
+    const notice = { ...base, target: { kind: 'notice' as const, name: wait.conditionKind, scope: wait.conditionScope } };
+    if (card) return [tag({ ...notice, card })];
+    return [tag(notice), { kind: 'unreadable', what: 'notice' }];
   }
 
   /** One known wait step, as its newest row says. */
@@ -807,7 +860,15 @@ export class WorkItemSheetLive {
         questions = base.questions === undefined && merged.size === 0 ? undefined : [...merged.values()];
       }
       const shownJoined = [...this.extraHolders].filter(holder => !groups.some(group => group.holder === holder));
-      data = { ...base, groups: this.scopedRefs ? onePerChain(groups) : groups,
+      // The chain draws every card: those the opening read returned as their newest rows say, then any a notice added.
+      const cards = base.cards && [
+        ...base.cards.flatMap((card): WorkItemCard[] => {
+          const now = this.cards.get(card.id);
+          return now ? [{ ...card, ...this.cardRows.get(card.id), ...now }] : [];
+        }),
+        ...[...this.cardRows.values()].filter(card => this.cards.has(card.id) && !base.cards!.some(known => known.id === card.id)),
+      ];
+      data = { ...base, groups: this.scopedRefs ? onePerChain(groups) : groups, ...(cards && { cards }),
         questions, moreHolders: base.moreHolders + shownJoined.length,
         ...(this.extraHolders.size ? { joined: [...this.extraHolders] } : {}) };
     }

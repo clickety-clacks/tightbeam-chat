@@ -48,10 +48,14 @@ const item = { id: 'wi_1', title: 'Title', state: 'open', started: true, holders
   createdAt: 5, rowVersion: 9, attestCounts: { progress: 3 }, landings: [{}], body: 'not for the browser' };
 const projected = { id: 'wi_1', title: 'Title', state: 'open', started: true, holders: ['agent:a'], failReason: null,
   createdAt: 5, rowVersion: 9 };
+/** A card's place in the agent chain, as projected for a card that records none. */
+const unlinked = { parentAssignmentId: null, reviewsAssignmentId: null, openedBySession: null, subject: null, openedAt: null, closedAt: null,
+  outcome: null };
 
 describe('work item pill routes', () => {
   it('has no routes, connection or configuration when the flag is exactly 0', async () => {
-    const paths = ['work-item/wi_1', 'cards/wi_1', 'breathing/session/a', 'wake/w_1', 'turn/4', 'open-questions', 'agent-questions?raiser=a'];
+    const paths = ['work-item/wi_1', 'cards/wi_1', 'breathing/session/a', 'wake/w_1', 'turn/4', 'open-questions', 'agent-questions?raiser=a',
+      'record/wi_1', 'trace/wi_1', 'last-message/agent%3Aa'];
     for (const suffix of paths) {
       expect(parseServiceHttpTarget(`/__chat/api/pills/${suffix}`, { ...on, workItemPillsEnabled: false })).toBeUndefined();
       expect(parseServiceHttpTarget(`/__chat/api/pills/${suffix}`, on)).toMatchObject({ kind: 'work-item-pills' });
@@ -68,8 +72,12 @@ describe('work item pill routes', () => {
 
   it('makes one Gateway read per request and returns only what the pills show', async () => {
     const chat = await service((request, body) => {
-      if (body?.verb === 'work-item-get') return { body: { result: { workItem: item, assignments: [
-        { id: 'asg_1', state: 'open', holderKey: 'agent:a', subject: 'private brief' }, { nope: true }] } } };
+      if (body?.verb === 'work-item-get') return { body: { result: { workItem: { ...item, deliveryOwnerSessionKey: 'agent:owner' }, assignments: [
+        { id: 'asg_1', state: 'open', holderKey: 'agent:a', brief: 'secret', prompt: 'secret', landings: [{ note: 'secret' }] },
+        { id: 'asg_2', state: 'closed', holderKey: 'agent:b', rowVersion: 4, parentAssignmentId: 'asg_1', reviewsAssignmentId: 'asg_1',
+          openedBySession: 'agent:a', subject: 'Review the change', openedAt: 6, closedAt: 7, outcome: 'completed', brief: 'secret',
+          attests: [{ note: 'secret' }] },
+        { nope: true }] } } };
       if (body?.verb === 'breathing') return { body: { result: { reason: 'pending_wake', evidence: {
         assignment: { holderKey: 'agent:a' }, wake: { wakeId: 'w_1', sessionKey: 'agent:a', dueAt: 8, createdAt: 2 } } } } };
       if (body?.verb === 'decision-requests') return { body: { result: { decisionRequests: [
@@ -82,8 +90,13 @@ describe('work item pill routes', () => {
       return { body: { items: [{ id: 'dr_3', question: 'Help', raiserSessionKey: 'agent:a', expecterSessionKey: 'agent:b', assignmentId: 'asg_1', raisedAt: 3 }] } };
     }, { CHAT_WORK_ITEM_PILLS: '1' });
     expect((await chat.get('/__chat/api/pills/work-item/wi_1')).body).toEqual({ item: projected });
-    expect((await chat.get('/__chat/api/pills/cards/wi_1')).body).toEqual({ item: projected,
-      cards: [{ id: 'asg_1', state: 'open', holderKey: 'agent:a' }] });
+    // The cards carry who holds each and how it hangs in the agent chain, and nothing else of the card.
+    const cards = (await chat.get('/__chat/api/pills/cards/wi_1')).body;
+    expect(cards).toEqual({ item: projected, deliveryOwner: 'agent:owner', cards: [
+      { id: 'asg_1', state: 'open', holderKey: 'agent:a', ...unlinked },
+      { id: 'asg_2', state: 'closed', holderKey: 'agent:b', rowVersion: 4, parentAssignmentId: 'asg_1', reviewsAssignmentId: 'asg_1',
+        openedBySession: 'agent:a', subject: 'Review the change', openedAt: 6, closedAt: 7, outcome: 'completed' }] });
+    expect(JSON.stringify(cards)).not.toMatch(/secret|not for the browser/);
     expect((await chat.get('/__chat/api/pills/breathing/assignment/asg_1')).body).toEqual({ reason: 'pending_wake', holders: ['agent:a'],
       wake: { wakeId: 'w_1', sessionKey: 'agent:a', dueAt: 8, createdAt: 2 } });
     expect((await chat.get('/__chat/api/pills/wake/w_1')).body.wake).toMatchObject({ conditionKind: 'ready', conditionScope: 'wi_2', reason: null });
@@ -114,8 +127,103 @@ describe('work item pill routes', () => {
     expect((await chat.get('/__chat/api/sessions/agent%3Aexample/filed-work-items?limit=2')).body.items)
       .toEqual([summary, { ...projected, id: 'wi_2' }]);
     expect((await chat.get('/__chat/api/pills/work-item/wi_1')).body).toEqual({ item: summary });
-    expect((await chat.get('/__chat/api/pills/cards/wi_1')).body).toEqual({ item: summary, cards: [] });
+    expect((await chat.get('/__chat/api/pills/cards/wi_1')).body).toEqual({ item: summary, deliveryOwner: null, cards: [] });
     expect(chat.seen).toHaveLength(3);
+  });
+
+  it('says how each closed card ended, on the item’s cards and on one card read by its key, and nothing for one that records no outcome', async () => {
+    const closed = (id, more = {}) => ({ id, state: 'closed', workItemId: 'wi_1', holderKey: 'agent:a', closedAt: 7, closeNote: 'secret', ...more });
+    const rows = [closed('asg_1', { outcome: 'completed' }), closed('asg_2', { outcome: 'revoked', revokedBy: 'secret' }),
+      closed('asg_3', { outcome: 'surrendered' }), closed('asg_4'), closed('asg_5', { outcome: null }), closed('asg_6', { outcome: '' }),
+      closed('asg_7', { outcome: { how: 'secret' } }), { id: 'asg_8', state: 'open', workItemId: 'wi_1', holderKey: 'agent:b' }];
+    const chat = await service((request, body) => {
+      if (body?.verb === 'work-item-get') return { body: { result: { workItem: item, assignments: rows } } };
+      const id = request.url.slice('/api/assignments/'.length).split('?')[0];
+      return { body: { item: rows.find((row) => row.id === id) } };
+    }, { CHAT_WORK_ITEM_PILLS: '1' });
+    const outcomes = ['completed', 'revoked', 'surrendered', null, null, null, null, null];
+    const cards = (await chat.get('/__chat/api/pills/cards/wi_1')).body;
+    expect(cards.cards.map((card) => [card.id, card.state, card.outcome])).toEqual(rows.map((row, at) => [row.id, row.state, outcomes[at]]));
+    expect(cards.cards[1]).toEqual({ id: 'asg_2', state: 'closed', holderKey: 'agent:a', ...unlinked, closedAt: 7, outcome: 'revoked' });
+    for (const [at, row] of rows.entries()) {
+      const { assignment } = (await chat.get(`/__chat/api/pills/assignment/${row.id}`)).body;
+      expect(assignment, row.id).toMatchObject({ id: row.id, state: row.state, closedAt: at === 7 ? null : 7 });
+      expect('outcome' in assignment, row.id).toBe(true);
+      expect(assignment.outcome, row.id).toBe(outcomes[at]);
+      expect(JSON.stringify(assignment)).not.toContain('secret');
+    }
+    expect(JSON.stringify(cards)).not.toContain('secret');
+    expect(chat.seen).toHaveLength(1 + rows.length);
+  });
+
+  describe('the plan', () => {
+    /** A step as the Gateway records it, and as it is projected for the browser. */
+    const recorded = (id, more = {}) => ({ id, title: `Step ${id}`, status: 'pending', failureReason: null, updatedAt: 3,
+      updatedBySession: 'agent:a', updatedByUser: null, confirmations: [], note: 'secret', ...more });
+    const shown = (id, more = {}) => ({ id, title: `Step ${id}`, status: 'pending', failureReason: null, updatedAt: 3,
+      updatedBySession: 'agent:a', updatedByYou: false, updatedByPerson: false, sessionKeys: [], assignmentIds: [], confirmations: [], ...more });
+    const author = { updatedAt: 4, updatedBySession: 'agent:a', updatedByYou: false, updatedByPerson: false };
+    /** The plan as projected by each read that carries the item: the pill's, the cards' and the scoped list's. */
+    async function project(plan) {
+      const row = { ...item, plan: { updatedAt: 4, updatedBySession: 'agent:a', updatedByUser: null, memento: 'secret', ...plan } };
+      const chat = await service((request, body) => {
+        if (body?.verb === 'work-item-get') return { body: { result: { workItem: row, assignments: [] } } };
+        if (request.url.startsWith('/api/work-items/')) return { body: { item: row } };
+        return { body: { items: [row], page: { hasMoreBefore: false } } };
+      }, { CHAT_WORK_ITEM_PILLS: '1' });
+      const one = (await chat.get('/__chat/api/pills/work-item/wi_1')).body.item;
+      expect((await chat.get('/__chat/api/pills/cards/wi_1')).body.item).toEqual(one);
+      expect((await chat.get('/__chat/api/sessions/agent%3Aexample/filed-work-items?limit=1')).body.items).toEqual([one]);
+      expect(JSON.stringify(one)).not.toMatch(/secret|not for the browser/);
+      const { plan: projectedPlan, ...rest } = one;
+      expect(rest).toEqual(projected);
+      return projectedPlan;
+    }
+    const steps = [recorded('a', { status: 'done' }), recorded('b'), recorded('c')];
+
+    it('passes every step in progress in the Gateway’s order, with the first as the one current step', async () => {
+      expect(await project({ steps, currentStepIds: ['c', 'b'], currentStepId: 'c' })).toEqual({ currentStepId: 'c', currentStepIds: ['c', 'b'], ...author,
+        steps: [shown('a', { status: 'done' }), shown('b'), shown('c')] });
+      // The list is the record: a single current step sent with it does not join or reorder it.
+      expect(await project({ steps, currentStepIds: ['b'], currentStepId: 'c' })).toMatchObject({ currentStepId: 'b', currentStepIds: ['b'] });
+      // Steps the plan does not have, anything that is not an ID, and repeats are left out.
+      expect(await project({ steps, currentStepIds: ['gone', 'c', 7, null, '', 'c', 'a'] })).toMatchObject({ currentStepId: 'c', currentStepIds: ['c', 'a'] });
+    });
+
+    it('passes an empty list as no step in progress, whatever single current step comes with it', async () => {
+      expect(await project({ steps, currentStepIds: [], currentStepId: 'b' })).toEqual({ currentStepId: null, currentStepIds: [], ...author,
+        steps: [shown('a', { status: 'done' }), shown('b'), shown('c')] });
+      expect(await project({ steps, currentStepIds: [] })).toMatchObject({ currentStepId: null, currentStepIds: [] });
+      expect(await project({ steps, currentStepIds: ['gone'], currentStepId: 'b' })).toMatchObject({ currentStepId: null, currentStepIds: [] });
+    });
+
+    it('passes the single current step of a Gateway that sends no list as a list of that one step', async () => {
+      expect(await project({ steps, currentStepId: 'b' })).toEqual({ currentStepId: 'b', currentStepIds: ['b'], ...author,
+        steps: [shown('a', { status: 'done' }), shown('b'), shown('c')] });
+      expect(await project({ steps, currentStepId: null })).toMatchObject({ currentStepId: null, currentStepIds: [] });
+      expect(await project({ steps })).toMatchObject({ currentStepId: null, currentStepIds: [] });
+      expect(await project({ steps, currentStepId: 'gone' })).toMatchObject({ currentStepId: null, currentStepIds: [] });
+      // Anything that is not a list is no list.
+      for (const currentStepIds of [null, 'c', { 0: 'c' }]) {
+        expect(await project({ steps, currentStepIds, currentStepId: 'b' }), JSON.stringify(currentStepIds))
+          .toMatchObject({ currentStepId: 'b', currentStepIds: ['b'] });
+      }
+    });
+
+    it('passes the agents and cards the Gateway records with each step, primary first, and none where it records none', async () => {
+      const plan = await project({ currentStepIds: ['a'], steps: [
+        recorded('a', { sessionKeys: ['agent:b', 'agent:a'], assignmentIds: ['asg_2', 'asg_1'] }),
+        recorded('b', { sessionKeys: ['agent:a', 7, null, { key: 'secret' }], assignmentIds: [] }),
+        recorded('c', { sessionKeys: 'agent:a', assignmentIds: null }),
+        // Who edited and who confirmed a step are passed as that, and name nobody as recorded with it.
+        recorded('d', { status: 'done', updatedBySession: 'agent:b', confirmations: [
+          { sourceType: 'attest', confirmedAt: 5, confirmedBySession: 'agent:c', summary: 'Looks right' }] }),
+      ] });
+      expect(plan.steps.map((step) => [step.id, step.sessionKeys, step.assignmentIds])).toEqual([
+        ['a', ['agent:b', 'agent:a'], ['asg_2', 'asg_1']], ['b', ['agent:a'], []], ['c', [], []], ['d', [], []]]);
+      expect(plan.steps[3]).toEqual(shown('d', { status: 'done', updatedBySession: 'agent:b', confirmations: [
+        { kind: 'attest', at: 5, summary: 'Looks right', bySession: 'agent:c', byYou: false, byPerson: false }] }));
+    });
   });
 
   it('passes running and what an item waits on, naming only whether a question waits on the reader', async () => {
@@ -146,7 +254,7 @@ describe('work item pill routes', () => {
     ];
     expect((await chat.get('/__chat/api/sessions/agent%3Aexample/filed-work-items?limit=7')).body.items).toEqual(expected);
     expect((await chat.get('/__chat/api/pills/work-item/wi_o')).body).toEqual({ item: expected[4] });
-    expect((await chat.get('/__chat/api/pills/cards/wi_y')).body).toEqual({ item: expected[3], cards: [] });
+    expect((await chat.get('/__chat/api/pills/cards/wi_y')).body).toEqual({ item: expected[3], deliveryOwner: null, cards: [] });
     expect(JSON.stringify(expected)).not.toContain('other-user');
     expect(chat.seen).toHaveLength(3);
   });
@@ -186,21 +294,30 @@ describe('work item pill routes', () => {
 
   it('reads one card or one question by its key for the open dialog, showing only the reader’s own question text', async () => {
     const chat = await service((request) => {
-      if (request.url.startsWith('/api/assignments/')) return { body: { item: { id: 'asg_1', state: 'closed', workItemId: 'wi_1',
-        holderKey: 'agent:a', subject: 'private brief', rowVersion: 7 } } };
+      if (request.url.startsWith('/api/assignments/asg_1')) return { body: { item: { id: 'asg_1', state: 'closed', workItemId: 'wi_1',
+        holderKey: 'agent:a', rowVersion: 7, parentAssignmentId: 'asg_0', reviewsAssignmentId: 'asg_0', openedBySession: 'agent:z',
+        subject: 'Review the change', openedAt: 6, closedAt: 7, outcome: 'revoked', brief: 'secret', prompt: 'secret',
+        attests: [{ note: 'secret' }] } } };
+      if (request.url.startsWith('/api/assignments/')) return { body: { item: { id: 'asg_2', state: 'open', workItemId: 'wi_1',
+        holderKey: 'agent:b', rowVersion: 2, brief: 'secret' } } };
       if (request.url.startsWith('/api/decision-requests/dr_1')) return { body: { item: { id: 'dr_1', kind: 'operator', status: 'open',
         question: 'Q', options: [{ label: 'Yes' }, 'No'], assignmentId: 'asg_1', raiserId: 'agent:agent:a', raisedAt: 1, deadlineAt: null,
         context: { secret: 'secret' }, rowVersion: 3 } } };
       return { body: { item: { id: 'dr_2', kind: 'agent', status: 'open', question: 'secret agent question', assignmentId: 'asg_1',
         expecterSessionKey: 'agent:b', expecterUserId: 'example-user', rowVersion: 4 } } };
     }, { CHAT_WORK_ITEM_PILLS: '1' });
-    expect((await chat.get('/__chat/api/pills/assignment/asg_1')).body).toEqual({ assignment: { id: 'asg_1', state: 'closed',
-      workItemId: 'wi_1', holderKey: 'agent:a', rowVersion: 7 } });
+    const card = (await chat.get('/__chat/api/pills/assignment/asg_1')).body;
+    expect(card).toEqual({ assignment: { id: 'asg_1', state: 'closed', workItemId: 'wi_1', holderKey: 'agent:a', rowVersion: 7,
+      parentAssignmentId: 'asg_0', reviewsAssignmentId: 'asg_0', openedBySession: 'agent:z', subject: 'Review the change', openedAt: 6, closedAt: 7,
+      outcome: 'revoked' } });
+    const bare = (await chat.get('/__chat/api/pills/assignment/asg_2')).body;
+    expect(bare).toEqual({ assignment: { id: 'asg_2', state: 'open', workItemId: 'wi_1', holderKey: 'agent:b', rowVersion: 2, ...unlinked } });
+    expect(JSON.stringify([card, bare])).not.toContain('secret');
     expect((await chat.get('/__chat/api/pills/question/dr_1')).body).toEqual({ question: { id: 'dr_1', mine: true, status: 'open',
       assignmentId: 'asg_1', rowVersion: 3, question: 'Q', raiserId: 'agent:agent:a', raisedAt: 1, deadlineAt: null, options: ['Yes', 'No'] } });
     const other = (await chat.get('/__chat/api/pills/question/dr_2')).body;
     expect(other).toEqual({ question: { id: 'dr_2', mine: false, status: 'open', assignmentId: 'asg_1', rowVersion: 4 } });
-    expect(chat.seen.map(({ url }) => url)).toEqual(['/api/assignments/asg_1?asUser=example-user',
+    expect(chat.seen.map(({ url }) => url)).toEqual(['/api/assignments/asg_1?asUser=example-user', '/api/assignments/asg_2?asUser=example-user',
       '/api/decision-requests/dr_1?asUser=example-user', '/api/decision-requests/dr_2?asUser=example-user']);
     expect(JSON.stringify(other)).not.toContain('secret');
     for (const suffix of ['assignment', 'assignment/a/b', 'question', 'question/a?x=1']) {
@@ -209,9 +326,134 @@ describe('work item pill routes', () => {
     expect(parseServiceHttpTarget('/__chat/api/pills/question/dr_1', { ...on, workItemPillsEnabled: false })).toBeUndefined();
   });
 
+  it('reads an opened item’s record in one Gateway read: the request as written, its priority, opening time and card count', async () => {
+    let result = { workItem: { ...item, body: 'Ship the thing.\nWith care.', priority: 2, deliveryOwnerSessionKey: 'agent:owner',
+      createdBySession: 'agent:filer', plan: { steps: [{ title: 'secret' }] }, memento: 'secret' },
+    assignments: [{ id: 'asg_1', brief: 'secret' }, { id: 'asg_2', prompt: 'secret' }, { nope: true }] };
+    const chat = await service(() => ({ body: { result } }), { CHAT_WORK_ITEM_PILLS: '1' });
+    const read = await chat.get('/__chat/api/pills/record/wi_1');
+    expect(read).toEqual({ status: 200, body: { record: { id: 'wi_1', body: 'Ship the thing.\nWith care.', priority: 2, createdAt: 5, assignments: 3 } } });
+    expect(chat.seen).toEqual([
+      { method: 'POST', url: '/agent/dispatch', body: { verb: 'work-item-get', asUser: 'example-user', params: { workItemId: 'wi_1' } } }]);
+    // An item that records no request, priority or cards says so; nothing is made up for it.
+    result = { workItem: { id: 'wi_1', title: 'Title' } };
+    expect((await chat.get('/__chat/api/pills/record/wi_1')).body).toEqual({ record: { id: 'wi_1', body: null, priority: null, createdAt: null, assignments: null } });
+    result = { workItem: { title: 'No ID' }, assignments: [] };
+    expect((await chat.get('/__chat/api/pills/record/wi_1')).status).toBe(502);
+    expect(chat.seen).toHaveLength(3);
+  });
+
+  it('reads an opened item’s latest activity in one Gateway read: at most 8 events, newest first, with only what happened, when and on which card', async () => {
+    const private_ = { prompt: 'secret', note: 'secret', files: ['secret.txt'], commit: 'secret', memento: 'secret', sessionKey: 'agent:secret' };
+    const timeline = [
+      { type: 'turn_start', at: 1, assignmentId: 'asg_1', ...private_ },
+      { type: 'turn_end', at: 2, assignmentId: 'asg_1', ...private_ },
+      { type: 'wake_scheduled', at: 3, assignmentId: 'asg_1', dueAt: 30, kind: 'not an attest', verdict: 'not an attest', ...private_ },
+      { type: 'wake_canceled', at: 4, assignmentId: 'asg_1', dueAt: 30, ...private_ },
+      { type: 'attest', at: 5, assignmentId: 'asg_2', kind: 'progress', dueAt: 99, ...private_ },
+      { type: 'wake_fired', at: 6, ...private_ },
+      { type: 'assignment_opened', at: 7, assignmentId: 'asg_3', ...private_ },
+      { type: 'attest', at: 'yesterday', assignmentId: 'asg_2', kind: 'progress' },
+      null,
+      { type: 'turn_start', at: 8, assignmentId: 7 },
+      { type: 'attest', at: 9, assignmentId: 'asg_2', kind: 'verdict', verdict: 'pass', ...private_ },
+      { type: 'turn_end', at: 10, assignmentId: 'asg_2', ...private_ },
+      { type: 'attest', at: 11, assignmentId: 'asg_1', kind: 'completion', ...private_ },
+    ];
+    let result = { workItem: item, timeline };
+    const chat = await service(() => ({ body: { result } }), { CHAT_WORK_ITEM_PILLS: '1' });
+    const read = await chat.get('/__chat/api/pills/trace/wi_1');
+    expect(read).toEqual({ status: 200, body: { events: [
+      { type: 'attest', at: 11, assignmentId: 'asg_1', kind: 'completion', verdict: null },
+      { type: 'turn_end', at: 10, assignmentId: 'asg_2' },
+      { type: 'attest', at: 9, assignmentId: 'asg_2', kind: 'verdict', verdict: 'pass' },
+      { type: 'turn_start', at: 8, assignmentId: null },
+      { type: 'wake_fired', at: 6, assignmentId: null },
+      { type: 'attest', at: 5, assignmentId: 'asg_2', kind: 'progress', verdict: null },
+      { type: 'wake_canceled', at: 4, assignmentId: 'asg_1' },
+      { type: 'wake_scheduled', at: 3, assignmentId: 'asg_1', dueAt: 30 },
+    ] } });
+    expect(JSON.stringify(read.body)).not.toMatch(/secret|not for the browser|Title/);
+    expect(chat.seen).toEqual([
+      { method: 'POST', url: '/agent/dispatch', body: { verb: 'work-item-trace', asUser: 'example-user', params: { workItemId: 'wi_1' } } }]);
+    result = { workItem: item, timeline: [] };
+    expect((await chat.get('/__chat/api/pills/trace/wi_1')).body).toEqual({ events: [] });
+    result = { workItem: item };
+    expect((await chat.get('/__chat/api/pills/trace/wi_1')).status).toBe(502);
+    expect(chat.seen).toHaveLength(3);
+  });
+
+  it('reads a selected agent’s last message in one Gateway read: the last one the agent itself said, clipped at 600 characters', async () => {
+    const long = `${'word '.repeat(140)}end`;
+    const said = (content, more = {}) => ({ role: 'assistant', content, at: '2026-01-02T03:04:05.000Z', sender: 'agent:a', toolCalls: ['secret'], ...more });
+    let items = [
+      said('An earlier message'),
+      said(`  ${long}  `, { seq: 9 }),
+      { role: 'user', content: 'A later message from the reader, secret', at: 7 },
+      said('A marker, secret', { messageType: 'marker' }),
+      said('From a process, secret', { sender: 'process:build' }),
+      said('   '),
+      said(42),
+      null,
+    ];
+    const chat = await service(() => ({ body: { items, page: { hasMoreBefore: true } } }), { CHAT_WORK_ITEM_PILLS: '1' });
+    const read = await chat.get('/__chat/api/pills/last-message/agent%3Aa');
+    expect(long.length).toBeGreaterThan(600);
+    expect(read).toEqual({ status: 200, body: { message: { text: long.slice(0, 600), clipped: true, at: Date.parse('2026-01-02T03:04:05.000Z') } } });
+    expect(read.body.message.text).toHaveLength(600);
+    expect(chat.seen).toEqual([{ method: 'GET', url: '/api/sessions/agent%3Aa/messages?asUser=example-user&limit=50&tail=true', body: undefined }]);
+    // A short message comes whole, with a numeric time as it is and an unusable one as none.
+    items = [said('Short and whole.', { at: 12 }), { role: 'user', content: 'Later' }];
+    expect((await chat.get('/__chat/api/pills/last-message/agent%3Aa')).body).toEqual({ message: { text: 'Short and whole.', clipped: false, at: 12 } });
+    items = [said('x'.repeat(600), { at: 'not a time' })];
+    expect((await chat.get('/__chat/api/pills/last-message/agent%3Aa')).body).toEqual({ message: { text: 'x'.repeat(600), clipped: false, at: null } });
+    // Nothing the agent itself said: no message, which is not an error.
+    items = [{ role: 'user', content: 'Only the reader' }, said('Marker', { messageType: 'marker' }), said('Process', { sender: 'process:x' })];
+    expect(await chat.get('/__chat/api/pills/last-message/agent%3Aa')).toEqual({ status: 200, body: { message: null } });
+    items = undefined;
+    expect((await chat.get('/__chat/api/pills/last-message/agent%3Aa')).status).toBe(502);
+    expect(chat.seen).toHaveLength(5);
+  });
+
+  it('never ends a clipped last message inside a tag', async () => {
+    const said = (content) => ({ role: 'assistant', content, at: 12, sender: 'agent:a' });
+    let items = [];
+    const chat = await service(() => ({ body: { items, page: { hasMoreBefore: false } } }), { CHAT_WORK_ITEM_PILLS: '1' });
+    const read = async (content) => { items = [said(content)]; return (await chat.get('/__chat/api/pills/last-message/agent%3Aa')).body.message; };
+    const tag = '<sample-note source="agent:b" kind="quoted">';
+    const before = `${'word '.repeat(118)}end.`;
+    expect(before).toHaveLength(594);
+    // The 600th character falls inside the opening tag: the text stops before the tag, with no space left behind.
+    for (const gap of [' ', '\n\n', '']) {
+      const cut = await read(`${before}${gap}${tag}Quoted text.</sample-note> And more after it.`);
+      expect(cut, JSON.stringify(gap)).toEqual({ text: before, clipped: true, at: 12 });
+    }
+    // It falls inside the closing tag: the text keeps what the tag enclosed and stops before the closing tag.
+    const enclosed = 'x'.repeat(594 - tag.length);
+    expect(await read(`${tag}${enclosed}</sample-note> And more after it.`)).toEqual({ text: `${tag}${enclosed}`, clipped: true, at: 12 });
+    // A cut at any place in a tag, from its first character to its last, leaves none of it.
+    for (let lead = 600 - tag.length + 1; lead < 600; lead += 1) {
+      const text = `${'y'.repeat(lead)}${tag}after`;
+      const cut = await read(text);
+      expect(cut, `tag at ${lead}`).toEqual({ text: 'y'.repeat(lead), clipped: true, at: 12 });
+    }
+    // The tag ends exactly at the limit, or before it: the text is cut at 600 characters as before.
+    const whole = `${'z'.repeat(600 - tag.length)}${tag}after`;
+    expect(await read(whole)).toEqual({ text: whole.slice(0, 600), clipped: true, at: 12 });
+    expect((await read(whole)).text.endsWith(tag)).toBe(true);
+    const early = `${tag}Quoted.</sample-note> ${'word '.repeat(140)}`;
+    expect(await read(early)).toEqual({ text: early.trim().slice(0, 600), clipped: true, at: 12 });
+    // A message short enough to come whole is not touched, whatever it ends with.
+    expect(await read(`Short, and ends in an open ${tag.slice(0, 12)}`)).toEqual({ text: `Short, and ends in an open ${tag.slice(0, 12)}`, clipped: false, at: 12 });
+    const exact = `${'q'.repeat(600 - 12)}${tag.slice(0, 12)}`;
+    expect(await read(exact)).toEqual({ text: exact, clipped: false, at: 12 });
+  });
+
   it('refuses anything wider than one target and reports unusable answers', async () => {
     for (const suffix of ['work-item', 'work-item/a/b', 'work-item/wi_1?x=1', 'breathing/org/a', 'breathing/session', 'turn/0', 'turn/x',
-      'agent-questions', 'agent-questions?raiser=', 'agent-questions?kind=operator', 'open-questions/all', 'wakes', 'other/x']) {
+      'agent-questions', 'agent-questions?raiser=', 'agent-questions?kind=operator', 'open-questions/all', 'wakes', 'other/x',
+      'record', 'record/wi_1/body', 'record/wi_1?full=true', 'trace', 'trace/wi_1/all', 'trace/wi_1?limit=100',
+      'last-message', 'last-message/agent%3Aa/all', 'last-message/agent%3Aa?limit=500']) {
       expect(parseServiceHttpTarget(`/__chat/api/pills/${suffix}`, on), suffix).toBeUndefined();
     }
     const many = Array.from({ length: 21 }, () => 'raiser=a').join('&');

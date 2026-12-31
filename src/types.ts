@@ -198,15 +198,22 @@ export interface WorkItemPlanStep {
   readonly status: 'pending' | 'done' | 'failed';
   readonly failureReason: string | null;
   readonly updatedAt: number | null;
-  /** Who last marked the step; usually the agent working it. */
+  /** Who last edited the step. It records the edit, not who is working the step. */
   readonly updatedBySession: string | null;
   readonly updatedByYou: boolean;
   readonly updatedByPerson: boolean;
+  /** The agents the Gateway records with the step, primary first. Empty when it records none. */
+  readonly sessionKeys: readonly string[];
+  /** The assignments the Gateway records with the step, primary first. Empty when it records none. */
+  readonly assignmentIds: readonly string[];
   readonly confirmations: readonly WorkItemPlanConfirmation[];
 }
 
 export interface WorkItemPlan {
+  /** The first step in progress, or null. */
   readonly currentStepId: string | null;
+  /** Every step in progress, in the Gateway's order. Empty when none is. */
+  readonly currentStepIds: readonly string[];
   readonly updatedAt: number | null;
   readonly updatedBySession: string | null;
   readonly updatedByYou: boolean;

@@ -28,6 +28,7 @@ import { firstAfterTime, getIndex, indexValues, putIndex, type RecordIndex } fro
 import { getHostComposerSnapshot, HostComposerBridge, subscribeHostComposer } from './hostComposer';
 import { ReleaseNotesDialog, type ChatOverlay } from './ReleaseNotesDialog';
 import { WorkItems } from './WorkItemStrip';
+import type { AgentChatLink } from './WorkItemView';
 import { WorkItemSearch } from './WorkItemSearch';
 import { appendWorkItemId, isWorkItemId } from './workItemId';
 import { mentionedWorkItems } from './workItemMentions';
@@ -3136,7 +3137,12 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
   }, [openedDecision, selectedDecision, closeDecision]);
   const workItemOpen = (openedWorkItem !== undefined || selectedDecision !== undefined) && overlay === null;
   const openWorkItem = useCallback((id: string, trigger: HTMLElement) => {
-    if (!overlayRef.current) { setOpenedDecision(undefined); setWorkItemSearch(undefined); setOpenedWorkItem({ id, trigger }); }
+    if (overlayRef.current) return;
+    setOpenedDecision(undefined);
+    setWorkItemSearch(undefined);
+    // The pill of the open work item is pressed; pressing it again returns to the chat, wherever the view was opened from.
+    const pressed = trigger.getAttribute('aria-pressed') === 'true';
+    setOpenedWorkItem(current => current?.id === id && (current.trigger === trigger || pressed) ? undefined : { id, trigger });
   }, []);
   const closeWorkItem = useCallback(() => {
     setOpenedWorkItem(undefined);
@@ -3161,6 +3167,14 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     setWorkItemSearch(undefined);
     setOpenedWorkItem({ id, trigger, fromSearch: true, ...(step ? { step } : {}) });
   }, [workItemSearch]);
+  // An agent's own chat, from the work item view. A host switches to it on a tuner link, which
+  // is an ordinary navigation it catches; on the web it is this Chat's Tuner page, which an
+  // embedding page can take in place through onWebLinkClick.
+  const agentChat = useCallback((sessionKey: string): AgentChatLink => {
+    const query = `session=${encodeURIComponent(sessionKey)}`;
+    return { href: host.optedIn ? `tuner://agent/open?${query}` : `/tuner?${query}`,
+      ...(sessionKey === state.sessionKey ? { here: true } : { newTab: !host.optedIn }) };
+  }, [host.optedIn, state.sessionKey]);
   const insertWorkItemId = useCallback((id: string): boolean => {
     const inserted = getHostComposerSnapshot(hostBridge).composerHidden
       ? hostBridge?.requestDraftInsert(state.sessionKey, id)
@@ -4562,7 +4576,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
           {row.raiserSessionKey !== state.sessionKey && row.agentName && <span className="tb-chat-work-pill-state">{row.agentName}</span>}</span>
       </button>)}
       openId={workItemOpen ? openedWorkItem?.id : undefined} openStep={openedWorkItem?.step} onOpen={openWorkItem} onClose={closeWorkItem}
-      onSearch={openWorkItemSearch} onWebLinkClick={onWebLinkClick}
+      onSearch={openWorkItemSearch} onWebLinkClick={onWebLinkClick} agentChat={agentChat}
       mentioned={mentionedWorkItemIds}
       onInsert={!host.composerHidden || (host.draftInsertRequested && host.ready) ? insertWorkItemId : undefined} />}
     {runtime.workItemPills && workItemSearch && overlay === null && <WorkItemSearch pills={runtime.workItemPills.pills}
