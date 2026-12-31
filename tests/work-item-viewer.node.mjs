@@ -1750,12 +1750,22 @@ test('a step that asks for evidence: the report and the review apart, a seal tha
       'the step\'s own evidence still stands');
 
     // 3d. Back to a Gateway without the route, and the card back with its reviewer: the step reads as it did before.
+    // The summary alone cannot tell this apart from the failed read above (its words also end in a full stop), so wait for
+    // the newer version's history read to reach the browser as Chat's not-found answer, then for the view to settle on it.
+    const noHistory = tab.waitForResponse(response => new URL(response.url()).pathname.startsWith('/__chat/api/pills/witnesses/') &&
+      response.status() === 404, { timeout: 15_000 });
+    const noHistoryMark = gw.requests.length;
     gw.controls.witnesses.delete(CHAIN);
     Object.assign(reviewCard, { holderKey: reviewer, rowVersion: reviewCard.rowVersion + 1 });
     gw.cardChange(CHAIN, asg(3), reviewer);
     setSteps({ build: { witness: stepWitness('satisfied', [witnessResult('review', 'satisfied')]) } });
-    await until(async () => /^Witnessed ?Reviewed at .+?\.$/.test((await sides(viewer, 'build'))[1]), 'without the route the receipts go');
+    await noHistory;
+    assert.ok(gw.requests.slice(noHistoryMark).some(row => row.path.startsWith(historyPath)), 'the newer item version asks the Gateway for its history again');
+    const leftovers = () => rowOf(viewer, 'build').locator('.tb-chat-wi-earlier, .tb-chat-wi-result-note, .tb-chat-wi-receipt').count();
+    await until(async () => (await leftovers()) === 0, 'once the Gateway has no history route, no receipt, Earlier or note is left standing');
+    assert.match((await sides(viewer, 'build'))[1], /^Witnessed ?Reviewed at .+?\.$/, 'the step reads from the item alone, as before');
     assert.equal(await rowOf(viewer, 'build').locator('.tb-chat-wi-earlier, .tb-chat-wi-result-note').count(), 0);
+    assert.equal(await rowOf(viewer, 'build').locator('.tb-chat-wi-side').last().locator('.tb-chat-wi-result').count(), 1, 'one result, nothing after it');
 
     // The history passes only the review's what, when, who and which revisions; withheld and private details stay behind.
     const historyBodies = (await Promise.all(histories)).join('\n');
