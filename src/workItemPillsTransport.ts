@@ -1,5 +1,6 @@
 import { WorkItemActivityUnsupported } from './workItemPills';
 import { decodeWorkItemSummary, type Public019Channel } from './public019';
+import { decodeWitnessPage } from './workItemWitness';
 import type {
   WorkItemActivityEvent, WorkItemBreathing, WorkItemCardLinks, WorkItemCards, WorkItemQuestion, WorkItemSheetTransport,
   WorkItemViewTransport, WorkItemWait, AgentQuestion,
@@ -138,6 +139,10 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
       const { record } = body;
       return { body: text(record.body), priority: number(record.priority), createdAt: number(record.createdAt),
         assignments: number(record.assignments) };
+    },
+    async readWitnesses(id, stepId, signal) {
+      const body = await read(`${one('witnesses', id)}?${new URLSearchParams({ stepId })}`, signal);
+      return body && usable(decodeWitnessPage(body));
     },
     async readActivity(id, signal) {
       const body = await read(one('trace', id), signal);

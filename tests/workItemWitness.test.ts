@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { decodeWorkItemSummary } from '../src/public019';
 import { planStepViews } from '../src/workItemPlan';
-import { decodeStepWitness, witnessAccessWords, witnessReasonWords, witnessResultWords, witnessWords } from '../src/workItemWitness';
+import { commitWords, decodeStepWitness, decodeWitnessPage, reviewVerdictWords, witnessAccessWords, witnessReasonWords, witnessResultWords, witnessWords } from '../src/workItemWitness';
 import type { WorkItemStepWitness, WorkItemWitnessResult } from '../src/types';
 
 const result = (patch: Record<string, unknown> = {}) => ({ id: 'review', generation: 1, bindingVersion: 2, mode: 'current',
@@ -101,5 +101,62 @@ describe('the words for evidence', () => {
     expect(witnessReasonWords(row({ state: 'stale', reason: 'withdrawn' }))).toBeUndefined();
     expect((['visible', 'check', 'withheld', 'unavailable'] as const).map(access => witnessAccessWords(row({ access }))))
       .toEqual([undefined, undefined, 'Receipt restricted.', 'Receipt unavailable.']);
+  });
+});
+
+describe('a page of one step’s entries in the scoped evidence collection', () => {
+  const commit = { repo: 'github.com/example/widget', commit: '0123456789abcdef0123456789abcdef01234567' };
+  const by = { kind: 'agent', relation: 'other', sessionKey: 'agent:reviewer' };
+  const entry = (patch: Record<string, unknown> = {}) => ({ stepId: 'reviewed', incarnation: 'inc-1', expectationId: 'review', generation: 1,
+    bindingVersion: 2, atVersion: 7, current: true, state: 'satisfied', reason: null,
+    declaration: { access: 'visible', review: { want: 'reviewed-clean', commits: [commit] } },
+    observation: { access: 'visible', review: { at: 9, verdict: 'reviewed-clean', commits: [commit], by } }, ...patch });
+  const page = (entries: unknown[], patch: Record<string, unknown> = {}) => ({ rowVersion: 7, entries, hasOlder: false, ...patch });
+
+  it('reads every named field, and ignores fields this version does not name', () => {
+    expect(decodeWitnessPage(page([entry({ later: 'field' })], { later: 'field' }))).toEqual(page([entry()]));
+    expect(decodeWitnessPage(page([entry({ current: false, state: 'awaiting', observation: null })], { hasOlder: true })))
+      .toEqual(page([entry({ current: false, state: 'awaiting', observation: null })], { hasOlder: true }));
+    expect(decodeWitnessPage(page([entry({ observation: { access: 'visible', review: { at: 9, verdict: 'changes-requested', commits: [], by: null } } })])))
+      .toMatchObject({ entries: [{ observation: { review: { verdict: 'changes-requested', commits: [], by: null } } }] });
+    expect(decodeWitnessPage(page([]))).toEqual(page([]));
+  });
+
+  it('keeps a withheld block to its access state alone', () => {
+    const withheld = entry({ declaration: { access: 'withheld' }, observation: { access: 'withheld' } });
+    expect(decodeWitnessPage(page([withheld]))).toEqual(page([withheld]));
+    expect(decodeWitnessPage(page([entry({ observation: { access: 'unavailable' } })]))).toMatchObject({ entries: [{ observation: { access: 'unavailable' } }] });
+  });
+
+  it.each([
+    ['no step', { stepId: '' }],
+    ['a generation that is not a whole number', { generation: 1.5 }],
+    ['a version as text', { atVersion: '7' }],
+    ['no word on whether it is current', { current: undefined }],
+    ['a state this version does not know', { state: 'approved' }],
+    ['an access this version does not know', { declaration: { access: 'public' } }],
+    ['no declaration', { declaration: null }],
+    ['a review inside a withheld block', { observation: { access: 'withheld', review: { at: 9, verdict: 'reviewed-clean', commits: [commit], by } } }],
+    ['a verdict this version does not know', { observation: { access: 'visible', review: { at: 9, verdict: 'approved', commits: [commit], by } } }],
+    ['a revision that is not a whole commit', { observation: { access: 'visible', review: { at: 9, verdict: 'reviewed-clean', commits: [{ ...commit, commit: '0123456' }], by } } }],
+    ['a reviewer of a kind this version does not know', { observation: { access: 'visible', review: { at: 9, verdict: 'reviewed-clean', commits: [commit], by: { ...by, kind: 'robot' } } } }],
+    ['a wanted verdict this version does not know', { declaration: { access: 'visible', review: { want: 'approved', commits: [commit] } } }],
+  ])('makes one entry unavailable when it has %s, and the others still stand', (_name, patch) => {
+    expect(decodeWitnessPage(page([entry(patch), entry()]))).toEqual(page([UNAVAILABLE, entry()]));
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['no version it was read at', page([entry()], { rowVersion: undefined })],
+    ['entries that are not a list', page([], { entries: {} })],
+  ])('is unusable as %s', (_name, value) => {
+    expect(decodeWitnessPage(value)).toBeUndefined();
+  });
+
+  it('puts a verdict and an exact revision in plain words', () => {
+    expect(['reviewed-clean', 'changes-requested', 'verified', 'verification-failed'].map(verdict => reviewVerdictWords(verdict as never)))
+      .toEqual(['approved', 'asked for changes', 'verified', 'found it failed verification']);
+    expect(commitWords(commit)).toBe('example/widget at 0123456789ab');
+    expect(commitWords({ repo: 'widget', commit: commit.commit })).toBe('widget at 0123456789ab');
   });
 });

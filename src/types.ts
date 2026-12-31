@@ -234,6 +234,51 @@ export interface WorkItemStepWitness {
   readonly results: readonly WorkItemWitnessResult[];
 }
 
+/** One exact revision: a repository in its canonical form and a full commit ID. */
+export interface WorkItemWitnessCommit { readonly repo: string; readonly commit: string }
+
+export type WorkItemReviewVerdict = 'reviewed-clean' | 'changes-requested' | 'verified' | 'verification-failed';
+
+/** Whether the reader may see one part of an entry; a part that is not visible carries nothing else. */
+export type WorkItemWitnessBlockAccess = 'visible' | 'withheld' | 'unavailable';
+
+/**
+ * One committed answer to one thing a step asks evidence for, as the item's scoped
+ * collection lists it: the answer that stands now, or one that stood before. Only a review
+ * of exact revisions is read in detail; any other kind keeps its state and nothing more.
+ */
+export interface WorkItemWitnessEntry {
+  readonly stepId: string;
+  readonly incarnation: string;
+  readonly expectationId: string;
+  readonly generation: number;
+  readonly bindingVersion: number;
+  /** The work item version at which this answer was committed. */
+  readonly atVersion: number;
+  readonly current: boolean;
+  readonly state: WorkItemWitnessState;
+  readonly reason: string | null;
+  /** What was asked for. `review` is present only for a visible review of exact revisions. */
+  readonly declaration: { readonly access: WorkItemWitnessBlockAccess;
+    readonly review?: { readonly want: WorkItemReviewVerdict; readonly commits: readonly WorkItemWitnessCommit[] } };
+  /** What decided this answer; null when nothing had. `review` is present only for a visible review verdict. */
+  readonly observation: null | { readonly access: WorkItemWitnessBlockAccess;
+    readonly review?: { readonly at: number; readonly verdict: WorkItemReviewVerdict;
+      /** The reviewer: an agent by its session key where the reader may see it, else only its kind. */
+      readonly by: (WorkItemWitnessReporter & { readonly sessionKey: string | null }) | null;
+      /** The exact revisions reviewed; none where the evidence is incomplete. */
+      readonly commits: readonly WorkItemWitnessCommit[] } };
+}
+
+/** A page of a step's entries, newest first. An entry this Chat cannot read in full is `unavailable`. */
+export interface WorkItemWitnessPage {
+  /** The work item version the page was read at; an answer older than one already shown is dropped. */
+  readonly rowVersion: number;
+  readonly entries: readonly (WorkItemWitnessEntry | WorkItemWitnessUnavailable)[];
+  /** Earlier entries exist beyond this page. */
+  readonly hasOlder: boolean;
+}
+
 /** The step has evidence this Chat cannot read: a newer version, or a shape it does not know. It proves nothing. */
 export interface WorkItemWitnessUnavailable { readonly unavailable: true }
 

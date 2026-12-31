@@ -326,6 +326,59 @@ function pillWitness(value) {
     reportedBy: by && { kind: by.kind, relation: by.relation }, results };
 }
 
+const WITNESS_BLOCK_ACCESS = new Set(['visible', 'withheld', 'unavailable']);
+const REVIEW_VERDICTS = new Set(['reviewed-clean', 'changes-requested', 'verified', 'verification-failed']);
+const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// Exact revisions: a repository and a full commit ID each. Undefined when any is not.
+function witnessCommits(value) {
+  if (!Array.isArray(value)) return undefined;
+  const commits = [];
+  for (const row of value) {
+    if (!isRecord(row) || !textOrNull(row.repo) || typeof row.commit !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(row.commit)) return undefined;
+    commits.push({ repo: row.repo, commit: row.commit });
+  }
+  return commits;
+}
+
+// One entry of an item's scoped evidence collection: which thing a step asks for, the
+// version it was committed at, whether it still stands, and its state. A visible review of
+// exact revisions also passes what was asked and the verdict that decided it: when, which
+// verdict, the reviewer's kind and (for an agent) session key, and the revisions. Blocks the
+// reader may not see pass their access alone. Manual references, files and every other kind
+// of evidence stay behind. An entry that cannot be read in full is passed as unavailable.
+function pillWitnessEntry(row) {
+  const unavailable = { unavailable: true };
+  if (!isRecord(row) || !textOrNull(row.stepId) || !textOrNull(row.incarnation) || !textOrNull(row.expectationId) ||
+      !witnessCount(row.generation) || !witnessCount(row.bindingVersion) || !witnessCount(row.atVersion) ||
+      typeof row.current !== 'boolean' || !WITNESS_STATES.has(row.state) || !(row.reason === null || typeof row.reason === 'string') ||
+      !isRecord(row.declaration) || !WITNESS_BLOCK_ACCESS.has(row.declaration.access) ||
+      !(row.observation === null || (isRecord(row.observation) && WITNESS_BLOCK_ACCESS.has(row.observation.access)))) return unavailable;
+  const declaration = { access: row.declaration.access };
+  if (declaration.access === 'visible' && row.declaration.kind === 'review.verdict') {
+    const commits = witnessCommits(row.declaration.subject?.target?.commits);
+    const want = row.declaration.want?.verdict;
+    if (!commits || !REVIEW_VERDICTS.has(want)) return unavailable;
+    declaration.review = { want, commits };
+  }
+  let observation = null;
+  if (row.observation) {
+    observation = { access: row.observation.access };
+    if (observation.access === 'visible' && row.observation.authority === 'review') {
+      const { at, verdict, by } = row.observation;
+      // Evidence that is incomplete names no revisions: its list is empty.
+      const commits = witnessCommits(row.observation.commits);
+      if (!witnessCount(at) || !REVIEW_VERDICTS.has(verdict) || !commits ||
+          !(by === null || (isRecord(by) && WITNESS_REPORTERS.has(by.kind) && (by.relation === 'you' || by.relation === 'other' || by.relation === null) &&
+            (by.sessionKey === null || typeof by.sessionKey === 'string')))) return unavailable;
+      observation.review = { at, verdict, commits, by: by && { kind: by.kind, relation: by.relation, sessionKey: textOrNull(by.sessionKey) } };
+    }
+  }
+  return { stepId: row.stepId, incarnation: row.incarnation, expectationId: row.expectationId, generation: row.generation,
+    bindingVersion: row.bindingVersion, atVersion: row.atVersion, current: row.current, state: row.state, reason: row.reason,
+    declaration, observation };
+}
+
 // The work item's plan, as the plan contract describes it: ordered steps an agent wrote,
 // the current step, each step's done or failed mark and who other than its agent confirmed it.
 // Older Gateways send no plan; an unusable one is left out rather than shown in part.
@@ -436,6 +489,10 @@ const WORK_ITEM_PILL_PROJECTIONS = {
       assignments: Array.isArray(body.result.assignments) ? body.result.assignments.length : null,
     } } : undefined;
   },
+  // The newest entries of one step's evidence, newest first, and whether earlier ones exist.
+  witnesses: (body) => body.schemaVersion === 1 && Array.isArray(body.items) && witnessCount(body.rowVersion) ? {
+    rowVersion: body.rowVersion, entries: body.items.map(pillWitnessEntry), hasOlder: body.page?.hasMoreBefore === true,
+  } : undefined,
   // The item's latest recorded activity, newest first: what happened, when and on which card.
   // Prompts, notes, files, commit references and mementos stay behind.
   trace: (body) => {
@@ -583,6 +640,13 @@ function parseWorkItemPillsTarget(pathname, routeParams, principalKey) {
     if (before) query.set('before', before);
     else if (projection === 'collection') query.set('tail', 'true');
     return { projection, searchable: projection === 'search', path: `/api/work-items?${query}` };
+  }
+  // One step's evidence from the item's one scoped collection, newest entries first.
+  if (projection === 'witnesses' && rest !== undefined && !rest.includes('/')) {
+    const id = decodeSessionPath(rest);
+    const stepId = routeParams.length === 1 && routeParams[0][0] === 'stepId' ? routeParams[0][1] : '';
+    if (!id || !stepId) return undefined;
+    return { projection, path: `/api/work-items/${encodeURIComponent(id)}/witnesses?${new URLSearchParams([['asUser', principalKey], ['stepId', stepId]])}` };
   }
   const includeActivity = projection === 'work-item' && routeParams.length === 1 &&
     routeParams[0][0] === 'activeTurnSeqs' && routeParams[0][1] === 'true';

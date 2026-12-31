@@ -1,4 +1,4 @@
-import type { WorkItemSummary } from './types';
+import type { WorkItemSummary, WorkItemWitnessPage } from './types';
 
 /** How a card sits among the item's other cards. Absent on Chat services that do not send it. */
 export interface WorkItemCardLinks {
@@ -62,6 +62,13 @@ export interface WorkItemViewTransport {
   readRecord(id: string, signal: AbortSignal): Promise<WorkItemRecord | undefined>;
   /** The item's latest activity, newest first. */
   readActivity(id: string, signal: AbortSignal): Promise<readonly WorkItemActivityEvent[] | undefined>;
+  /**
+   * The newest entries of one step's evidence, from the item's one scoped collection: the
+   * exact review behind each result and the answers that stood before it. Undefined when the
+   * Gateway has no such collection or the item cannot be read. A host without the read leaves
+   * it out, and its steps show their evidence without receipts.
+   */
+  readWitnesses?(id: string, stepId: string, signal: AbortSignal): Promise<WorkItemWitnessPage | undefined>;
   /** Null when the agent has said nothing the reader can read; undefined when its chat cannot be read. */
   readLastMessage(sessionKey: string, signal: AbortSignal): Promise<AgentLastMessage | null | undefined>;
 }
