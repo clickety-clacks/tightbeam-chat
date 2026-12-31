@@ -1679,8 +1679,8 @@ test('plan shapes: step.sessionKeys and assignmentIds link steps and agents both
     // updatedBySession is the editor, not a link: the builder who wrote 'ship' is not marked on it.
     assert.equal(await rowOf(viewer, 'ship').getAttribute('data-related'), null);
 
-    // The same session has a later symbol under another parent. An assignment to that
-    // symbol must not displace the first direct session's symbol as primary focus.
+    // The same session has a later symbol under another parent. The linked assignment
+    // selects that symbol so the readout describes the named card.
     const cards = gw.cardsByItem.get(CHAIN);
     cards.push({ ...cards[1], id: asg(5), parentAssignmentId: asg(4),
       openedBySession: tester, subject: 'Build the follow-up' });
@@ -1693,8 +1693,8 @@ test('plan shapes: step.sessionKeys and assignmentIds link steps and agents both
     const builders = viewer.locator('g[data-node][aria-label^="Sample builder ·"]');
     await until(async () => await builders.count() === 2, 'the builder appears under two parents');
     await rowOf(viewer, 'build').locator('button').click();
-    assert.equal(await builders.first().getAttribute('data-primary'), 'true', 'direct session focuses its first symbol');
-    assert.equal(await builders.nth(1).getAttribute('data-primary'), null, 'the later assignment symbol does not override direct focus');
+    assert.equal(await builders.first().getAttribute('data-primary'), null, 'the unlinked card does not supply the readout');
+    assert.equal(await builders.nth(1).getAttribute('data-primary'), 'true', 'the named assignment selects its holder symbol');
     assert.match(await readoutText(viewer), /^Sample builder/);
     // With no direct sessions, assignment-only focus resolves to the exact holder symbol.
     await rowOf(viewer, 'outline').locator('button').click();
