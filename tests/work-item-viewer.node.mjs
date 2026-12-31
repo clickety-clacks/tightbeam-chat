@@ -1666,7 +1666,7 @@ test('plan shapes: step.sessionKeys and assignmentIds link steps and agents both
     // A key that names nobody on the chain adds no symbol, and is never shown.
     assert.equal(await viewer.locator('g[data-node]').count(), 5);
     assert.ok(!(await tab.locator('body').innerText()).includes('not-in-the-chain'));
-    // A step linked by assignment only resolves to that card's holder, and ships nothing for an unlinked step.
+    // A step with both link types resolves to its builder; an absent link array keeps the unlinked fallback.
     await rowOf(viewer, 'build').locator('button').click();
     assert.ok(await pressed(viewer, 'Sample builder'));
     await rowOf(viewer, 'ship').locator('button').click();
@@ -1678,6 +1678,39 @@ test('plan shapes: step.sessionKeys and assignmentIds link steps and agents both
     assert.deepEqual(await viewer.locator('li[data-plan-step][data-related]').evaluateAll(rows => rows.map(row => row.dataset.planStep)), ['build']);
     // updatedBySession is the editor, not a link: the builder who wrote 'ship' is not marked on it.
     assert.equal(await rowOf(viewer, 'ship').getAttribute('data-related'), null);
+
+    // The same session has a later symbol under another parent. The linked assignment
+    // selects that symbol so the readout describes the named card.
+    await until(() => [...gw.sockets].some(({ subscriptions }) => [...subscriptions.values()].some(filters =>
+      filters.workItemId === CHAIN && (filters.classes ?? []).some(name => 'assignment.updated'.startsWith(name)))),
+    'the viewer follows assignment changes');
+    const cards = gw.cardsByItem.get(CHAIN);
+    cards.push({ ...cards[1], id: asg(5), parentAssignmentId: asg(4),
+      openedBySession: tester, subject: 'Build the follow-up' });
+    gw.cardChange(CHAIN, asg(5), builder);
+    const builders = viewer.locator('g[data-node][aria-label^="Sample builder ·"]');
+    await until(async () => await builders.count() === 2, 'the builder appears under two parents');
+    gw.update(CHAIN, () => ({ plan: { ...orderedPlan(), steps: [
+      step('outline', 'Draft the outline', 'done', { assignmentIds: [asg(2)] }),
+      step('build', 'Build the feature', 'pending', { sessionKeys: [builder], assignmentIds: [asg(5)] }),
+      step('checks', 'Run the checks', 'pending', { sessionKeys: [tester], assignmentIds: [asg(4)] }),
+      step('ship', 'Ship the feature', 'pending', { sessionKeys: [], assignmentIds: [] }),
+    ] } }));
+    await until(async () => await rowOf(viewer, 'outline').locator('.tb-chat-wi-names').textContent() === 'Sample builder',
+      'the assignment-linked plan is read');
+    await rowOf(viewer, 'build').locator('button').click();
+    assert.equal(await builders.first().getAttribute('data-primary'), null, 'the unlinked card does not supply the readout');
+    assert.equal(await builders.nth(1).getAttribute('data-primary'), 'true', 'the named assignment selects its holder symbol');
+    assert.match(await readoutText(viewer), /^Sample builder/);
+    // With no direct sessions, assignment-only focus resolves to the exact holder symbol.
+    await rowOf(viewer, 'outline').locator('button').click();
+    assert.equal(await builders.first().getAttribute('data-primary'), 'true');
+    // Reverse selection marks every linked step, without opening a plan step readout.
+    await builders.nth(1).click();
+    assert.deepEqual(await viewer.locator('li[data-plan-step][data-related]').evaluateAll(rows => rows.map(row => row.dataset.planStep)), ['outline', 'build']);
+    assert.equal(await rowOf(viewer, 'ship').getAttribute('data-related'), null, 'empty arrays do not link the editor');
+    await rowOf(viewer, 'ship').locator('button').click();
+    assert.equal(await viewer.locator('g[data-node][data-linked]').count() <= 1, true, 'empty arrays keep the unlinked fallback');
     await context.close();
   });
 });
