@@ -12,7 +12,9 @@
 // currentStepIds with step.sessionKeys and assignmentIds; wait, event and critical path views;
 // Record; a step that asks for evidence, its report and evidence shown apart, a review sealing and
 // then withdrawing it, evidence as last read across a dropped connection, and unreadable evidence
-// never sealing; keyboard use and return to the pill; standalone Chat and the Tuner embed; phone, Duo,
+// never sealing; the open step's dated review receipt with its exact revision and original reviewer,
+// its earlier answers and a restricted receipt from the scoped history, and Gateways without that
+// history or whose history read fails; keyboard use and return to the pill; standalone Chat and the Tuner embed; phone, Duo,
 // iPad and desktop, light and dark; composer clearance; live changes read back over REST; and
 // Gateways without plans or search.
 import assert from 'node:assert/strict';
@@ -136,7 +138,10 @@ function fixture({ version, plans, chain = false }) {
   // detailGone: the item's own REST read says not found while the scoped cards read still returns it.
   const controls = { breathing: new Map(), searchPage: 100, failOlderSearch: 0, holdDetail: undefined, holdActivity: undefined, readyDelay: new Map(), detailGone: new Set(), turns: new Map(),
     // failDetail: the item's own reads (REST and its scoped cards) fail as unavailable, as a refresh that cannot reach the Gateway.
-    failDetail: new Set() };
+    failDetail: new Set(),
+    // witnesses: an item's scoped evidence collection (GET /api/work-items/{id}/witnesses), by item: a function of the query giving
+    // the body, or 'fail' for a read that cannot reach the Gateway. An item with none answers as a Gateway without the route does.
+    witnesses: new Map() };
   const item = (id, title, plan, extra = {}) => ({ id, title, state: 'open', started: true, holders: [builder],
     failReason: null, createdAt: at + Number(id.slice(-2)), createdBySession: sessionKey, rowVersion: 1,
     waiting: { agent: false, event: false, time: false, userIds: [] },
@@ -241,6 +246,13 @@ function fixture({ version, plans, chain = false }) {
       if (pathname.startsWith('/api/work-items/')) {
         assert.equal(searchParams.get('asUser'), principalKey, 'item reads are scoped to the reader');
         if (legacy && searchParams.has('activeTurnSeqs')) return json(response, { error: { code: 'invalid_filter' } }, 400);
+        const history = /^\/api\/work-items\/([^/]+)\/witnesses$/.exec(pathname);
+        if (history) {
+          const collection = controls.witnesses.get(decodeURIComponent(history[1]));
+          if (!collection) return json(response, { error: { code: 'not_found' } }, 404);
+          if (collection === 'fail') return json(response, { error: { code: 'unavailable' } }, 503);
+          return json(response, collection(searchParams));
+        }
         const id = decodeURIComponent(pathname.slice('/api/work-items/'.length));
         if (controls.failDetail.has(id)) return json(response, { error: { code: 'unavailable' } }, 503);
         // A held activity read answers when released, with what is true then.
@@ -1611,9 +1623,15 @@ test('the unified view follows live changes: a card closing, a plan moving, over
 // until the item is read again, the standalone page and the Tuner embed agreeing afterwards, and
 // unreadable evidence never sealing. The stand-in Gateway decides each state, so what it means is
 // asserted only as the reader shows it. Which verdicts count (the claimant's own approval, a review
-// of another revision, the reviewer held by the linked assignment), the legacy response's empty
-// confirmations and the scoped /witnesses history first become directly testable against the
-// Gateway's matching writer in its follow-up change.
+// of another revision, the reviewer held by the linked assignment) and the legacy response's empty
+// confirmations first become directly testable against the Gateway's matching writer.
+//
+// The scoped history (GET /api/work-items/{id}/witnesses) is served from the agreed synthetic
+// version 1 response in tests/fixtures/witnesses-v1-fixed-review.json, unchanged but for naming this
+// item and step, through Chat's own projection: the open step shows when it was reviewed, by whom
+// and on which exact revision, then its earlier answers, one of them restricted. The reviewer named
+// is the one who gave the verdict even after the review card has moved to another agent. A Gateway
+// without the route shows the step as before, and one whose history read fails says so.
 // ---------------------------------------------------------------------------------------------
 
 const REVIEWED_COMMIT = '0123456789abcdef0123456789abcdef01234567';
@@ -1630,10 +1648,12 @@ test('a step that asks for evidence: the report and the review apart, a seal tha
   await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
     const { context, tab, viewer } = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[3] });
     // Everything the browser is sent about the item comes through Chat's own origin; keep it to check what was passed on.
-    const projected = [];
+    // The scoped history's bodies are kept apart: they pass the review's revisions by design, and are checked on their own below.
+    const projected = [], histories = [];
     // Only reads that finished are kept: one that is cut off or still open never delivers a body, and waiting for it would never end.
-    const keep = request => { if (new URL(request.url()).pathname.startsWith('/__chat/api/pills/')) projected.push(
-      request.response().then(response => response ? response.text() : '').catch(() => '')); };
+    const keep = request => { const { pathname } = new URL(request.url()); if (pathname.startsWith('/__chat/api/pills/'))
+      (pathname.startsWith('/__chat/api/pills/witnesses/') ? histories : projected).push(
+        request.response().then(response => response ? response.text() : '').catch(() => '')); };
     tab.on('requestfinished', keep);
     await until(() => gw.workSubscriptions(CHAIN, { broad: false }).length > 0, 'the open view follows its item');
     const setSteps = patches => gw.update(CHAIN, row => ({ plan: { ...row.plan, currentStepId: 'checks',
@@ -1680,6 +1700,79 @@ test('a step that asks for evidence: the report and the review apart, a seal tha
     assert.equal(claimed, reportedLine, 'the evidence arriving does not move or reword the report');
     assert.match(witnessed, /^Witnessed ?Reviewed at .+?\.$/, 'the review is shown as a review, dated');
     await shot(tab, 'witness-reviewed');
+
+    // 3a. This Gateway has no history route: the open step asked for its receipts through Chat's projection, the Gateway
+    // said it has no such read, and the step reads from the item alone, with no note, no Earlier and no failure.
+    const historyPath = `/api/work-items/${CHAIN}/witnesses?`;
+    await until(() => gw.requests.some(row => row.path.startsWith(historyPath)), 'the open step asks for its receipts');
+    assert.ok(gw.requests.filter(row => row.path.startsWith(historyPath)).every(row => {
+      const query = new URL(row.path, 'http://fixture.invalid').searchParams;
+      return query.get('stepId') === 'build' && query.get('asUser') === principalKey;
+    }), 'the history is read for the open step, as the reader');
+    await delay(500);
+    assert.match((await sides(viewer, 'build'))[1], /^Witnessed ?Reviewed at .+?\.$/, 'without the route the step shows its evidence as before');
+    assert.equal(await rowOf(viewer, 'build').locator('.tb-chat-wi-earlier, .tb-chat-wi-result-note').count(), 0, 'no receipts, no note');
+
+    // 3b. A Gateway with the history: the agreed synthetic response, unchanged but for naming this item and step. The review
+    // card has since moved to another agent; the receipt still names the reviewer who gave the verdict.
+    const historyFixture = JSON.parse(await fs.readFile(new URL('./fixtures/witnesses-v1-fixed-review.json', import.meta.url), 'utf8'));
+    const reviewedAt = historyFixture.items[0].observation.at;
+    gw.controls.witnesses.set(CHAIN, query => {
+      assert.equal(query.get('stepId'), 'build', 'the history is read for the open step');
+      return { ...structuredClone(historyFixture), workItemId: CHAIN, items: historyFixture.items.map(row => ({ ...structuredClone(row), stepId: 'build' })) };
+    });
+    const reviewCard = gw.cardsByItem.get(CHAIN).find(row => row.id === asg(3));
+    Object.assign(reviewCard, { holderKey: tester, rowVersion: reviewCard.rowVersion + 1 });
+    gw.cardChange(CHAIN, asg(3), tester);
+    const historyMark = gw.requests.length;
+    setSteps({ build: { confirmations: [], witness: stepWitness('satisfied', [witnessResult('review', 'satisfied', { asOf: reviewedAt })], { incarnation: 'inc-1' }) } });
+    await until(() => gw.requests.slice(historyMark).some(row => row.path.startsWith(historyPath)), 'the newer item version reads the history again');
+    await until(async () => (await rowOf(viewer, 'build').locator('.tb-chat-wi-earlier').count()) === 1, 'the earlier answers are shown');
+    assert.deepEqual(await evidenceOf('build'), { mark: 'sealed', state: 'satisfied', words: 'Reviewed', past: null, seal: 1 }, 'still sealed');
+    [claimed, witnessed] = await sides(viewer, 'build');
+    assert.equal(claimed, reportedLine, 'the receipts do not move or reword the report');
+    assert.match(witnessed, /^Witnessed ?Reviewed at .+?\. Sample reviewer approved example\/widget at 0123456789ab\. ?Earlier ?Reviewed\. Receipt restricted\. ?Waiting for evidence\.$/,
+      'the dated review names its reviewer and exact revision; earlier answers follow, the restricted one without who or when');
+    assert.ok(!/Sample tester/.test(witnessed), 'the review card\'s current holder is not named as the reviewer');
+    const earlier = await rowOf(viewer, 'build').locator('.tb-chat-wi-result[data-earlier]').evaluateAll(rows => rows.map(row => row.textContent));
+    assert.deepEqual(earlier, ['Reviewed. Receipt restricted.', 'Waiting for evidence.'], 'two earlier answers, newest first, never coloured as current');
+    const receiptText = await viewer.innerText();
+    for (const hidden of [REVIEWED_COMMIT, reviewer, 'example-review', 'example-approval', 'earlier-approval', 'example-build', 'inc-1'])
+      assert.ok(!receiptText.includes(hidden), `"${hidden}" stays off screen while the receipts are shown`);
+    await shot(tab, 'witness-receipts');
+
+    // 3c. The history read fails: the step says its receipts could not be read rather than leave the last ones standing.
+    gw.controls.witnesses.set(CHAIN, 'fail');
+    setSteps({ build: { witness: stepWitness('satisfied', [witnessResult('review', 'satisfied', { asOf: reviewedAt })], { incarnation: 'inc-1' }) } });
+    await until(async () => /The receipts for this step could not be read\./.test((await sides(viewer, 'build'))[1]), 'a failed history read says so');
+    assert.equal(await rowOf(viewer, 'build').locator('.tb-chat-wi-earlier').count(), 0, 'no earlier answers are left standing');
+    assert.deepEqual(await evidenceOf('build'), { mark: 'sealed', state: 'satisfied', words: 'Reviewed', past: null, seal: 1 },
+      'the step\'s own evidence still stands');
+
+    // 3d. Back to a Gateway without the route, and the card back with its reviewer: the step reads as it did before.
+    // The summary alone cannot tell this apart from the failed read above (its words also end in a full stop), so wait for
+    // the newer version's history read to reach the browser as Chat's not-found answer, then for the view to settle on it.
+    const noHistory = tab.waitForResponse(response => new URL(response.url()).pathname.startsWith('/__chat/api/pills/witnesses/') &&
+      response.status() === 404, { timeout: 15_000 });
+    const noHistoryMark = gw.requests.length;
+    gw.controls.witnesses.delete(CHAIN);
+    Object.assign(reviewCard, { holderKey: reviewer, rowVersion: reviewCard.rowVersion + 1 });
+    gw.cardChange(CHAIN, asg(3), reviewer);
+    setSteps({ build: { witness: stepWitness('satisfied', [witnessResult('review', 'satisfied')]) } });
+    await noHistory;
+    assert.ok(gw.requests.slice(noHistoryMark).some(row => row.path.startsWith(historyPath)), 'the newer item version asks the Gateway for its history again');
+    const leftovers = () => rowOf(viewer, 'build').locator('.tb-chat-wi-earlier, .tb-chat-wi-result-note, .tb-chat-wi-receipt').count();
+    await until(async () => (await leftovers()) === 0, 'once the Gateway has no history route, no receipt, Earlier or note is left standing');
+    assert.match((await sides(viewer, 'build'))[1], /^Witnessed ?Reviewed at .+?\.$/, 'the step reads from the item alone, as before');
+    assert.equal(await rowOf(viewer, 'build').locator('.tb-chat-wi-earlier, .tb-chat-wi-result-note').count(), 0);
+    assert.equal(await rowOf(viewer, 'build').locator('.tb-chat-wi-side').last().locator('.tb-chat-wi-result').count(), 1, 'one result, nothing after it');
+
+    // The history passes only the review's what, when, who and which revisions; withheld and private details stay behind.
+    const historyBodies = (await Promise.all(histories)).join('\n');
+    assert.ok(historyBodies.includes('"entries"') && historyBodies.includes(REVIEWED_COMMIT), 'the history arrived through Chat\'s own origin');
+    for (const hidden of ['example-review', 'example-approval', 'earlier-approval', 'example-build', 'producerAssignment', '"manual"', '"artifacts"',
+      'opaque-earlier', 'opaque-newer', '"authority"', 'example-work'])
+      assert.ok(!historyBodies.includes(hidden), `"${hidden}" is not passed to the browser from the history`);
 
     // 4. The connection drops; while it is down the reviewer asks for changes. Until the item is read again
     // the old review is shown as last read, never as current. Then the seal goes and the report stays.
@@ -1765,7 +1858,8 @@ test('a step that asks for evidence: the report and the review apart, a seal tha
       assert.ok(!bodies.includes(hidden), `"${hidden}" is not passed to the browser`);
     for (const shown of [viewer, page, embed.viewer]) {
       const text = await shown.innerText();
-      for (const hidden of [REVIEWED_COMMIT, 'att_', 'inc-private-1', builder, reviewer]) assert.ok(!text.includes(hidden), `"${hidden}" stays off screen`);
+      for (const hidden of [REVIEWED_COMMIT, 'att_', 'inc-private-1', 'inc-1', builder, reviewer, 'example-review', 'example-approval', 'earlier-approval',
+        'example-build']) assert.ok(!text.includes(hidden), `"${hidden}" stays off screen`);
     }
     await embed.context.close();
     await context.close();

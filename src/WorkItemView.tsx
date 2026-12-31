@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { formatVisibleIds } from './activityPresentation';
 import { stripProvenanceMarkup } from './displayText';
 import type {
-  AgentLastMessage, AgentNames, ChainStep, WorkItemActivityEvent, WorkItemCard, WorkItemRecord, WorkItemSheetData, WorkItemViewTransport,
+  AgentLastMessage, AgentNames, ChainStep, WorkItemActivityEvent, WorkItemCard, WorkItemRecord, WorkItemSheetData, WorkItemSheetTransport, WorkItemViewTransport,
 } from './workItemChain';
 import {
   agentSteps, buildChainGraph, captionLines, connectedNodes, lastClosed, layoutChain, stepLinks, type ChainGraph, type ChainLayout, type ChainNode, type ChainNodeState,
@@ -11,8 +11,8 @@ import { chainGlyphs, GlyphMark, ViewIcon, viewIcons, type Glyph } from './workI
 import { foldHiding, planRows, planStepViews, type PlanStepView } from './workItemPlan';
 import type { WorkItemPillState } from './workItemPills';
 import { agoText, clockText, untilText } from './workItemTime';
-import type { WorkItemPlan, WorkItemPlanConfirmation, WorkItemStepWitness, WorkItemSummary, WorkItemWitnessResult } from './types';
-import { witnessAccessWords, witnessReasonWords, witnessResultWords, witnessWords } from './workItemWitness';
+import type { WorkItemPlan, WorkItemPlanConfirmation, WorkItemStepWitness, WorkItemSummary, WorkItemWitnessEntry, WorkItemWitnessPage, WorkItemWitnessResult } from './types';
+import { commitWords, reviewVerdictWords, witnessAccessWords, witnessReasonWords, witnessResultWords, witnessWords } from './workItemWitness';
 import './workItemView.css';
 
 const plain = (value: string): string => formatVisibleIds(stripProvenanceMarkup(value)).replace(/\s+/g, ' ').trim();
@@ -39,7 +39,7 @@ export interface WorkItemViewProps {
   readonly ending?: string | false;
   readonly names: AgentNames;
   readonly now: number;
-  readonly transport: Partial<WorkItemViewTransport>;
+  readonly transport: Partial<WorkItemViewTransport> & Partial<Pick<WorkItemSheetTransport, 'readAgentName'>>;
   /** A plan step to open the view at. */
   readonly focusStep?: string;
   /**
@@ -528,6 +528,11 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
   const [drift, setDrift] = useState(0);
   const [recordOpen, setRecordOpen] = useState(false);
   const [recordRead, setRecordRead] = useState<RecordRead>({});
+  /** The open step's entries, for the item and reader they were read for: none while they are read, a null page when they could not be. */
+  const [receiptRead, setReceipts] = useState<{ readonly item: string; readonly from: unknown; readonly step: string; readonly page: WorkItemWitnessPage | null;
+    /** Read before changes may have gone unheard, and not read again since. */
+    readonly past?: boolean }>();
+  const receipts = receiptRead?.item === id && receiptRead.from === transport ? receiptRead : undefined;
   const [chosenNode, setChosenNode] = useState<string | null>(null);
   const [chosenStep, setChosenStep] = useState<string | null>(focusStep ?? null);
   const [tracing, setTracing] = useState(false);
@@ -607,6 +612,61 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
       return;
     }
   });
+
+  // The open step's exact review and earlier answers are read from the item's one scoped
+  // collection: when the step opens, each time the item is read at a newer version, and once
+  // the item has been read again after a lost connection. An answer read at an older version
+  // than the one shown is dropped, and a read that fails says so rather than leave the last
+  // answer standing. A Chat service without the read shows the step without them.
+  const receiptStep = stepView?.witness && !('unavailable' in stepView.witness) ? stepView.step.id : undefined;
+  const itemVersion = item?.rowVersion;
+  useEffect(() => {
+    const { readWitnesses } = transport;
+    if (!receiptStep || !readWitnesses || evidencePast) return;
+    const controller = new AbortController();
+    const settle = (page: WorkItemWitnessPage | null) => {
+      if (controller.signal.aborted) return;
+      setReceipts(shown => shown?.item === id && shown.from === transport && shown.step === receiptStep && shown.page && page &&
+        page.rowVersion < shown.page.rowVersion ? shown : { item: id, from: transport, step: receiptStep, page });
+    };
+    // A Gateway without the collection has no receipts to show; the step then reads from the item alone, with no note.
+    readWitnesses(id, receiptStep, controller.signal).then(page => {
+      if (page) settle(page); else if (!controller.signal.aborted) setReceipts(undefined);
+    }, () => settle(null));
+    return () => controller.abort();
+  }, [id, receiptStep, itemVersion, evidencePast, transport]);
+
+  // The item being read again after a gap says nothing of receipts read before it: they stay
+  // marked as last read until their own read answers.
+  useEffect(() => {
+    if (evidencePast) setReceipts(shown => shown && shown.page && !shown.past ? { ...shown, past: true } : shown);
+  }, [evidencePast]);
+  const receiptsPast = receipts?.past === true && !evidencePast;
+
+  // A review is named by whoever gave the verdict, as the receipt records it: never by whoever
+  // holds the review's assignment now. That agent may hold none of the item's cards, so its
+  // name is read here, once, for as long as the view is open.
+  const reviewers = [...new Set(receipts?.page?.entries.flatMap(row => 'unavailable' in row ? [] : row.observation?.review?.by?.sessionKey ?? []) ?? [])]
+    .filter(key => !names.get(key)).join('\n');
+  const [, setNamed] = useState(0);
+  const namesAsked = useRef(new Set<string>());
+  const naming = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    const lifetime = new AbortController();
+    naming.current = lifetime;
+    return () => { lifetime.abort(); namesAsked.current.clear(); };
+  }, [names, transport]);
+  useEffect(() => {
+    const signal = naming.current?.signal;
+    if (!signal || signal.aborted || !transport.readAgentName) return;
+    for (const key of reviewers ? reviewers.split('\n') : []) {
+      if (namesAsked.current.has(key)) continue;
+      namesAsked.current.add(key);
+      transport.readAgentName(key, signal).then(found => {
+        if (found && !signal.aborted) { names.set(key, found); setNamed(value => value + 1); }
+      }, () => { namesAsked.current.delete(key); });
+    }
+  }, [reviewers, names, transport]);
 
   // The record is read when the reader opens it, and again each time they do.
   useEffect(() => {
@@ -717,11 +777,56 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     return label && glyph ? [{ key: agent.sessionKey, label, glyph }] : [];
   });
   /** One thing the step asks evidence for: what the Gateway has, when it saw it, and whether its receipt may be opened. */
-  const resultLine = (row: WorkItemWitnessResult) => {
+  const resultLine = (row: WorkItemWitnessResult, receipt?: WorkItemWitnessEntry) => {
     const when = row.asOf === null ? '' : `${row.mode === 'current' && row.authority !== 'review' && row.authority !== 'decision' ? ' as of ' : ' at '}${clockText(row.asOf, now)}`;
-    const more = [witnessReasonWords(row), witnessAccessWords(row)].filter(Boolean).join(' ');
-    return <span key={row.id} className="tb-chat-wi-result" data-state={row.state}>{witnessResultWords(row)}{when}.{more && ` ${more}`}</span>;
+    // The scoped read decides what the result left open; the result's own word stands until then.
+    const detail = receipt ? reviewLine(receipt).trim() : '';
+    const reason = witnessReasonWords(row);
+    const access = detail ? '' : witnessAccessWords(row);
+    return <span key={row.id} className="tb-chat-wi-result" data-state={row.state}>{witnessResultWords(row)}{when}.{reason && ` ${reason}`}{access && ` ${access}`}
+      {detail && <span className="tb-chat-wi-receipt" data-past={receiptsPast || undefined}> {detail}</span>}</span>;
   };
+  /** The verdict behind an entry, where the reader may see it: who gave it, on which exact revisions. */
+  const reviewLine = (row: WorkItemWitnessEntry) => {
+    const review = row.observation?.review;
+    // Nothing has decided an answer that is still waiting, so there is no receipt to call unavailable.
+    if (!review) return row.observation?.access === 'withheld' ? ' Receipt restricted.'
+      : row.observation?.access === 'unavailable' && row.state !== 'awaiting' ? ' Receipt unavailable.' : '';
+    const by = review.by;
+    // The Gateway says whether the reviewer is the reader or someone else only where it knows.
+    const who = !by ? 'A reviewer' : by.relation === 'you' ? 'You' : (by.sessionKey && name(by.sessionKey)) ||
+      (by.kind === 'agent' ? (by.relation ? 'Another agent' : 'An agent') : by.kind === 'human' ? (by.relation ? 'Another person' : 'A person') : 'An automated check');
+    return ` ${who} ${reviewVerdictWords(review.verdict, flat(joinNames(review.commits.map(commitWords))))}.`;
+  };
+  /** One answer that stood before the current one, dated where the reader may see what decided it. */
+  const earlierLine = (witness: WorkItemStepWitness) => (row: WorkItemWitnessEntry, at: number) => {
+    const when = row.observation?.review ? ` at ${clockText(row.observation.review.at, now)}` : '';
+    // The kind of source is what a visible block shows, or what the step records for the same thing it asks for.
+    // Where neither says, the words name no kind: a review the reader may not see is never called a measurement.
+    const authority = row.observation?.review || row.declaration.review ? 'review' as const
+      : witness.results.find(result => result.id === row.expectationId)?.authority;
+    return <span key={at} className="tb-chat-wi-result" data-earlier>{witnessResultWords({ state: row.state, authority })}{when}.{reviewLine(row)}</span>;
+  };
+  /** The open step's entries from the scoped collection: the review behind each result, then what stood before. */
+  const receiptLines = (stepId: string, witness: WorkItemStepWitness): ReactNode => {
+    if (!transport.readWitnesses || receipts?.step !== stepId) return null;
+    if (receipts.page === null) return <span className="tb-chat-wi-result-note">The receipts for this step could not be read.</span>;
+    const entries = receipts.page.entries.filter((row): row is WorkItemWitnessEntry => !('unavailable' in row) && row.stepId === stepId &&
+      row.incarnation === witness.incarnation);
+    const unread = receipts.page.entries.length - entries.length;
+    const earlier = entries.filter(row => !row.current);
+    return <>
+      {earlier.length > 0 && <span className="tb-chat-wi-earlier" data-past={receiptsPast || undefined}><span className="tb-chat-wi-side-name">Earlier</span>{earlier.map(earlierLine(witness))}</span>}
+      {unread > 0 && <span className="tb-chat-wi-result-note">{unread === 1 ? 'One receipt' : `${unread} receipts`} could not be read by this version of Chat.</span>}
+      {receipts.page.hasOlder && <span className="tb-chat-wi-result-note">Older receipts are not shown.</span>}
+      {receiptsPast && <span className="tb-chat-wi-result-note">Receipts as last read. They are being read again.</span>}
+    </>;
+  };
+  /** The entry that stands now for one result, when it has been read for this step. */
+  const currentEntry = (stepId: string, witness: WorkItemStepWitness, result: WorkItemWitnessResult) =>
+    receipts?.step === stepId ? receipts.page?.entries.find((row): row is WorkItemWitnessEntry => !('unavailable' in row) && row.current &&
+      row.stepId === stepId && row.incarnation === witness.incarnation && row.expectationId === result.id &&
+      row.generation === result.generation && row.bindingVersion === result.bindingVersion && row.state === result.state) : undefined;
   /** A step that asks for evidence: what was reported, and beside it what the Gateway holds, each in its own words. */
   const explainWitnessed = (view: PlanStepView, witness: NonNullable<PlanStepView['witness']>): ReactNode => {
     const { step } = view;
@@ -737,8 +842,9 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
       <span className="tb-chat-wi-side"><span className="tb-chat-wi-side-name">Claimed</span>{claimed}</span>
       <span className="tb-chat-wi-side" data-past={evidencePast || undefined}><span className="tb-chat-wi-side-name">Witnessed</span>
         {!read ? <span className="tb-chat-wi-result" data-state="unavailable">Evidence unavailable. This version of Chat cannot read the evidence the Gateway sent for this step, so it shows none of it.</span>
-          : read.results.length ? read.results.map(resultLine)
+          : read.results.length ? read.results.map(row => resultLine(row, currentEntry(step.id, read, row)))
             : <span className="tb-chat-wi-result" data-state={read.state}>{witnessWords(read)}.</span>}
+        {read && receiptLines(step.id, read)}
         {evidencePast && <span className="tb-chat-wi-result-note">{evidenceReread ? 'As last read. It is being read again.' : 'As last read. Open this item again to read it now.'}</span>}
       </span>
     </span>;

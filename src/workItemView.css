@@ -294,6 +294,10 @@
 .tb-chat-wi-result[data-state="satisfied"] { color: var(--tb-chat-wi-ok); font-weight: 600; }
 .tb-chat-wi-result[data-state="contradicted"] { color: var(--tb-chat-wi-red); font-weight: 600; }
 .tb-chat-wi-result-note { display: block; margin-top: 2px; font-style: italic; }
+/* Answers that stood before the current one stay dated and readable, and are never coloured as current. */
+.tb-chat-wi-earlier { display: block; margin-top: 5px; }
+.tb-chat-wi-result[data-earlier] { color: var(--muted); font-weight: 400; }
+.tb-chat-wi-receipt[data-past], .tb-chat-wi-earlier[data-past] .tb-chat-wi-result { opacity: .55; }
 .tb-chat-wi-source { display: block; margin-top: 3px; color: var(--tb-chat-wi-ok); font-size: .72rem; font-weight: 600; }
 .tb-chat-wi-source-note { display: block; color: var(--muted); font-weight: 400; }
 .tb-chat-wi-fold .tb-chat-wi-step-title { display: flex; align-items: center; gap: 5px; color: var(--muted); font-weight: 500; }

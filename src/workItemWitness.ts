@@ -1,5 +1,6 @@
 import type {
-  WorkItemStepWitness, WorkItemWitnessResult, WorkItemWitnessState, WorkItemWitnessUnavailable,
+  WorkItemReviewVerdict, WorkItemStepWitness, WorkItemWitnessBlockAccess, WorkItemWitnessCommit, WorkItemWitnessEntry, WorkItemWitnessPage,
+  WorkItemWitnessAuthority, WorkItemWitnessResult, WorkItemWitnessState, WorkItemWitnessUnavailable,
 } from './types';
 
 const STATES: ReadonlySet<unknown> = new Set<WorkItemWitnessState>(['awaiting', 'satisfied', 'contradicted', 'stale', 'unknown']);
@@ -55,11 +56,85 @@ export function decodeStepWitness(value: unknown): WorkItemStepWitness | WorkIte
     results: Object.freeze(results) });
 }
 
-/** One result in a word or two. A review is a judgment and a tool's report is a report; neither is called more. */
-export function witnessResultWords(row: Pick<WorkItemWitnessResult, 'state' | 'authority'>): string {
+const BLOCK_ACCESS: ReadonlySet<unknown> = new Set<WorkItemWitnessBlockAccess>(['visible', 'withheld', 'unavailable']);
+const VERDICTS: ReadonlySet<unknown> = new Set<WorkItemReviewVerdict>(['reviewed-clean', 'changes-requested', 'verified', 'verification-failed']);
+
+function commits(value: unknown): readonly WorkItemWitnessCommit[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: WorkItemWitnessCommit[] = [];
+  for (const row of value) {
+    if (!isRow(row) || !id(row.repo) || typeof row.commit !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(row.commit)) return undefined;
+    out.push(Object.freeze({ repo: row.repo, commit: row.commit }));
+  }
+  return Object.freeze(out);
+}
+
+type ReviewObservation = NonNullable<NonNullable<WorkItemWitnessEntry['observation']>['review']>;
+
+function entry(value: unknown): WorkItemWitnessEntry | WorkItemWitnessUnavailable {
+  if (!isRow(value) || !id(value.stepId) || !id(value.incarnation) || !id(value.expectationId) || !count(value.generation) ||
+      !count(value.bindingVersion) || !count(value.atVersion) || typeof value.current !== 'boolean' || !STATES.has(value.state) ||
+      !(value.reason === null || typeof value.reason === 'string') || !isRow(value.declaration) || !BLOCK_ACCESS.has(value.declaration.access) ||
+      !(value.observation === null || (isRow(value.observation) && BLOCK_ACCESS.has(value.observation.access)))) return UNAVAILABLE;
+  const asked = value.declaration.review;
+  const askedCommits = isRow(asked) ? commits(asked.commits) : undefined;
+  if (asked !== undefined && (value.declaration.access !== 'visible' || !isRow(asked) || !VERDICTS.has(asked.want) || !askedCommits)) return UNAVAILABLE;
+  const seen = value.observation?.review;
+  const seenCommits = isRow(seen) ? commits(seen.commits) : undefined;
+  const by = isRow(seen) ? seen.by : undefined;
+  if (seen !== undefined && (value.observation!.access !== 'visible' || !isRow(seen) || !count(seen.at) || !VERDICTS.has(seen.verdict) || !seenCommits ||
+      !(by === null || (isRow(by) && REPORTERS.has(by.kind) && (by.relation === 'you' || by.relation === 'other' || by.relation === null) &&
+        (by.sessionKey === null || typeof by.sessionKey === 'string'))))) return UNAVAILABLE;
+  return Object.freeze({ stepId: value.stepId, incarnation: value.incarnation, expectationId: value.expectationId,
+    generation: value.generation, bindingVersion: value.bindingVersion, atVersion: value.atVersion, current: value.current,
+    state: value.state as WorkItemWitnessState, reason: value.reason,
+    declaration: Object.freeze({ access: value.declaration.access as WorkItemWitnessBlockAccess,
+      ...(isRow(asked) ? { review: Object.freeze({ want: asked.want as WorkItemReviewVerdict, commits: askedCommits! }) } : {}) }),
+    observation: value.observation === null ? null : Object.freeze({ access: value.observation.access as WorkItemWitnessBlockAccess,
+      ...(isRow(seen) ? { review: Object.freeze({ at: seen.at as number, verdict: seen.verdict as WorkItemReviewVerdict, commits: seenCommits!,
+        by: isRow(by) ? Object.freeze({ kind: by.kind, relation: by.relation, sessionKey: by.sessionKey }) as ReviewObservation['by'] : null }) } : {}) }),
+  });
+}
+
+/**
+ * A page of one step's entries, as Chat's server passes it. The page is unusable unless it
+ * says which work item version it was read at. Each entry is read strictly and whole: one
+ * that is not is unavailable, and the others still stand.
+ */
+export function decodeWitnessPage(value: unknown): WorkItemWitnessPage | undefined {
+  if (!isRow(value) || !count(value.rowVersion) || !Array.isArray(value.entries)) return undefined;
+  return Object.freeze({ rowVersion: value.rowVersion, entries: Object.freeze(value.entries.map(entry)), hasOlder: value.hasOlder === true });
+}
+
+/**
+ * What a reviewer's verdict said of the revisions it names, to follow who gave it: "approved
+ * example/widget at 0123456789ab", "asked for changes on …", "found that … failed verification".
+ * Evidence that is incomplete names no revision, and the words say so.
+ */
+export function reviewVerdictWords(verdict: WorkItemReviewVerdict, revisions: string): string {
+  const none = ', with no revision recorded';
+  switch (verdict) {
+    case 'reviewed-clean': return revisions ? `approved ${revisions}` : `approved${none}`;
+    case 'changes-requested': return revisions ? `asked for changes on ${revisions}` : `asked for changes${none}`;
+    case 'verified': return revisions ? `verified ${revisions}` : `verified${none}`;
+    case 'verification-failed': return revisions ? `found that ${revisions} failed verification` : `found that verification failed${none}`;
+  }
+}
+
+/** An exact revision as a reader can check it: the repository's own name and the commit's first twelve characters. */
+export function commitWords(row: WorkItemWitnessCommit): string {
+  return `${row.repo.split('/').slice(-2).join('/')} at ${row.commit.slice(0, 12)}`;
+}
+
+/**
+ * One result in a word or two. A review is a judgment and a tool's report is a report; neither
+ * is called more. Where the kind of source is not known, the words name no kind at all.
+ */
+export function witnessResultWords(row: { readonly state: WorkItemWitnessState; readonly authority: WorkItemWitnessAuthority | undefined }): string {
   const review = row.authority === 'review';
   switch (row.state) {
-    case 'satisfied': return review ? 'Reviewed' : row.authority === 'adapter' ? 'Tool reported' : row.authority === 'decision' ? 'Approved' : 'Witnessed';
+    case 'satisfied': return review ? 'Reviewed' : row.authority === 'adapter' ? 'Tool reported' : row.authority === 'decision' ? 'Approved'
+      : row.authority === undefined ? 'Evidence matched' : 'Witnessed';
     case 'awaiting': return 'Waiting for evidence';
     case 'contradicted': return review ? 'Review says otherwise' : 'Evidence says otherwise';
     case 'stale': return review ? 'Changed since review' : 'Changed since this evidence';

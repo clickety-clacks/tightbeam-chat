@@ -1,0 +1,160 @@
+{
+  "schemaVersion": 1,
+  "workItemId": "example-work",
+  "rowVersion": 42,
+  "items": [
+    {
+      "stepId": "ready",
+      "incarnation": "inc-1",
+      "expectationId": "review",
+      "generation": 1,
+      "bindingVersion": 1,
+      "atVersion": 42,
+      "current": true,
+      "state": "satisfied",
+      "reason": null,
+      "declaration": {
+        "access": "visible",
+        "id": "review",
+        "v": 1,
+        "kind": "review.verdict",
+        "mode": "current",
+        "subject": {
+          "producerAssignment": "example-build",
+          "target": {
+            "commits": [
+              {
+                "repo": "github.com/example/widget",
+                "commit": "0123456789abcdef0123456789abcdef01234567"
+              }
+            ]
+          }
+        },
+        "want": {
+          "verdict": "reviewed-clean"
+        }
+      },
+      "observation": {
+        "access": "visible",
+        "authority": "review",
+        "at": 1800000000000,
+        "verdict": "reviewed-clean",
+        "by": {
+          "kind": "agent",
+          "relation": null,
+          "sessionKey": "agent:example:reviewer"
+        },
+        "assignmentId": "example-review",
+        "attestId": "example-approval",
+        "commits": [
+          {
+            "repo": "github.com/example/widget",
+            "commit": "0123456789abcdef0123456789abcdef01234567"
+          }
+        ]
+      },
+      "manual": {
+        "access": "visible",
+        "items": [
+          {
+            "sourceType": "attest",
+            "sourceId": "earlier-approval"
+          }
+        ]
+      },
+      "artifacts": {
+        "access": "visible",
+        "items": []
+      }
+    },
+    {
+      "stepId": "ready",
+      "incarnation": "inc-1",
+      "expectationId": "review",
+      "generation": 1,
+      "bindingVersion": 1,
+      "atVersion": 38,
+      "current": false,
+      "state": "satisfied",
+      "reason": null,
+      "declaration": {
+        "access": "visible",
+        "id": "review",
+        "v": 1,
+        "kind": "review.verdict",
+        "mode": "current",
+        "subject": {
+          "producerAssignment": "example-build",
+          "target": {
+            "commits": [
+              {
+                "repo": "github.com/example/widget",
+                "commit": "0123456789abcdef0123456789abcdef01234567"
+              }
+            ]
+          }
+        },
+        "want": {
+          "verdict": "reviewed-clean"
+        }
+      },
+      "observation": {
+        "access": "withheld"
+      },
+      "manual": {
+        "access": "withheld"
+      },
+      "artifacts": {
+        "access": "visible",
+        "items": []
+      }
+    },
+    {
+      "stepId": "ready",
+      "incarnation": "inc-1",
+      "expectationId": "review",
+      "generation": 1,
+      "bindingVersion": 1,
+      "atVersion": 37,
+      "current": false,
+      "state": "awaiting",
+      "reason": "no_observation",
+      "declaration": {
+        "access": "visible",
+        "id": "review",
+        "v": 1,
+        "kind": "review.verdict",
+        "mode": "current",
+        "subject": {
+          "producerAssignment": "example-build",
+          "target": {
+            "commits": [
+              {
+                "repo": "github.com/example/widget",
+                "commit": "0123456789abcdef0123456789abcdef01234567"
+              }
+            ]
+          }
+        },
+        "want": {
+          "verdict": "reviewed-clean"
+        }
+      },
+      "observation": null,
+      "manual": {
+        "access": "visible",
+        "items": []
+      },
+      "artifacts": {
+        "access": "visible",
+        "items": []
+      }
+    }
+  ],
+  "page": {
+    "oldestCursor": "opaque-earlier",
+    "newestCursor": "opaque-newer",
+    "hasMoreBefore": false,
+    "hasMoreAfter": false
+  }
+}

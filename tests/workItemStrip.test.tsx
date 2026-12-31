@@ -4,7 +4,7 @@ import { LocalFixtureTransport, fixtureTarget } from '../examples/mockTransport'
 import { createTightbeamAdapter, TightbeamChat } from '../src';
 import { decodeWorkItemSummary } from '../src/public019';
 import { clockText } from '../src/workItemTime';
-import type { ChangeCallbacks, SessionRecordEvent, WorkItemPlan, WorkItemPlanStep, WorkItemStepWitness, WorkItemSummary, WorkItemWitnessResult } from '../src/types';
+import type { ChangeCallbacks, SessionRecordEvent, WorkItemPlan, WorkItemPlanStep, WorkItemStepWitness, WorkItemSummary, WorkItemWitnessEntry, WorkItemWitnessPage, WorkItemWitnessResult } from '../src/types';
 import type { WorkItemCards } from '../src/workItemChain';
 import type { WorkItemChange } from '../src/workItemPills';
 import type { WorkItemPillsTransport } from '../src/workItemPillsTransport';
@@ -37,6 +37,8 @@ function chat(items: readonly WorkItemSummary[], options: {
   chain?: WorkItemCards['cards']; owner?: string; names?: Readonly<Record<string, string | null>>;
   /** Name reads that do not answer until the test lets them. */
   holdNames?: Readonly<Record<string, Promise<void>>>;
+  /** One step's entries in the item's scoped evidence collection; without it the service has no such read. */
+  witnesses?: (id: string, stepId: string) => Promise<WorkItemWitnessPage | undefined>;
 } = {}) {
   const counts: Record<string, number> = {};
   const endedTurns = new Set<number>();
@@ -54,6 +56,7 @@ function chat(items: readonly WorkItemSummary[], options: {
   const pills: WorkItemPillsTransport = {
     openChanges: async (onChange, onLost) => { emit = onChange; lose = onLost; return { watch: async () => { order.push('watch'); }, unwatch() {}, close() {} }; },
     readItem: async (id) => { count('item'); return items.find((item) => item.id === id); },
+    ...(options.witnesses ? { readWitnesses: async (id: string, stepId: string) => { count('witnesses'); return options.witnesses!(id, stepId); } } : {}),
     readTurn: async (seq) => {
       count('turn');
       if (options.turnAnswer === 'no row') return undefined;
@@ -1523,7 +1526,7 @@ describe('the sheet: plan steps and the agents recorded with them', () => {
     const evidence = (dialog: HTMLElement, id: string) => stepRow(dialog, id).querySelector('.tb-chat-wi-evidence')?.textContent ?? null;
     const mark = (dialog: HTMLElement, id: string) => stepRow(dialog, id).dataset.mark;
     /** The opened step's two sides, each as its name and what it says. */
-    const sides = (dialog: HTMLElement, id: string) => { pick(dialog, id);
+    const sides = (dialog: HTMLElement, id: string, open = true) => { if (open) pick(dialog, id);
       return [...stepRow(dialog, id).querySelectorAll('.tb-chat-wi-side')].map(side => side.textContent); };
 
     it('shows the report and the evidence apart, and seals only a done step whose evidence is satisfied', async () => {
@@ -1575,6 +1578,138 @@ describe('the sheet: plan steps and the agents recorded with them', () => {
       expect(claimed).toBe('ClaimedThis step was marked done.');
       expect(witnessed).toMatch(/^WitnessedEvidence unavailable\./);
       expect(dialog.querySelectorAll('.tb-chat-wi-source')).toHaveLength(0);
+    });
+
+    describe('with the scoped collection', () => {
+      const commit = { repo: 'github.com/example/widget', commit: '0123456789abcdef0123456789abcdef01234567' };
+      const entry = (patch: Partial<WorkItemWitnessEntry> = {}): WorkItemWitnessEntry => ({ stepId: 'reviewed', incarnation: 'inc-1', expectationId: 'review',
+        generation: 1, bindingVersion: 1, atVersion: 1, current: true, state: 'satisfied', reason: null,
+        declaration: { access: 'visible', review: { want: 'reviewed-clean', commits: [commit] } },
+        observation: { access: 'visible', review: { at: seenAt, verdict: 'reviewed-clean', commits: [commit], by: { kind: 'agent', relation: null, sessionKey: 'agent:b' } } }, ...patch });
+      const seen = clockText(seenAt, Date.now());
+
+      it('names the reviewer and the exact revision behind a result, and keeps what stood before dated', async () => {
+        const asks: string[] = [];
+        const { dialog, run } = await planned(planOf([], [planStep('reviewed', { status: 'done', witness: witness() }), planStep('legacy', { status: 'done', ...confirmed })]),
+          { witnesses: async (id, stepId) => { asks.push(`${id} ${stepId}`); return { rowVersion: 1, hasOlder: false, entries: [
+            entry(),
+            // Evidence that is incomplete names no revision, and a reviewer the reader may not see is not named.
+            entry({ current: false, atVersion: 0, state: 'contradicted', observation: { access: 'visible', review: { at: seenAt, verdict: 'changes-requested', commits: [], by: null } } }),
+            entry({ current: false, atVersion: 0, state: 'awaiting', observation: null }) ] }; } });
+        // Nothing is read until a step that asks for evidence is opened.
+        pick(dialog, 'legacy');
+        expect(run.counts.witnesses).toBeUndefined();
+        pick(dialog, 'reviewed');
+        await waitFor(() => expect(sides(dialog, 'reviewed', false)[1]).toBe(`WitnessedReviewed at ${seen}. Tester approved example/widget at 0123456789ab.` +
+          `EarlierReview says otherwise at ${seen}. A reviewer asked for changes, with no revision recorded.Waiting for evidence.`));
+        expect(asks).toEqual([`${uuid(1)} reviewed`]);
+        expect(stepRow(dialog, 'reviewed').querySelectorAll('.tb-chat-wi-result[data-earlier]')).toHaveLength(2);
+      });
+
+      it('names whoever gave the verdict, as the receipt records it, never whoever holds the review’s assignment now', async () => {
+        // The review card was handed to another agent after the verdict; the reviewer holds none of the item's cards.
+        const reassigned: WorkItemCards['cards'] = [chain[0], { ...chain[1], holderKey: 'agent:x' }];
+        chat([summary(1, { plan: planOf([], [planStep('reviewed', { status: 'done', witness: witness() })]) })], { owner: 'agent:lead', names,
+          chain: reassigned, idleOnTap: true, witnesses: async () => ({ rowVersion: 1, hasOlder: false, entries: [entry()] }) });
+        fireEvent.click((await pills())[0]);
+        const dialog = await screen.findByRole('dialog');
+        await waitFor(() => expect(symbols(dialog)).toContain('Publisher · Review the build · Idle'));
+        pick(dialog, 'reviewed');
+        await waitFor(() => expect(sides(dialog, 'reviewed', false)[1]).toBe(`WitnessedReviewed at ${seen}. Tester approved example/widget at 0123456789ab.`));
+        expect(stepRow(dialog, 'reviewed').textContent).not.toContain('Publisher');
+      });
+
+      it('labels an earlier answer it may not open by what the step records for the same thing, and names no kind where nothing records one', async () => {
+        const hidden = { declaration: { access: 'withheld' as const }, observation: { access: 'withheld' as const }, current: false, atVersion: 0 };
+        const { dialog } = await planned(planOf([], [planStep('reviewed', { status: 'done', witness: witness({ state: 'contradicted', results: [
+          result({ state: 'contradicted' }), result({ id: 'tool', authority: 'adapter', state: 'contradicted', asOf: null })] }) })]),
+          { witnesses: async () => ({ rowVersion: 1, hasOlder: false, entries: [
+            // A review, a tool's report and something the step no longer asks for, none of which the reader may open.
+            entry({ ...hidden }), entry({ ...hidden, expectationId: 'tool' }), entry({ ...hidden, expectationId: 'removed' }),
+            entry({ ...hidden, expectationId: 'removed', state: 'contradicted', observation: null }) ] }) });
+        pick(dialog, 'reviewed');
+        await waitFor(() => expect([...stepRow(dialog, 'reviewed').querySelectorAll('.tb-chat-wi-result[data-earlier]')].map(row => row.textContent)).toEqual([
+          'Reviewed. Receipt restricted.', 'Tool reported. Receipt restricted.', 'Evidence matched. Receipt restricted.', 'Evidence says otherwise.']));
+        expect(stepRow(dialog, 'reviewed').querySelector('.tb-chat-wi-earlier')?.textContent).not.toContain('Witnessed');
+      });
+
+      it('keeps receipts read before a gap marked as last read after the item is read again, until their own read answers', async () => {
+        let release!: (page: WorkItemWitnessPage) => void;
+        const later = new Promise<WorkItemWitnessPage>(resolve => { release = resolve; });
+        let asked = 0;
+        const items = [summary(1, { plan: planOf([], [planStep('reviewed', { status: 'done', witness: witness() })]) })];
+        const run = chat(items, { owner: 'agent:lead', names, chain, idleOnTap: true,
+          witnesses: () => (asked += 1) === 1 ? Promise.resolve({ rowVersion: 1, hasOlder: false, entries: [entry(), entry({ current: false, atVersion: 0, state: 'awaiting', observation: null })] }) : later });
+        const [pill] = await pills();
+        await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
+        fireEvent.click(pill);
+        const dialog = await screen.findByRole('dialog');
+        await waitFor(() => expect(evidence(dialog, 'reviewed')).toBe('Reviewed'));
+        const receipt = () => stepRow(dialog, 'reviewed').querySelector<HTMLElement>('.tb-chat-wi-receipt');
+        const earlier = () => stepRow(dialog, 'reviewed').querySelector<HTMLElement>('.tb-chat-wi-earlier');
+        const notes = () => [...stepRow(dialog, 'reviewed').querySelectorAll('.tb-chat-wi-result-note')].map(row => row.textContent);
+        pick(dialog, 'reviewed');
+        await waitFor(() => expect(receipt()?.textContent).toBe(' Tester approved example/widget at 0123456789ab.'));
+        expect([receipt()?.dataset.past, earlier()?.dataset.past, notes()]).toEqual([undefined, undefined, []]);
+        // The connection drops: everything about the evidence is as last read, and no receipt is read while it is.
+        // The read after it decodes a fresh row that says the same, as the Gateway's would.
+        items[0] = { ...items[0] };
+        await run.lose();
+        expect(evidence(dialog, 'reviewed')).toBe('Reviewed, as last read');
+        expect(notes()).toEqual(['As last read. It is being read again.']);
+        // The item is read again and is current. The receipts are asked for again and have not answered: they are still only as last read.
+        await waitFor(() => expect(evidence(dialog, 'reviewed')).toBe('Reviewed'), { timeout: 5_000 });
+        await waitFor(() => expect(asked).toBe(2));
+        expect([receipt()?.dataset.past, earlier()?.dataset.past]).toEqual(['true', 'true']);
+        expect(notes()).toEqual(['Receipts as last read. They are being read again.']);
+        expect(receipt()?.textContent).toBe(' Tester approved example/widget at 0123456789ab.');
+        // Their own read answers: what it says is current.
+        await act(async () => { release({ rowVersion: 1, hasOlder: false, entries: [entry({ observation: { access: 'visible', review: { at: seenAt, verdict: 'reviewed-clean', commits: [commit], by: null } } })] }); });
+        await waitFor(() => expect(receipt()?.textContent).toBe(' A reviewer approved example/widget at 0123456789ab.'));
+        expect([receipt()?.dataset.past, earlier(), notes()]).toEqual([undefined, null, []]);
+      }, 12_000);
+
+      it('says a receipt is restricted when the scoped read withholds it, and says so when the read fails or cannot be understood', async () => {
+        let answer: () => Promise<WorkItemWitnessPage | undefined> = async () => ({ rowVersion: 1, hasOlder: true,
+          entries: [entry({ observation: { access: 'withheld' } }), { unavailable: true }] });
+        const { dialog } = await planned(planOf([], [planStep('reviewed', { status: 'done', witness: witness() }), planStep('other', { status: 'done', witness: witness({ incarnation: 'inc-2' }) })]),
+          { witnesses: () => answer() });
+        pick(dialog, 'reviewed');
+        await waitFor(() => expect(sides(dialog, 'reviewed', false)[1]).toBe(`WitnessedReviewed at ${seen}. Receipt restricted.` +
+          'One receipt could not be read by this version of Chat.Older receipts are not shown.'));
+        answer = async () => { throw new Error('refused'); };
+        pick(dialog, 'other');
+        await waitFor(() => expect(sides(dialog, 'other', false)[1]).toBe(`WitnessedReviewed at ${seen}.The receipts for this step could not be read.`));
+        // A Gateway without the collection: the step reads from the item alone, as it does without receipts, and names no failure.
+        answer = async () => undefined;
+        pick(dialog, 'reviewed');
+        await waitFor(() => expect(sides(dialog, 'reviewed', false)[1]).toBe(`WitnessedReviewed at ${seen}.`));
+      });
+
+      it('reads the open step again when the item is read at a newer version, and drops an answer from an older one', async () => {
+        const pages: WorkItemWitnessPage[] = [{ rowVersion: 1, hasOlder: false, entries: [entry()] }];
+        const items = [summary(1, { plan: planOf([], [planStep('reviewed', { status: 'done', witness: witness() })]) })];
+        const run = chat(items, { owner: 'agent:lead', names, chain, idleOnTap: true, witnesses: async () => pages.shift() });
+        const [pill] = await pills();
+        await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
+        fireEvent.click(pill);
+        const dialog = await screen.findByRole('dialog');
+        await waitFor(() => expect(evidence(dialog, 'reviewed')).toBe('Reviewed'));
+        pick(dialog, 'reviewed');
+        await waitFor(() => expect(sides(dialog, 'reviewed', false)[1]).toBe(`WitnessedReviewed at ${seen}. Tester approved example/widget at 0123456789ab.`));
+        // The reviewer asks for changes while the connection is down: the item and the open step's receipts are both read again.
+        const changed = { state: 'contradicted' as const };
+        items[0] = { ...items[0], rowVersion: 2, plan: planOf([], [planStep('reviewed', { status: 'done',
+          witness: witness({ ...changed, results: [result(changed)] }) })]) };
+        pages.push({ rowVersion: 2, hasOlder: false, entries: [
+          entry({ ...changed, atVersion: 2, observation: { access: 'visible', review: { at: seenAt, verdict: 'changes-requested', commits: [commit], by: { kind: 'agent', relation: 'other', sessionKey: 'agent:b' } } } }),
+          entry({ current: false }) ] });
+        await run.lose();
+        await waitFor(() => expect(sides(dialog, 'reviewed', false)[1]).toBe(`WitnessedReview says otherwise at ${seen}. Tester asked for changes on example/widget at 0123456789ab.` +
+          `EarlierReviewed at ${seen}. Tester approved example/widget at 0123456789ab.`), { timeout: 5_000 });
+        expect(mark(dialog, 'reviewed')).toBe('done');
+        expect(run.counts.witnesses).toBeGreaterThanOrEqual(2);
+      }, 12_000);
     });
 
     it('shows evidence as last read after the connection is lost, until the item is read again', async () => {

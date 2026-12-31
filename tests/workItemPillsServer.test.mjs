@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createChatServer, parseServiceHttpTarget, parseServiceWebSocketTarget } from '../server/chat-server.mjs';
+import { decodeWitnessPage } from '../src/workItemWitness.ts';
 
 const gatewayOrigin = 'https://gateway.example';
 const on = { gatewayOrigin, principalKey: 'example-user', workItemPillsEnabled: true };
@@ -273,6 +274,95 @@ describe('work item pill routes', () => {
       ];
       const steps = await project(unusable.map((value, at) => recorded(`s${at}`, { witness: value })));
       for (const [at, step] of steps.entries()) expect(step.witness, JSON.stringify(unusable[at])).toEqual({ unavailable: true });
+    });
+  });
+
+  describe('a step’s entries in the scoped evidence collection', () => {
+    const commit = { repo: 'github.com/example/widget', commit: '0123456789abcdef0123456789abcdef01234567' };
+    const entry = (more = {}) => ({ stepId: 'review', incarnation: 'inc-1', expectationId: 'review', generation: 1, bindingVersion: 1,
+      atVersion: 42, current: true, state: 'satisfied', reason: null,
+      declaration: { access: 'visible', v: 1, kind: 'review.verdict', mode: 'current',
+        subject: { producerAssignment: 'example-build', target: { commits: [commit] } }, want: { verdict: 'reviewed-clean' } },
+      observation: { access: 'visible', authority: 'review', at: 1800000000000, verdict: 'reviewed-clean',
+        by: { kind: 'agent', relation: 'other', sessionKey: 'agent:reviewer', userId: 'secret' }, assignmentId: 'example-review', commits: [commit], note: 'secret' },
+      manual: { access: 'visible', items: [{ summary: 'secret' }] }, artifacts: { access: 'visible', items: [] }, ...more });
+    const shown = (more = {}) => ({ stepId: 'review', incarnation: 'inc-1', expectationId: 'review', generation: 1, bindingVersion: 1,
+      atVersion: 42, current: true, state: 'satisfied', reason: null,
+      declaration: { access: 'visible', review: { want: 'reviewed-clean', commits: [commit] } },
+      observation: { access: 'visible', review: { at: 1800000000000, verdict: 'reviewed-clean', commits: [commit],
+        by: { kind: 'agent', relation: 'other', sessionKey: 'agent:reviewer' } } }, ...more });
+    const serve = (body, status = 200) => service(() => ({ status, body }), { CHAT_WORK_ITEM_PILLS: '1' });
+    const page = (items, more = {}) => ({ schemaVersion: 1, workItemId: 'wi_1', rowVersion: 42, items, page: { oldestCursor: null, hasMoreBefore: false }, ...more });
+
+    it('makes one read of the one step as the reader, and passes a review’s named fields only', async () => {
+      const withheld = { access: 'withheld' };
+      const chat = await serve(page([
+        entry(),
+        entry({ atVersion: 37, current: false, state: 'awaiting', observation: null }),
+        entry({ observation: withheld, manual: withheld, artifacts: withheld }),
+        // Another kind of evidence keeps its state and nothing of its contents.
+        entry({ declaration: { access: 'visible', v: 1, kind: 'route.build', subject: { secret: 'secret' } },
+          observation: { access: 'visible', authority: 'sentinel', at: 5, build: 'secret' } }),
+      ], { page: { oldestCursor: 'c1', hasMoreBefore: true } }));
+      const read = await chat.get('/__chat/api/pills/witnesses/wi_1?stepId=review');
+      expect(read.status).toBe(200);
+      expect(read.body).toEqual({ rowVersion: 42, hasOlder: true, entries: [
+        shown(),
+        shown({ atVersion: 37, current: false, state: 'awaiting', observation: null }),
+        shown({ observation: withheld }),
+        shown({ declaration: { access: 'visible' }, observation: { access: 'visible' } }),
+      ] });
+      expect(JSON.stringify(read.body)).not.toContain('secret');
+      expect(chat.seen.map((request) => [request.method, request.url])).toEqual([['GET', '/api/work-items/wi_1/witnesses?asUser=example-user&stepId=review']]);
+    });
+
+    it('reads the Gateway’s own example of a fixed review whole: visible, withheld and still waiting', async () => {
+      // The example the Gateway's writer and this reader agreed on, with the fields it adds beyond those Chat names.
+      const example = JSON.parse(await fs.readFile(new URL('./fixtures/witnesses-v1-fixed-review.json', import.meta.url), 'utf8'));
+      const chat = await serve(example);
+      const read = await chat.get('/__chat/api/pills/witnesses/example-work?stepId=ready');
+      const key = { stepId: 'ready', incarnation: 'inc-1', expectationId: 'review', generation: 1, bindingVersion: 1 };
+      const asked = { access: 'visible', review: { want: 'reviewed-clean', commits: [commit] } };
+      expect(read.body).toEqual({ rowVersion: 42, hasOlder: false, entries: [
+        { ...key, atVersion: 42, current: true, state: 'satisfied', reason: null, declaration: asked,
+          observation: { access: 'visible', review: { at: 1800000000000, verdict: 'reviewed-clean', commits: [commit],
+            by: { kind: 'agent', relation: null, sessionKey: 'agent:example:reviewer' } } } },
+        { ...key, atVersion: 38, current: false, state: 'satisfied', reason: null, declaration: asked, observation: { access: 'withheld' } },
+        { ...key, atVersion: 37, current: false, state: 'awaiting', reason: 'no_observation', declaration: asked, observation: null },
+      ] });
+      for (const hidden of ['example-approval', 'earlier-approval', 'example-review', 'example-build', 'opaque-']) expect(JSON.stringify(read.body)).not.toContain(hidden);
+      // The page's own decoder takes every entry of it: none is unavailable.
+      expect(decodeWitnessPage(read.body)).toEqual(read.body);
+    });
+
+    it('passes an entry it cannot read in full as unavailable, and keeps the others', async () => {
+      const unusable = [null, {}, entry({ stepId: '' }), entry({ generation: '1' }), entry({ atVersion: -1 }), entry({ current: 'yes' }),
+        entry({ state: 'passed' }), entry({ reason: 7 }), entry({ declaration: null }), entry({ declaration: { access: 'open' } }),
+        entry({ observation: { access: 'open' } }), entry({ observation: 'withheld' }),
+        entry({ declaration: { access: 'visible', kind: 'review.verdict', subject: { target: { commits: [{ repo: 'github.com/example/widget', commit: 'abc123' }] } }, want: { verdict: 'reviewed-clean' } } }),
+        entry({ declaration: { access: 'visible', kind: 'review.verdict', subject: { target: { commits: [commit] } }, want: { verdict: 'fine' } } }),
+        entry({ observation: { access: 'visible', authority: 'review', at: '5', verdict: 'reviewed-clean', by: null, commits: [commit] } }),
+        entry({ observation: { access: 'visible', authority: 'review', at: 5, verdict: 'lgtm', by: null, commits: [commit] } }),
+        entry({ observation: { access: 'visible', authority: 'review', at: 5, verdict: 'verified', by: { kind: 'robot', relation: null, sessionKey: null }, commits: [commit] } }),
+        entry({ observation: { access: 'visible', authority: 'review', at: 5, verdict: 'verified', by: null, commits: null } })];
+      const chat = await serve(page([entry(), ...unusable]));
+      const { entries } = (await chat.get('/__chat/api/pills/witnesses/wi_1?stepId=review')).body;
+      expect(entries[0]).toEqual(shown());
+      for (const [at, row] of entries.slice(1).entries()) expect(row, JSON.stringify(unusable[at])).toEqual({ unavailable: true });
+    });
+
+    it('refuses a page that is not version 1 or names no item version, and any other query', async () => {
+      for (const body of [page([entry()], { schemaVersion: 2 }), page([entry()], { rowVersion: null }), page(null), {}]) {
+        expect((await (await serve(body)).get('/__chat/api/pills/witnesses/wi_1?stepId=review')).status, JSON.stringify(body)).toBe(502);
+      }
+      const chat = await serve(page([]));
+      for (const suffix of ['witnesses', 'witnesses/wi_1', 'witnesses/wi_1?stepId=', 'witnesses/wi_1?stepId=a&stepId=b', 'witnesses/wi_1?stepId=a&before=c',
+        'witnesses/wi_1/review?stepId=a', 'witnesses/wi_1?expectationId=review']) {
+        expect((await chat.get(`/__chat/api/pills/${suffix}`)).status, suffix).toBe(404);
+      }
+      expect(chat.seen).toEqual([]);
+      // A Gateway without the collection answers 404, which the page takes as no receipts.
+      expect((await (await serve({ error: { code: 'not_found' } }, 404)).get('/__chat/api/pills/witnesses/wi_1?stepId=review')).status).toBe(404);
     });
   });
 
