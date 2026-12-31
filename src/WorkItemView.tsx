@@ -5,7 +5,7 @@ import type {
   AgentLastMessage, AgentNames, ChainStep, WorkItemActivityEvent, WorkItemCard, WorkItemRecord, WorkItemSheetData, WorkItemViewTransport,
 } from './workItemChain';
 import {
-  agentSteps, buildChainGraph, captionLines, connectedNodes, lastClosed, layoutChain, primaryStepAgent, stepLinks, type ChainGraph, type ChainLayout, type ChainNode, type ChainNodeState,
+  agentSteps, buildChainGraph, captionLines, connectedNodes, lastClosed, layoutChain, stepLinks, type ChainGraph, type ChainLayout, type ChainNode, type ChainNodeState,
 } from './workItemGraph';
 import { chainGlyphs, GlyphMark, ViewIcon, viewIcons, type Glyph } from './workItemGlyphs';
 import { foldHiding, planRows, planStepViews, type PlanStepView } from './workItemPlan';
@@ -676,8 +676,8 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     setTracing(false);
     if (openStep === stepId) { setChosenStep(null); return; }
     setChosenStep(stepId);
-    // Focus direct sessions first, falling back to assignment holders in their recorded order.
-    const primary = primaryStepAgent(view.step, graph);
+    // The step's agents light up; the readout takes the primary one, the first recorded with a symbol here.
+    const [primary] = links.get(stepId)!.flatMap(agent => agent.nodes);
     if (primary) setChosenNode(primary);
     reveal.current = `step ${stepId}`;
   };
