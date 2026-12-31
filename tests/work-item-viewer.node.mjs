@@ -1681,17 +1681,23 @@ test('plan shapes: step.sessionKeys and assignmentIds link steps and agents both
 
     // The same session has a later symbol under another parent. The linked assignment
     // selects that symbol so the readout describes the named card.
+    await until(() => [...gw.sockets].some(({ subscriptions }) => [...subscriptions.values()].some(filters =>
+      filters.workItemId === CHAIN && (filters.classes ?? []).some(name => 'assignment.updated'.startsWith(name)))),
+    'the viewer follows assignment changes');
     const cards = gw.cardsByItem.get(CHAIN);
     cards.push({ ...cards[1], id: asg(5), parentAssignmentId: asg(4),
       openedBySession: tester, subject: 'Build the follow-up' });
+    gw.cardChange(CHAIN, asg(5), builder);
+    const builders = viewer.locator('g[data-node][aria-label^="Sample builder ·"]');
+    await until(async () => await builders.count() === 2, 'the builder appears under two parents');
     gw.update(CHAIN, () => ({ plan: { ...orderedPlan(), steps: [
       step('outline', 'Draft the outline', 'done', { assignmentIds: [asg(2)] }),
       step('build', 'Build the feature', 'pending', { sessionKeys: [builder], assignmentIds: [asg(5)] }),
       step('checks', 'Run the checks', 'pending', { sessionKeys: [tester], assignmentIds: [asg(4)] }),
       step('ship', 'Ship the feature', 'pending', { sessionKeys: [], assignmentIds: [] }),
     ] } }));
-    const builders = viewer.locator('g[data-node][aria-label^="Sample builder ·"]');
-    await until(async () => await builders.count() === 2, 'the builder appears under two parents');
+    await until(async () => await rowOf(viewer, 'outline').locator('.tb-chat-wi-names').textContent() === 'Sample builder',
+      'the assignment-linked plan is read');
     await rowOf(viewer, 'build').locator('button').click();
     assert.equal(await builders.first().getAttribute('data-primary'), null, 'the unlinked card does not supply the readout');
     assert.equal(await builders.nth(1).getAttribute('data-primary'), 'true', 'the named assignment selects its holder symbol');
