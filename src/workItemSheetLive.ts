@@ -57,6 +57,10 @@ export interface WorkItemSheetLiveOptions {
   readonly names: AgentNames;
   /** The item read for a notice; the strip uses it instead of reading again. */
   readonly onItem: (summary: WorkItemSummary, seen: number) => void;
+  /** A read for a notice answered with the item, whether or not it was newer than the one shown. */
+  readonly onItemRead?: () => void;
+  /** A read for a notice of this item failed: a change is known that could not be read. */
+  readonly onItemUnread?: () => void;
   /** The item's own read says the reader can no longer see it. */
   readonly onUnavailable?: () => void;
   /** How many item notices the strip has counted, so a read only clears what it saw. */
@@ -106,7 +110,9 @@ interface Read<T> {
  * newer was accepted. The 30-second cycle reuses facts kept by scoped notices
  * after detecting Gateway support. A reconnect repeats the bounded opening read. Nothing is
  * read while the page is hidden, and the dialog never says that something might be
- * out of date: it shows the latest it has read.
+ * out of date: it shows the latest it has read. The one exception is a step's evidence,
+ * which the view marks as last read from a lost connection or a failed read of the item
+ * until the item is read again; `onItemRead` and `onItemUnread` report those reads.
  */
 export class WorkItemSheetLive {
   private readonly listeners = new Set<() => void>();
@@ -467,6 +473,7 @@ export class WorkItemSheetLive {
       seen = this.options.changesSeen();
       return this.options.reads.readItem(id, signal);
     }, summary => {
+      if (summary) this.options.onItemRead?.();
       if (summary && this.newer(`item ${id}`, summary.rowVersion)) {
         this.latestItem = summary;
         this.options.onItem(summary, seen);
@@ -694,6 +701,7 @@ export class WorkItemSheetLive {
       if (!settle()) return;
       this.covered.delete(key);
       if (key.startsWith('assignment ') || key.startsWith('item ')) this.missedMembership = true;
+      if (key === `item ${this.options.id}`) this.options.onItemUnread?.();
     });
   }
 

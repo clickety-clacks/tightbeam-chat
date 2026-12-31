@@ -294,6 +294,38 @@ function planAuthor(session, user, principalKey, process) {
 const PLAN_STEP_STATUSES = new Set(['pending', 'done', 'failed']);
 const PLAN_CONFIRMATION_KINDS = new Set(['attest', 'conditionFact', 'decisionRequest']);
 
+const WITNESS_STATES = new Set(['awaiting', 'satisfied', 'contradicted', 'stale', 'unknown']);
+const WITNESS_MODES = new Set(['occurrence', 'current']);
+const WITNESS_AUTHORITIES = new Set(['runner', 'adapter', 'sentinel', 'artifact', 'review', 'decision']);
+const WITNESS_ACCESS = new Set(['visible', 'withheld', 'unavailable', 'check']);
+const WITNESS_REPORTERS = new Set(['agent', 'human', 'process']);
+const witnessCount = (value) => Number.isSafeInteger(value) && value >= 0;
+const witnessTime = (value) => value === null || witnessCount(value);
+
+// The evidence a step asks for, in version 1 of the Gateway's field: the step's state, when
+// and by what kind of author it was reported, and each result's state, source kind, time and
+// whether its receipt may be opened. Only these named fields reach the browser. A field that
+// is missing or of another type, a value not listed here, or a later version is sent on as
+// unavailable, so the page never shows part of evidence it cannot read in full.
+function pillWitness(value) {
+  const unavailable = { unavailable: true };
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.v !== 1 || !textOrNull(value.incarnation) ||
+      !WITNESS_STATES.has(value.state) || !witnessTime(value.reportedAt) || !Array.isArray(value.results)) return unavailable;
+  const by = value.reportedBy;
+  if (by !== null && !(by && typeof by === 'object' && WITNESS_REPORTERS.has(by.kind) &&
+      (by.relation === 'you' || by.relation === 'other' || by.relation === null))) return unavailable;
+  const results = [];
+  for (const row of value.results) {
+    if (!row || typeof row !== 'object' || !textOrNull(row.id) || !witnessCount(row.generation) || !witnessCount(row.bindingVersion) ||
+        !WITNESS_MODES.has(row.mode) || !WITNESS_AUTHORITIES.has(row.authority) || !WITNESS_STATES.has(row.state) ||
+        !(row.reason === null || typeof row.reason === 'string') || !witnessTime(row.asOf) || !WITNESS_ACCESS.has(row.access)) return unavailable;
+    results.push({ id: row.id, generation: row.generation, bindingVersion: row.bindingVersion, mode: row.mode,
+      authority: row.authority, state: row.state, reason: row.reason, asOf: row.asOf, access: row.access });
+  }
+  return { v: 1, incarnation: value.incarnation, state: value.state, reportedAt: value.reportedAt,
+    reportedBy: by && { kind: by.kind, relation: by.relation }, results };
+}
+
 // The work item's plan, as the plan contract describes it: ordered steps an agent wrote,
 // the current step, each step's done or failed mark and who other than its agent confirmed it.
 // Older Gateways send no plan; an unusable one is left out rather than shown in part.
@@ -319,6 +351,8 @@ function pillPlan(value, principalKey) {
           kind: PLAN_CONFIRMATION_KINDS.has(row.sourceType) ? row.sourceType : null, at: numberOrNull(row.confirmedAt), summary: textOrNull(row.summary),
           ...planAuthor(row.confirmedBySession, row.confirmedByUser, principalKey, row.confirmedByProcess),
         })),
+      // Only a step that says what would prove it carries evidence. Gateways without the field send none.
+      ...(step.witness === undefined ? {} : { witness: pillWitness(step.witness) }),
     });
   }
   const author = planAuthor(value.updatedBySession, value.updatedByUser, principalKey);

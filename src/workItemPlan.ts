@@ -1,9 +1,12 @@
-import type { WorkItemPlan, WorkItemPlanConfirmation, WorkItemPlanStep } from './types';
+import type { WorkItemPlan, WorkItemPlanConfirmation, WorkItemPlanStep, WorkItemStepWitness, WorkItemWitnessUnavailable } from './types';
 
 /**
  * One mark per step. Not started: a dashed ring. In progress: a filled disc, on every step
  * the plan records as in progress. Marked done by its agent: a plain tick. Marked done and confirmed by someone else: the tick in a
  * green seal. A failed step keeps the plain tick and says what failed under its name.
+ *
+ * A step that says what would prove it is sealed only while it is marked done and the Gateway
+ * says all of that evidence is satisfied. Its confirmations never seal it.
  */
 export type PlanStepMark = 'todo' | 'now' | 'done' | 'sealed';
 
@@ -15,8 +18,10 @@ export interface PlanStepView {
   readonly current: boolean;
   /** What failed, for a failed step; shown in red under its name. */
   readonly failure: string | null;
-  /** The Gateway's confirmations of a done step; any one seals it. */
+  /** The Gateway's confirmations of a done step; any one seals it. None on a step that asks for evidence. */
   readonly confirmations: readonly WorkItemPlanConfirmation[];
+  /** The evidence for a step that asks for it, apart from its report; absent on any other step. */
+  readonly witness?: WorkItemStepWitness | WorkItemWitnessUnavailable;
 }
 
 export type PlanRow =
@@ -37,11 +42,14 @@ export function planStepViews(plan: WorkItemPlan): readonly PlanStepView[] {
     const current = plan.currentStepIds.includes(step.id);
     // The Gateway projects only confirmations that qualify: an agent's own note, file, verdict
     // or fact on its own step is never among them. Any one earns a done step its seal.
-    const confirmations = step.status === 'done' ? step.confirmations : [];
+    const { witness } = step;
+    const confirmations = step.status === 'done' && !witness ? step.confirmations : [];
+    // Evidence that cannot be read, or that is anything but satisfied, never seals a step.
+    const sealed = witness ? !('unavailable' in witness) && witness.state === 'satisfied' : confirmations.length > 0;
     const mark: PlanStepMark = step.status === 'failed' ? 'done'
-      : step.status === 'done' ? (confirmations.length ? 'sealed' : 'done')
+      : step.status === 'done' ? (sealed ? 'sealed' : 'done')
       : current ? 'now' : 'todo';
-    return { step, n: index + 1, mark, current, confirmations,
+    return { step, n: index + 1, mark, current, confirmations, ...(witness ? { witness } : {}),
       failure: step.status === 'failed' ? step.failureReason?.trim() || 'Failed' : null };
   });
 }

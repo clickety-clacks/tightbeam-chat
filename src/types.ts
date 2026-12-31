@@ -191,6 +191,52 @@ export interface WorkItemPlanConfirmation extends WorkItemPlanAuthor {
   readonly summary: string | null;
 }
 
+/** What the evidence for a step, or for one thing it asks for, says now. */
+export type WorkItemWitnessState = 'awaiting' | 'satisfied' | 'contradicted' | 'stale' | 'unknown';
+
+/** The kind of source behind a result; a review or decision is a judgment, the rest are measurements or reports. */
+export type WorkItemWitnessAuthority = 'runner' | 'adapter' | 'sentinel' | 'artifact' | 'review' | 'decision';
+
+/** One thing a step asks evidence for, and what the Gateway has for it. */
+export interface WorkItemWitnessResult {
+  readonly id: string;
+  readonly generation: number;
+  readonly bindingVersion: number;
+  /** Whether it asks that something happened once, or that something is true now. */
+  readonly mode: 'occurrence' | 'current';
+  readonly authority: WorkItemWitnessAuthority;
+  readonly state: WorkItemWitnessState;
+  /** Why the state is what it is, in the Gateway's word, when it gives one. */
+  readonly reason: string | null;
+  /** When the deciding observation was made. */
+  readonly asOf: number | null;
+  /** Whether the reader may open the receipt: `check` leaves that to the scoped read. */
+  readonly access: 'visible' | 'withheld' | 'unavailable' | 'check';
+}
+
+/** Who reported a step, without naming anyone. */
+export interface WorkItemWitnessReporter {
+  readonly kind: 'agent' | 'human' | 'process';
+  readonly relation: 'you' | 'other' | null;
+}
+
+/**
+ * The evidence the Gateway holds for a step that says what would prove it, kept apart from
+ * the step's own report. The step is satisfied only when every result is.
+ */
+export interface WorkItemStepWitness {
+  readonly v: 1;
+  readonly incarnation: string;
+  readonly state: WorkItemWitnessState;
+  /** When the step was last reported, which plan edits and evidence never move. */
+  readonly reportedAt: number | null;
+  readonly reportedBy: WorkItemWitnessReporter | null;
+  readonly results: readonly WorkItemWitnessResult[];
+}
+
+/** The step has evidence this Chat cannot read: a newer version, or a shape it does not know. It proves nothing. */
+export interface WorkItemWitnessUnavailable { readonly unavailable: true }
+
 export interface WorkItemPlanStep {
   /** Stable within the item, independent of order and title. */
   readonly id: string;
@@ -207,6 +253,8 @@ export interface WorkItemPlanStep {
   /** The assignments the Gateway records with the step, primary first. Empty when it records none. */
   readonly assignmentIds: readonly string[];
   readonly confirmations: readonly WorkItemPlanConfirmation[];
+  /** Present only on a step that says what would prove it. Absent on other steps and on Gateways without it. */
+  readonly witness?: WorkItemStepWitness | WorkItemWitnessUnavailable;
 }
 
 export interface WorkItemPlan {

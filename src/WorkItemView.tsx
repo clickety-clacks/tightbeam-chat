@@ -11,7 +11,8 @@ import { chainGlyphs, GlyphMark, ViewIcon, viewIcons, type Glyph } from './workI
 import { foldHiding, planRows, planStepViews, type PlanStepView } from './workItemPlan';
 import type { WorkItemPillState } from './workItemPills';
 import { agoText, clockText, untilText } from './workItemTime';
-import type { WorkItemPlan, WorkItemPlanConfirmation, WorkItemSummary } from './types';
+import type { WorkItemPlan, WorkItemPlanConfirmation, WorkItemStepWitness, WorkItemSummary, WorkItemWitnessResult } from './types';
+import { witnessAccessWords, witnessReasonWords, witnessResultWords, witnessWords } from './workItemWitness';
 import './workItemView.css';
 
 const plain = (value: string): string => formatVisibleIds(stripProvenanceMarkup(value)).replace(/\s+/g, ' ').trim();
@@ -41,6 +42,13 @@ export interface WorkItemViewProps {
   readonly transport: Partial<WorkItemViewTransport>;
   /** A plan step to open the view at. */
   readonly focusStep?: string;
+  /**
+   * The connection was lost, a notice was missed or a later read failed, and the item has not
+   * been read again: evidence, and every seal it earns, is shown as last read, not as it stands now.
+   */
+  readonly evidencePast?: boolean;
+  /** Whether the item will be read again on its own. Where it will not, the view does not say that it is. */
+  readonly evidenceReread?: boolean;
   /** The item's short ID as its own control: the link to its page, or Copy ID on that page. */
   readonly idControl?: ReactNode;
   /** The full ID as the same control, for the record. */
@@ -100,8 +108,8 @@ const MARK_WORDS: Readonly<Record<StepMark, string>> = {
   sealed: 'Done and independently confirmed', done: 'Marked done', failed: 'Failed', now: 'In progress', todo: 'Not started',
 };
 
-function Marker({ mark, folded = false }: { readonly mark: StepMark; readonly folded?: boolean }) {
-  return <span className="tb-chat-wi-marker" data-mark={mark} data-folded={folded || undefined} role="img" aria-label={MARK_WORDS[mark]} title={MARK_WORDS[mark]}>
+function Marker({ mark, folded = false, words = MARK_WORDS[mark] }: { readonly mark: StepMark; readonly folded?: boolean; readonly words?: string }) {
+  return <span className="tb-chat-wi-marker" data-mark={mark} data-folded={folded || undefined} role="img" aria-label={words} title={words}>
     {mark === 'sealed' ? <svg className="tb-chat-wi-seal" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d={SEAL} /><path d="m7.6 12.4 3 3 5.8-6.2" /></svg>
       : mark === 'todo' ? null : <ViewIcon name={mark} />}
   </span>;
@@ -114,6 +122,13 @@ function confirmer(row: WorkItemPlanConfirmation, name: (key: string) => string 
   if (row.byPerson) return row.kind === 'decisionRequest' ? 'a person’s reply' : 'another person';
   if (row.byProcess) return 'an automated check';
   return undefined;
+}
+
+/** Who reported a step that asks for evidence, without a name; undefined when the Gateway keeps who private. */
+function reporter(witness: WorkItemStepWitness): string | undefined {
+  const by = witness.reportedBy;
+  if (!by) return undefined;
+  return by.relation === 'you' ? 'You' : by.kind === 'agent' ? 'The agent' : by.kind === 'human' ? 'Someone' : 'An automated process';
 }
 
 /** Each symbol's words: its name, the line under it, and what the readout says of it. */
@@ -356,8 +371,9 @@ function traceText(graph: ChainGraph, words: ChainWords, now: number): Text {
 }
 
 /** The one line under the title: where the work stands, from its records. */
-function summaryLine({ status, shown, stateWords, item, views, graph, words, data, ending, now }: {
+function summaryLine({ status, shown, stateWords, item, views, graph, words, data, ending, now, evidencePast }: {
   readonly status: WorkItemViewProps['status']; readonly shown: WorkItemPillState; readonly stateWords: string;
+  readonly evidencePast: boolean;
   readonly item?: WorkItemSummary; readonly views: readonly PlanStepView[]; readonly graph: ChainGraph; readonly words: ChainWords;
   readonly data?: WorkItemSheetData; readonly ending?: string | false; readonly now: number;
 }): { readonly lead: string; readonly rest?: string } {
@@ -366,8 +382,10 @@ function summaryLine({ status, shown, stateWords, item, views, graph, words, dat
   if (item && item.state !== 'open') {
     if (shown === 'failed') return { lead: 'Failed.', rest: item.failReason ? sentence(item.failReason) : 'Ended without being done.' };
     if (shown === 'done' && views.length) {
-      return sealed === views.length ? { lead: `${views.length === 1 ? 'The one step was' : `All ${views.length} steps were`} independently confirmed.`, rest: stateWords + '.' }
-        : { lead: `${stateWords}.`, rest: `${sealed} of ${views.length} steps ${sealed === 1 ? 'was' : 'were'} independently confirmed.` };
+      // A count that rests on evidence is no more current than the evidence.
+      const past = evidencePast && views.some(view => view.mark === 'sealed' && view.witness) ? ', as last read' : '';
+      return sealed === views.length ? { lead: `${views.length === 1 ? 'The one step was' : `All ${views.length} steps were`} independently confirmed${past}.`, rest: stateWords + '.' }
+        : { lead: `${stateWords}.`, rest: `${sealed} of ${views.length} steps ${sealed === 1 ? 'was' : 'were'} independently confirmed${past}.` };
     }
     return { lead: `${stateWords}.`, ...(ending && ending !== `${stateWords}.` ? { rest: ending } : {}) };
   }
@@ -501,7 +519,7 @@ function ChainDiagram({ graph, layout, captions, glyphs, words, lit, active, pri
  * step lights the agents recorded with it; selecting an agent marks its steps.
  */
 export function WorkItemView({ id, titleId, item, plan, shown, stateWords, stateIcon, status, data, ending, names, now, transport,
-  focusStep, idControl, fullId, idNotice, onInsert, onRetry, onClose, agentChat, followAgent, onWebLinkClick }: WorkItemViewProps) {
+  focusStep, evidencePast = false, evidenceReread = true, idControl, fullId, idNotice, onInsert, onRetry, onClose, agentChat, followAgent, onWebLinkClick }: WorkItemViewProps) {
   const root = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const diagram = useRef<HTMLDivElement>(null);
@@ -698,8 +716,36 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     const glyph = first ? glyphs.get(first) : signs.get(agent.sessionKey);
     return label && glyph ? [{ key: agent.sessionKey, label, glyph }] : [];
   });
+  /** One thing the step asks evidence for: what the Gateway has, when it saw it, and whether its receipt may be opened. */
+  const resultLine = (row: WorkItemWitnessResult) => {
+    const when = row.asOf === null ? '' : `${row.mode === 'current' && row.authority !== 'review' && row.authority !== 'decision' ? ' as of ' : ' at '}${clockText(row.asOf, now)}`;
+    const more = [witnessReasonWords(row), witnessAccessWords(row)].filter(Boolean).join(' ');
+    return <span key={row.id} className="tb-chat-wi-result" data-state={row.state}>{witnessResultWords(row)}{when}.{more && ` ${more}`}</span>;
+  };
+  /** A step that asks for evidence: what was reported, and beside it what the Gateway holds, each in its own words. */
+  const explainWitnessed = (view: PlanStepView, witness: NonNullable<PlanStepView['witness']>): ReactNode => {
+    const { step } = view;
+    const read = 'unavailable' in witness ? undefined : witness;
+    const by = read && reporter(read);
+    const when = read && read.reportedAt !== null ? ` at ${clockText(read.reportedAt, now)}` : '';
+    const agents = rowAgents(view).map(agent => agent.label);
+    const recorded = agents.length ? ` Recorded with ${flat(joinNames(agents))}.` : '';
+    const marked = (as: string) => `${by ? `${by} marked this step ${as}` : `This step was marked ${as}`}${when}.${recorded}`;
+    const claimed = view.failure !== null ? marked('failed') : step.status === 'done' ? marked('done')
+      : `${view.current ? 'This step is in progress.' : 'Not started.'}${recorded}`;
+    return <span className="tb-chat-wi-explain" data-sides>
+      <span className="tb-chat-wi-side"><span className="tb-chat-wi-side-name">Claimed</span>{claimed}</span>
+      <span className="tb-chat-wi-side" data-past={evidencePast || undefined}><span className="tb-chat-wi-side-name">Witnessed</span>
+        {!read ? <span className="tb-chat-wi-result" data-state="unavailable">Evidence unavailable. This version of Chat cannot read the evidence the Gateway sent for this step, so it shows none of it.</span>
+          : read.results.length ? read.results.map(resultLine)
+            : <span className="tb-chat-wi-result" data-state={read.state}>{witnessWords(read)}.</span>}
+        {evidencePast && <span className="tb-chat-wi-result-note">{evidenceReread ? 'As last read. It is being read again.' : 'As last read. Open this item again to read it now.'}</span>}
+      </span>
+    </span>;
+  };
   const explain = (view: PlanStepView): ReactNode => {
     const { step } = view;
+    if (view.witness) return explainWitnessed(view, view.witness);
     // Who edited the step is the record of an edit. Only an agent recorded with the step is said to be on it.
     const edited = step.updatedByYou || step.updatedBySession !== null || step.updatedByPerson;
     const by = step.updatedByYou ? 'You' : step.updatedBySession ? name(step.updatedBySession) ?? 'The agent' : step.updatedByPerson ? 'Someone' : planBy;
@@ -723,11 +769,16 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     const expanded = openStep === view.step.id;
     const mark: StepMark = view.failure !== null ? 'failed' : view.mark;
     const agents = rowAgents(view);
+    const { witness } = view;
+    // What the report says and what the evidence says, each in its own words, so neither stands for the other.
+    const evidence = witness && `${witnessWords(witness)}${evidencePast ? ', as last read' : ''}`;
+    const evidenceState = !witness ? undefined : 'unavailable' in witness ? 'unavailable' : witness.state;
     return <li key={view.step.id} className="tb-chat-wi-step" data-plan-step={view.step.id} data-mark={mark}
       data-current={view.current || undefined} data-failed={view.failure !== null || undefined} data-run={inRun || undefined}
-      data-selected={expanded || undefined} data-related={(!expanded && related.has(view.step.id)) || undefined}>
+      data-selected={expanded || undefined} data-related={(!expanded && related.has(view.step.id)) || undefined}
+      data-evidence={evidenceState} data-evidence-past={(witness && evidencePast) || undefined}>
       <button type="button" aria-expanded={expanded} onClick={() => pickStep(view)}>
-        <Marker mark={mark} />
+        <Marker mark={mark} words={evidence && `${MARK_WORDS[mark === 'sealed' ? 'done' : mark]}. ${evidence}`} />
         <span className="tb-chat-wi-step-title">{plain(view.step.title) || 'Untitled step'}</span>
         {agents.length > 0 && <span className="tb-chat-wi-sub" title={flat(joinNames(agents.map(agent => agent.label)))}>
           <span className="tb-chat-wi-inline-agents" role="img" aria-label={flat(joinNames(agents.map(agent => agent.label)))}>
@@ -736,12 +787,13 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
         </span>}
         {view.current && <span className="tb-chat-wi-badge">Now</span>}
         {view.failure !== null && <span className="tb-chat-wi-failure">{plain(view.failure)}</span>}
+        {evidence && <span className="tb-chat-wi-evidence" data-state={evidenceState}>{evidence}</span>}
         {expanded && explain(view)}
       </button>
     </li>;
   };
 
-  const summary = summaryLine({ status, shown, stateWords, item, views, graph, words, data, ending, now });
+  const summary = summaryLine({ status, shown, stateWords, item, views, graph, words, data, ending, now, evidencePast });
   const title = item ? plain(item.title) : 'Work item';
   const owner = graph.roots.map(rootId => graph.nodes.get(rootId)!).find(row => row.owner);
   const facts = node && !tracing ? factsFor(node, graph, words, now) : [];
@@ -820,16 +872,18 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
               {rows.flatMap(row => {
                 if (row.kind === 'step') return [stepRow(row.view, false)];
                 const count = row.steps.length;
-                const fold = <li key={`fold-${row.key}`} className="tb-chat-wi-step tb-chat-wi-fold" data-plan-fold={row.key}>
+                // A run whose seals rest on evidence is no more current than that evidence.
+                const past = evidencePast && row.steps.some(view => view.witness);
+                const fold = <li key={`fold-${row.key}`} className="tb-chat-wi-step tb-chat-wi-fold" data-plan-fold={row.key} data-evidence-past={past || undefined}>
                   <button type="button" aria-expanded={row.open}
-                    aria-label={`${count} steps, each marked done and confirmed by someone else. ${row.open ? 'Hide' : 'Show'} these steps.`}
+                    aria-label={`${count} steps, each marked done and ${row.steps.some(view => view.witness) ? `confirmed by someone else or by its evidence${past ? ', as last read' : ''}` : 'confirmed by someone else'}. ${row.open ? 'Hide' : 'Show'} these steps.`}
                     onClick={() => setUnfolded(previous => {
                       const next = new Set(previous);
                       if (row.open) next.delete(row.key); else next.add(row.key);
                       return next;
                     })}>
                     <Marker mark="sealed" folded />
-                    <span className="tb-chat-wi-step-title">{count} confirmed steps<ViewIcon name="chevron" /></span>
+                    <span className="tb-chat-wi-step-title">{count} confirmed steps{past && ', as last read'}<ViewIcon name="chevron" /></span>
                   </button>
                 </li>;
                 return row.open ? [fold, ...row.steps.map(view => stepRow(view, true))] : [fold];
