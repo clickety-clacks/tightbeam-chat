@@ -1,6 +1,6 @@
 import type {
   WorkItemReviewVerdict, WorkItemStepWitness, WorkItemWitnessBlockAccess, WorkItemWitnessCommit, WorkItemWitnessEntry, WorkItemWitnessPage,
-  WorkItemWitnessResult, WorkItemWitnessState, WorkItemWitnessUnavailable,
+  WorkItemWitnessAuthority, WorkItemWitnessResult, WorkItemWitnessState, WorkItemWitnessUnavailable,
 } from './types';
 
 const STATES: ReadonlySet<unknown> = new Set<WorkItemWitnessState>(['awaiting', 'satisfied', 'contradicted', 'stale', 'unknown']);
@@ -106,23 +106,35 @@ export function decodeWitnessPage(value: unknown): WorkItemWitnessPage | undefin
   return Object.freeze({ rowVersion: value.rowVersion, entries: Object.freeze(value.entries.map(entry)), hasOlder: value.hasOlder === true });
 }
 
-const VERDICT_WORDS: Readonly<Record<WorkItemReviewVerdict, string>> = {
-  'reviewed-clean': 'approved', 'changes-requested': 'asked for changes', verified: 'verified', 'verification-failed': 'found it failed verification',
-};
-
-/** What a reviewer's verdict said, to follow who gave it: "approved", "asked for changes". */
-export function reviewVerdictWords(verdict: WorkItemReviewVerdict): string { return VERDICT_WORDS[verdict]; }
+/**
+ * What a reviewer's verdict said of the revisions it names, to follow who gave it: "approved
+ * example/widget at 0123456789ab", "asked for changes on …", "found that … failed verification".
+ * Evidence that is incomplete names no revision, and the words say so.
+ */
+export function reviewVerdictWords(verdict: WorkItemReviewVerdict, revisions: string): string {
+  const none = ', with no revision recorded';
+  switch (verdict) {
+    case 'reviewed-clean': return revisions ? `approved ${revisions}` : `approved${none}`;
+    case 'changes-requested': return revisions ? `asked for changes on ${revisions}` : `asked for changes${none}`;
+    case 'verified': return revisions ? `verified ${revisions}` : `verified${none}`;
+    case 'verification-failed': return revisions ? `found that ${revisions} failed verification` : `found that verification failed${none}`;
+  }
+}
 
 /** An exact revision as a reader can check it: the repository's own name and the commit's first twelve characters. */
 export function commitWords(row: WorkItemWitnessCommit): string {
   return `${row.repo.split('/').slice(-2).join('/')} at ${row.commit.slice(0, 12)}`;
 }
 
-/** One result in a word or two. A review is a judgment and a tool's report is a report; neither is called more. */
-export function witnessResultWords(row: Pick<WorkItemWitnessResult, 'state' | 'authority'>): string {
+/**
+ * One result in a word or two. A review is a judgment and a tool's report is a report; neither
+ * is called more. Where the kind of source is not known, the words name no kind at all.
+ */
+export function witnessResultWords(row: { readonly state: WorkItemWitnessState; readonly authority: WorkItemWitnessAuthority | undefined }): string {
   const review = row.authority === 'review';
   switch (row.state) {
-    case 'satisfied': return review ? 'Reviewed' : row.authority === 'adapter' ? 'Tool reported' : row.authority === 'decision' ? 'Approved' : 'Witnessed';
+    case 'satisfied': return review ? 'Reviewed' : row.authority === 'adapter' ? 'Tool reported' : row.authority === 'decision' ? 'Approved'
+      : row.authority === undefined ? 'Evidence matched' : 'Witnessed';
     case 'awaiting': return 'Waiting for evidence';
     case 'contradicted': return review ? 'Review says otherwise' : 'Evidence says otherwise';
     case 'stale': return review ? 'Changed since review' : 'Changed since this evidence';

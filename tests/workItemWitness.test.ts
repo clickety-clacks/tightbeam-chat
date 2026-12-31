@@ -78,6 +78,9 @@ describe('the words for evidence', () => {
   it('names a judgment, a tool’s report and a measurement each as what it is', () => {
     expect((['review', 'adapter', 'decision', 'runner', 'sentinel', 'artifact'] as const).map(authority => witnessResultWords(row({ authority }))))
       .toEqual(['Reviewed', 'Tool reported', 'Approved', 'Witnessed', 'Witnessed', 'Witnessed']);
+    // Where the kind of source is not known, no kind is named: never a review, a tool report or a measurement.
+    expect((['satisfied', 'awaiting', 'contradicted', 'stale', 'unknown'] as const).map(state => witnessResultWords({ state, authority: undefined })))
+      .toEqual(['Evidence matched', 'Waiting for evidence', 'Evidence says otherwise', 'Changed since this evidence', 'Evidence unknown']);
     expect((['awaiting', 'contradicted', 'stale', 'unknown'] as const).map(state => witnessResultWords(row({ state }))))
       .toEqual(['Waiting for evidence', 'Review says otherwise', 'Changed since review', 'Evidence unknown']);
     expect((['awaiting', 'contradicted', 'stale', 'unknown'] as const).map(state => witnessResultWords(row({ state, authority: 'sentinel' }))))
@@ -154,8 +157,15 @@ describe('a page of one step’s entries in the scoped evidence collection', () 
   });
 
   it('puts a verdict and an exact revision in plain words', () => {
-    expect(['reviewed-clean', 'changes-requested', 'verified', 'verification-failed'].map(verdict => reviewVerdictWords(verdict as never)))
-      .toEqual(['approved', 'asked for changes', 'verified', 'found it failed verification']);
+    const verdicts = ['reviewed-clean', 'changes-requested', 'verified', 'verification-failed'] as const;
+    // Each reads as a sentence after who gave it, with the revision it was given on.
+    expect(verdicts.map(verdict => reviewVerdictWords(verdict, 'example/widget at 0123456789ab'))).toEqual([
+      'approved example/widget at 0123456789ab', 'asked for changes on example/widget at 0123456789ab',
+      'verified example/widget at 0123456789ab', 'found that example/widget at 0123456789ab failed verification']);
+    // Evidence that is incomplete names no revision.
+    expect(verdicts.map(verdict => reviewVerdictWords(verdict, ''))).toEqual([
+      'approved, with no revision recorded', 'asked for changes, with no revision recorded',
+      'verified, with no revision recorded', 'found that verification failed, with no revision recorded']);
     expect(commitWords(commit)).toBe('example/widget at 0123456789ab');
     expect(commitWords({ repo: 'widget', commit: commit.commit })).toBe('widget at 0123456789ab');
   });

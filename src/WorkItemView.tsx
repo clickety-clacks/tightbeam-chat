@@ -529,7 +529,9 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
   const [recordOpen, setRecordOpen] = useState(false);
   const [recordRead, setRecordRead] = useState<RecordRead>({});
   /** The open step's entries, for the item and reader they were read for: none while they are read, a null page when they could not be. */
-  const [receiptRead, setReceipts] = useState<{ readonly item: string; readonly from: unknown; readonly step: string; readonly page: WorkItemWitnessPage | null }>();
+  const [receiptRead, setReceipts] = useState<{ readonly item: string; readonly from: unknown; readonly step: string; readonly page: WorkItemWitnessPage | null;
+    /** Read before changes may have gone unheard, and not read again since. */
+    readonly past?: boolean }>();
   const receipts = receiptRead?.item === id && receiptRead.from === transport ? receiptRead : undefined;
   const [chosenNode, setChosenNode] = useState<string | null>(null);
   const [chosenStep, setChosenStep] = useState<string | null>(focusStep ?? null);
@@ -633,6 +635,13 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     }, () => settle(null));
     return () => controller.abort();
   }, [id, receiptStep, itemVersion, evidencePast, transport]);
+
+  // The item being read again after a gap says nothing of receipts read before it: they stay
+  // marked as last read until their own read answers.
+  useEffect(() => {
+    if (evidencePast) setReceipts(shown => shown && shown.page && !shown.past ? { ...shown, past: true } : shown);
+  }, [evidencePast]);
+  const receiptsPast = receipts?.past === true && !evidencePast;
 
   // A review is named by whoever gave the verdict, as the receipt records it: never by whoever
   // holds the review's assignment now. That agent may hold none of the item's cards, so its
@@ -772,8 +781,10 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     const when = row.asOf === null ? '' : `${row.mode === 'current' && row.authority !== 'review' && row.authority !== 'decision' ? ' as of ' : ' at '}${clockText(row.asOf, now)}`;
     // The scoped read decides what the result left open; the result's own word stands until then.
     const detail = receipt ? reviewLine(receipt).trim() : '';
-    const more = [witnessReasonWords(row), detail || witnessAccessWords(row)].filter(Boolean).join(' ');
-    return <span key={row.id} className="tb-chat-wi-result" data-state={row.state}>{witnessResultWords(row)}{when}.{more && ` ${more}`}</span>;
+    const reason = witnessReasonWords(row);
+    const access = detail ? '' : witnessAccessWords(row);
+    return <span key={row.id} className="tb-chat-wi-result" data-state={row.state}>{witnessResultWords(row)}{when}.{reason && ` ${reason}`}{access && ` ${access}`}
+      {detail && <span className="tb-chat-wi-receipt" data-past={receiptsPast || undefined}> {detail}</span>}</span>;
   };
   /** The verdict behind an entry, where the reader may see it: who gave it, on which exact revisions. */
   const reviewLine = (row: WorkItemWitnessEntry) => {
@@ -785,14 +796,15 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     // The Gateway says whether the reviewer is the reader or someone else only where it knows.
     const who = !by ? 'A reviewer' : by.relation === 'you' ? 'You' : (by.sessionKey && name(by.sessionKey)) ||
       (by.kind === 'agent' ? (by.relation ? 'Another agent' : 'An agent') : by.kind === 'human' ? (by.relation ? 'Another person' : 'A person') : 'An automated check');
-    // Evidence that is incomplete names no revision.
-    const revisions = review.commits.length ? ` ${flat(joinNames(review.commits.map(commitWords)))}` : ', with no revision recorded';
-    return ` ${who} ${reviewVerdictWords(review.verdict)}${revisions}.`;
+    return ` ${who} ${reviewVerdictWords(review.verdict, flat(joinNames(review.commits.map(commitWords))))}.`;
   };
   /** One answer that stood before the current one, dated where the reader may see what decided it. */
-  const earlierLine = (row: WorkItemWitnessEntry, at: number) => {
+  const earlierLine = (witness: WorkItemStepWitness) => (row: WorkItemWitnessEntry, at: number) => {
     const when = row.observation?.review ? ` at ${clockText(row.observation.review.at, now)}` : '';
-    const authority = row.observation?.review || row.declaration.review ? 'review' : 'sentinel';
+    // The kind of source is what a visible block shows, or what the step records for the same thing it asks for.
+    // Where neither says, the words name no kind: a review the reader may not see is never called a measurement.
+    const authority = row.observation?.review || row.declaration.review ? 'review' as const
+      : witness.results.find(result => result.id === row.expectationId)?.authority;
     return <span key={at} className="tb-chat-wi-result" data-earlier>{witnessResultWords({ state: row.state, authority })}{when}.{reviewLine(row)}</span>;
   };
   /** The open step's entries from the scoped collection: the review behind each result, then what stood before. */
@@ -804,9 +816,10 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     const unread = receipts.page.entries.length - entries.length;
     const earlier = entries.filter(row => !row.current);
     return <>
-      {earlier.length > 0 && <span className="tb-chat-wi-earlier"><span className="tb-chat-wi-side-name">Earlier</span>{earlier.map(earlierLine)}</span>}
+      {earlier.length > 0 && <span className="tb-chat-wi-earlier" data-past={receiptsPast || undefined}><span className="tb-chat-wi-side-name">Earlier</span>{earlier.map(earlierLine(witness))}</span>}
       {unread > 0 && <span className="tb-chat-wi-result-note">{unread === 1 ? 'One receipt' : `${unread} receipts`} could not be read by this version of Chat.</span>}
       {receipts.page.hasOlder && <span className="tb-chat-wi-result-note">Older receipts are not shown.</span>}
+      {receiptsPast && <span className="tb-chat-wi-result-note">Receipts as last read. They are being read again.</span>}
     </>;
   };
   /** The entry that stands now for one result, when it has been read for this step. */
