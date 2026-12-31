@@ -307,6 +307,24 @@ export function stepAgents(step: Pick<WorkItemPlanStep, 'sessionKeys' | 'assignm
   return stepLinks(step, graph).flatMap(agent => agent.nodes);
 }
 
+/**
+ * The step's primary symbol: the first session that resolves here, then the holder of
+ * the first assignment that resolves here. Assignment links can narrow the highlighted
+ * symbols of a session, but do not override an explicit session's focus.
+ */
+export function primaryStepAgent(step: Pick<WorkItemPlanStep, 'sessionKeys' | 'assignmentIds'>, graph: ChainGraph): string | undefined {
+  const agents = graph.order.map(id => graph.nodes.get(id)!).filter(node => node.kind === 'agent');
+  for (const sessionKey of step.sessionKeys) {
+    const node = agents.find(agent => agent.sessionKey === sessionKey);
+    if (node) return node.id;
+  }
+  for (const assignmentId of step.assignmentIds) {
+    const node = agents.find(agent => agent.cards.some(card => card.id === assignmentId));
+    if (node) return node.id;
+  }
+  return undefined;
+}
+
 /** The plan steps an agent is recorded with. */
 export function agentSteps(plan: WorkItemPlan | undefined, graph: ChainGraph, id: string): readonly string[] {
   const node = graph.nodes.get(id);
