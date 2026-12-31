@@ -409,6 +409,9 @@ function decodeWorkItemPlan(value: unknown): { readonly plan: WorkItemPlan } | u
   if (value === undefined || value === null) return undefined;
   const text = (input: unknown): string | null => typeof input === 'string' && input ? input : null;
   const time = (input: unknown): number | null => typeof input === 'number' && Number.isFinite(input) ? input : null;
+  /** Each named once, in the order sent. */
+  const list = (input: unknown): readonly string[] => Object.freeze([...new Set(Array.isArray(input)
+    ? input.filter((entry): entry is string => typeof entry === 'string' && entry !== '') : [])]);
   const author = (input: Record<string, unknown>, prefix: 'by' | 'updatedBy') => ({
     [`${prefix}Session`]: text(input[`${prefix}Session`]),
     [`${prefix}You`]: input[`${prefix}You`] === true,
@@ -423,6 +426,7 @@ function decodeWorkItemPlan(value: unknown): { readonly plan: WorkItemPlan } | u
       return Object.freeze({ id: requiredString(step, 'id'), title: typeof step.title === 'string' ? step.title : '',
         status, failureReason: text(step.failureReason), updatedAt: time(step.updatedAt),
         ...author(step, 'updatedBy') as Pick<WorkItemPlanStep, 'updatedBySession' | 'updatedByYou' | 'updatedByPerson'>,
+        sessionKeys: list(step.sessionKeys), assignmentIds: list(step.assignmentIds),
         confirmations: Object.freeze((Array.isArray(step.confirmations) ? step.confirmations : []).flatMap((entry) => {
           if (!entry || typeof entry !== 'object') return [];
           const confirmation = entry as Record<string, unknown>;
@@ -433,8 +437,11 @@ function decodeWorkItemPlan(value: unknown): { readonly plan: WorkItemPlan } | u
             ...author(confirmation, 'by') as Pick<WorkItemPlanConfirmation, 'bySession' | 'byYou' | 'byPerson'> })];
         })) });
     });
-    const current = text(row.currentStepId);
-    return { plan: Object.freeze({ currentStepId: current && steps.some((step) => step.id === current) ? current : null,
+    // The list of steps in progress is the record when it is sent, even empty. Without it, the one current step is.
+    const legacy = text(row.currentStepId);
+    const currentStepIds = Object.freeze((Array.isArray(row.currentStepIds) ? list(row.currentStepIds) : legacy ? [legacy] : [])
+      .filter((id) => steps.some((step) => step.id === id)));
+    return { plan: Object.freeze({ currentStepId: currentStepIds[0] ?? null, currentStepIds,
       updatedAt: time(row.updatedAt),
       ...author(row, 'updatedBy') as Pick<WorkItemPlan, 'updatedBySession' | 'updatedByYou' | 'updatedByPerson'>,
       steps: Object.freeze(steps) }) };

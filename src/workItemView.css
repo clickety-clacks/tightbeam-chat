@@ -216,6 +216,15 @@
   text-align: left;
 }
 .tb-chat-wi-steps[data-quiet] .tb-chat-wi-step > button { grid-template-columns: 18px minmax(0, 1fr); }
+/* A plan that records agents with its steps keeps a column for them. */
+.tb-chat-wi-steps[data-agents] { --who: 126px; }
+.tb-chat-wi-steps[data-agents] .tb-chat-wi-step > button { grid-template-columns: 18px minmax(0, 1fr) var(--who) var(--badge); }
+.tb-chat-wi-steps[data-agents][data-quiet] .tb-chat-wi-step > button { grid-template-columns: 18px minmax(0, 1fr) var(--who); }
+.tb-chat-wi-sub { display: flex; grid-column: 3; align-items: center; gap: 5px; color: var(--muted); font-size: .75rem; line-height: 1.3; white-space: nowrap; }
+.tb-chat-wi-inline-agents { display: flex; flex: none; align-items: center; gap: 3px; }
+.tb-chat-wi-sub .tb-chat-wi-glyph { width: 14px; height: 14px; }
+.tb-chat-wi-names { overflow: hidden; text-overflow: ellipsis; }
+.tb-chat-wi-steps[data-agents] .tb-chat-wi-badge { grid-column: 4; }
 .tb-chat-wi-step:not([data-selected]):not([data-related]) > button:hover { background: var(--soft); }
 /* Chosen here: opened and marked. Recorded with the agent chosen below: a quiet tint. */
 .tb-chat-wi-step[data-selected] { background: var(--glow); }
@@ -384,7 +393,9 @@
   .tb-chat-wi-page { --pad: 26px; --inset: 16px; --group: 38px; --hang: 9px; --bleed: 9px; }
   .tb-chat-wi-brief { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 34px; }
   .tb-chat-wi-steps { --badge: 32px; }
+  .tb-chat-wi-steps[data-agents] { --who: 112px; }
   .tb-chat-wi .tb-chat-wi-step > button { column-gap: 8px; }
+  .tb-chat-wi-sub { gap: 4px; font-size: .72rem; }
   .tb-chat-wi-readout, .tb-chat-wi-readout[data-shape] { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 34px; }
   .tb-chat-wi-who { grid-area: 1 / 1; }
   .tb-chat-wi-chatlink { grid-area: 1 / 2; }
@@ -405,7 +416,12 @@
   .tb-chat-wi-lede { margin-top: 5px !important; font-size: .84rem; line-height: 1.42; }
   .tb-chat-wi-record { gap: 12px; margin-top: 13px; }
   .tb-chat-wi-steps { margin-top: 12px; --badge: 31px; }
+  .tb-chat-wi-steps[data-agents] { --who: auto; }
   .tb-chat-wi .tb-chat-wi-step > button { min-height: 36px; padding: 6px var(--bleed); }
+  /* Signatures alone on a phone; the names are read out, and shown when the step is opened. */
+  .tb-chat-wi-sub { justify-content: flex-end; }
+  .tb-chat-wi-names { display: none; }
+  .tb-chat-wi-sub .tb-chat-wi-glyph { width: 16px; height: 16px; }
   .tb-chat-wi h2 { font-size: .9375rem; }
   .tb-chat-wi-chain-head { column-gap: 10px; }
   .tb-chat-wi-route { gap: 13px; }

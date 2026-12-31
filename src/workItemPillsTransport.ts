@@ -68,7 +68,7 @@ const ACTIVITY_TYPES: ReadonlySet<string> = new Set<WorkItemActivityEvent['type'
 function cardLinks(card: Row): WorkItemCardLinks {
   if (!('parentAssignmentId' in card) && !('subject' in card)) return {};
   return { parentId: text(card.parentAssignmentId), reviewsId: text(card.reviewsAssignmentId), openedBy: text(card.openedBySession),
-    subject: text(card.subject), openedAt: number(card.openedAt), closedAt: number(card.closedAt) };
+    subject: text(card.subject), openedAt: number(card.openedAt), closedAt: number(card.closedAt), outcome: text(card.outcome) };
 }
 
 export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfig): WorkItemPillsTransport & WorkItemSheetLiveTransport & WorkItemSearchTransport & WorkItemViewTransport {

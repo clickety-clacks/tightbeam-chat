@@ -8,10 +8,13 @@ import type { WorkItemPlan, WorkItemPlanStep, WorkItemSummary } from './types';
  * it was opened under, or off the card it reviews. The item's delivery owner is the root.
  * A diamond is an event an agent waits for: a timer, a notice, another work item, another
  * agent's answer, or the reader's own answer. A link reads "depends on"; it is resolved,
- * and drawn dashed, once every card at its far end has closed.
+ * and drawn dashed, once every card at its far end has closed. How those cards ended is
+ * kept: a card that was revoked or given up is not finished work.
  */
 export type ChainNodeState = 'working' | 'waiting' | 'you' | 'done' | 'idle' | 'unknown';
 export type ChainEventKind = 'timer' | 'notice' | 'item' | 'answer' | 'you';
+/** How an agent's closed cards ended, from the one that closed last; `closed` when its outcome is not recorded. */
+export type ChainOutcome = 'completed' | 'revoked' | 'surrendered' | 'closed';
 export type ChainQuestion = WorkItemQuestion & { readonly asker: string };
 
 export interface ChainNode {
@@ -23,7 +26,10 @@ export interface ChainNode {
   readonly event?: ChainEventKind;
   /** The item's delivery owner. */
   readonly owner: boolean;
+  /** `done` once every card it held has closed; `outcome` says how. */
   readonly state: ChainNodeState;
+  /** Agents in state `done` only. */
+  readonly outcome?: ChainOutcome;
   /** The cards this symbol stands for; none for an owner that holds no card, and for events. */
   readonly cards: readonly WorkItemCard[];
   /** What was read about it: an agent's activity, first step first; an event's wait and what follows it. */
@@ -42,6 +48,8 @@ export interface ChainEdge {
   readonly from: string;
   readonly to: string;
   readonly resolved: boolean;
+  /** How the far end's cards ended, once it is an agent whose cards have all closed. */
+  readonly outcome?: ChainOutcome;
   readonly review: boolean;
 }
 
@@ -79,6 +87,16 @@ function headState(steps: readonly ChainStep[]): ChainNodeState {
     case 'idle': case 'retired': return 'idle';
     default: return 'unknown';
   }
+}
+
+const OUTCOMES: ReadonlySet<string> = new Set(['completed', 'revoked', 'surrendered']);
+/** Of cards that have closed, the one that closed last. */
+export const lastClosed = (cards: readonly WorkItemCard[]): WorkItemCard =>
+  cards.reduce((latest, card) => (card.closedAt ?? 0) >= (latest.closedAt ?? 0) ? card : latest);
+/** How cards that have all closed ended: as the one that closed last did. */
+function outcomeOf(cards: readonly WorkItemCard[]): ChainOutcome {
+  const last = lastClosed(cards);
+  return last.outcome && OUTCOMES.has(last.outcome) ? last.outcome as ChainOutcome : 'closed';
 }
 
 function eventKind(step: Extract<ChainStep, { kind: 'wait' }>): ChainEventKind {
@@ -147,8 +165,8 @@ export function buildChainGraph({ item, cards, owner, groups, questions = [] }: 
   for (const node of nodes.values()) {
     if (node.kind !== 'agent') continue;
     const held = node.cards.filter(card => card.open);
-    if (!open) node.state = node.cards.length && !held.length ? 'done' : 'unknown';
-    else if (node.cards.length && !held.length) node.state = 'done';
+    if (node.cards.length && !held.length) { node.state = 'done'; node.outcome = outcomeOf(node.cards); }
+    else if (!open) node.state = 'unknown';
     else {
       const group = groups.find(row => row.assignmentId !== undefined && held.some(card => card.id === row.assignmentId)) ??
         groups.find(row => row.holder === node.sessionKey);
@@ -182,7 +200,8 @@ export function buildChainGraph({ item, cards, owner, groups, questions = [] }: 
   roots.forEach(walk);
   const edges = order.flatMap((id): ChainEdge[] => {
     const node = nodes.get(id)!;
-    return node.parent ? [{ from: node.parent, to: id, resolved: !open || node.state === 'done', review: node.review }] : [];
+    return node.parent ? [{ from: node.parent, to: id, resolved: !open || node.state === 'done', review: node.review,
+      ...(node.outcome ? { outcome: node.outcome } : {}) }] : [];
   });
   const path = open ? criticalPath(nodes, roots) : [];
   const lastAgent = [...path].reverse().find(id => nodes.get(id)!.kind === 'agent');
@@ -234,7 +253,9 @@ function criticalPath(nodes: ReadonlyMap<string, ChainNode>, roots: readonly str
     }
     return below[0];
   };
-  const root = roots.find(unresolved);
+  // An owner with no card and nothing under it says nothing of what the work waits on, so any other root comes first.
+  const open = roots.filter(unresolved);
+  const root = open.find(id => nodes.get(id)!.cards.length > 0 || nodes.get(id)!.children.length > 0) ?? open[0];
   if (!root) return [];
   const path = [root];
   for (let next = step(root); next; next = step(next)) path.push(next);
@@ -253,24 +274,44 @@ export function connectedNodes(graph: ChainGraph, ids: readonly string[]): Reado
   return found;
 }
 
+/** An agent the Gateway records with a plan step, and its symbols in the chain; none when it has no card here. */
+export interface StepAgent {
+  readonly sessionKey: string;
+  readonly nodes: readonly string[];
+}
+
 /**
- * The agents a plan step is recorded with: those whose own record confirmed it. The Gateway
- * names no agent as working a step, so who last marked it is not taken for one.
+ * The agents a plan step is recorded with, primary first: the sessions the step names, then
+ * whoever holds the cards it names, each agent once. A card that was not read with this
+ * item names nobody. Who edited or confirmed a step is not recorded with it by that alone.
  */
-export function stepAgents(step: WorkItemPlanStep, graph: ChainGraph): readonly string[] {
-  const sessions = new Set(step.status === 'done' ? step.confirmations.flatMap(row => row.bySession ?? []) : []);
-  return graph.order.filter(id => {
-    const node = graph.nodes.get(id)!;
-    return node.kind === 'agent' && node.sessionKey !== undefined && sessions.has(node.sessionKey);
-  });
+export function stepLinks(step: Pick<WorkItemPlanStep, 'sessionKeys' | 'assignmentIds'>, graph: ChainGraph): readonly StepAgent[] {
+  const agents = graph.order.map(id => graph.nodes.get(id)!).filter(node => node.kind === 'agent' && node.sessionKey !== undefined);
+  // The symbols an agent is linked through: those holding the cards the step names, else every one it has.
+  const carded = new Map<string, string[]>();
+  const order: string[] = [...step.sessionKeys];
+  for (const id of step.assignmentIds) {
+    const node = agents.find(agent => agent.cards.some(card => card.id === id));
+    if (!node) continue;
+    order.push(node.sessionKey!);
+    const symbols = carded.get(node.sessionKey!) ?? [];
+    if (!symbols.includes(node.id)) symbols.push(node.id);
+    carded.set(node.sessionKey!, symbols);
+  }
+  return [...new Set(order)].map(sessionKey => ({ sessionKey,
+    nodes: carded.get(sessionKey) ?? agents.filter(agent => agent.sessionKey === sessionKey).map(agent => agent.id) }));
+}
+
+/** The chain's symbols for a step's agents, primary first. */
+export function stepAgents(step: Pick<WorkItemPlanStep, 'sessionKeys' | 'assignmentIds'>, graph: ChainGraph): readonly string[] {
+  return stepLinks(step, graph).flatMap(agent => agent.nodes);
 }
 
 /** The plan steps an agent is recorded with. */
 export function agentSteps(plan: WorkItemPlan | undefined, graph: ChainGraph, id: string): readonly string[] {
   const node = graph.nodes.get(id);
-  if (!plan || node?.kind !== 'agent') return [];
-  return plan.steps.filter(step => stepAgents(step, graph).some(other => graph.nodes.get(other)!.sessionKey === node.sessionKey))
-    .map(step => step.id);
+  if (!plan || node?.kind !== 'agent' || node.sessionKey === undefined) return [];
+  return plan.steps.filter(step => stepLinks(step, graph).some(agent => agent.sessionKey === node.sessionKey)).map(step => step.id);
 }
 
 export interface ChainLayout {

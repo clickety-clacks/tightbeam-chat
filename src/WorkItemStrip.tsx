@@ -311,6 +311,7 @@ function namedSessions(plan: WorkItemPlan | undefined, data: Pick<WorkItemSheetD
   if (plan?.updatedBySession) keys.add(plan.updatedBySession);
   for (const step of plan?.steps ?? []) {
     if (step.updatedBySession) keys.add(step.updatedBySession);
+    for (const key of step.sessionKeys) keys.add(key);
     for (const row of step.confirmations) if (row.bySession) keys.add(row.bySession);
   }
   if (data?.owner) keys.add(data.owner);
@@ -600,7 +601,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     idNotice={canUseId && copyFeedback?.status === 'unavailable'
       ? <p className="tb-chat-wi-notice" role="status">Select the work item ID to copy it. <code>{id}</code></p> : undefined}
     onInsert={canUseId && onInsert ? () => { if (!onInsert(id)) setCopyFeedback({ status: 'unavailable' }); } : undefined}
-    onRetry={() => setAttempt(value => value + 1)} onClose={onClose} agentChat={agentChat} onWebLinkClick={onWebLinkClick} />;
+    onRetry={() => setAttempt(value => value + 1)} onClose={onClose} agentChat={agentChat} followAgent={live?.follow} onWebLinkClick={onWebLinkClick} />;
   return <div className={`tb-chat-work-items ${standalone ? 'tb-chat-wi-standalone' : 'tb-chat-wi-layer'}`}>{view}</div>;
 }
 

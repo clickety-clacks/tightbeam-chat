@@ -12,6 +12,8 @@ export interface WorkItemCardLinks {
   readonly subject?: string | null;
   readonly openedAt?: number | null;
   readonly closedAt?: number | null;
+  /** How a closed card ended: `completed`, `revoked` or `surrendered`. Null while open, or when it is not recorded. */
+  readonly outcome?: string | null;
 }
 
 export interface WorkItemCard extends WorkItemCardLinks {

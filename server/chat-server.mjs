@@ -310,6 +310,8 @@ function pillPlan(value, principalKey) {
       id, title: step.title, status: PLAN_STEP_STATUSES.has(step.status) ? step.status : 'pending',
       failureReason: textOrNull(step.failureReason), updatedAt: numberOrNull(step.updatedAt),
       updatedBySession: author.bySession, updatedByYou: author.byYou, updatedByPerson: author.byPerson,
+      // The agents and cards the Gateway records with the step, primary first. None on Gateways that record no such links.
+      sessionKeys: [...new Set(textList(step.sessionKeys).filter(Boolean))], assignmentIds: [...new Set(textList(step.assignmentIds).filter(Boolean))],
       confirmations: (Array.isArray(step.confirmations) ? step.confirmations : [])
         // Every confirmation the Gateway sends seals the step, even one whose source is new here.
         .filter((row) => row && typeof row === 'object')
@@ -320,9 +322,13 @@ function pillPlan(value, principalKey) {
     });
   }
   const author = planAuthor(value.updatedBySession, value.updatedByUser, principalKey);
-  const current = textOrNull(value.currentStepId);
+  // Every step in progress, in the Gateway's order; an empty list says none is. A Gateway
+  // that sends no list records at most the one current step.
+  const legacy = textOrNull(value.currentStepId);
+  const currentStepIds = [...new Set(Array.isArray(value.currentStepIds) ? textList(value.currentStepIds) : legacy ? [legacy] : [])]
+    .filter((id) => ids.has(id));
   return {
-    currentStepId: current && ids.has(current) ? current : null, updatedAt: numberOrNull(value.updatedAt),
+    currentStepId: currentStepIds[0] ?? null, currentStepIds, updatedAt: numberOrNull(value.updatedAt),
     updatedBySession: author.bySession, updatedByYou: author.byYou, updatedByPerson: author.byPerson, steps,
   };
 }
@@ -359,6 +365,8 @@ function pillCardLinks(card) {
     parentAssignmentId: textOrNull(card.parentAssignmentId), reviewsAssignmentId: textOrNull(card.reviewsAssignmentId),
     openedBySession: textOrNull(card.openedBySession), subject: textOrNull(card.subject),
     openedAt: numberOrNull(card.openedAt), closedAt: numberOrNull(card.closedAt),
+    // How a closed card ended: completed, revoked or surrendered.
+    outcome: textOrNull(card.outcome),
   };
 }
 
@@ -419,8 +427,12 @@ const WORK_ITEM_PILL_PROJECTIONS = {
       if (!row || row.role !== 'assistant' || row.messageType === 'marker' || typeof row.content !== 'string' ||
           !row.content.trim() || (typeof row.sender === 'string' && row.sender.startsWith('process:'))) continue;
       const time = typeof row.at === 'string' ? Date.parse(row.at) : row.at;
-      return { message: { text: row.content.trim().slice(0, LAST_MESSAGE_CHARS), clipped: row.content.trim().length > LAST_MESSAGE_CHARS,
-        at: numberOrNull(time) } };
+      const said = row.content.trim();
+      let text = said.slice(0, LAST_MESSAGE_CHARS);
+      // A cut never lands inside a tag, so no part of one is shown.
+      const tag = text.lastIndexOf('<');
+      if (said.length > text.length && tag > text.lastIndexOf('>') && text.slice(0, tag).trim()) text = text.slice(0, tag).trimEnd();
+      return { message: { text, clipped: said.length > text.length, at: numberOrNull(time) } };
     }
     return { message: null };
   },

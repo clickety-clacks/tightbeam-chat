@@ -3140,8 +3140,9 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     if (overlayRef.current) return;
     setOpenedDecision(undefined);
     setWorkItemSearch(undefined);
-    // The pill of the open work item is pressed; pressing it again returns to the chat.
-    setOpenedWorkItem(current => current?.id === id && current.trigger === trigger ? undefined : { id, trigger });
+    // The pill of the open work item is pressed; pressing it again returns to the chat, wherever the view was opened from.
+    const pressed = trigger.getAttribute('aria-pressed') === 'true';
+    setOpenedWorkItem(current => current?.id === id && (current.trigger === trigger || pressed) ? undefined : { id, trigger });
   }, []);
   const closeWorkItem = useCallback(() => {
     setOpenedWorkItem(undefined);

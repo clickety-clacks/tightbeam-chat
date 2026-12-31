@@ -5,7 +5,7 @@ import { WorkItemPills } from '../src/workItemPills';
 import { createWorkItemPillsTransport } from '../src/workItemPillsTransport';
 import { AgentNames } from '../src/workItemChain';
 import { clockText } from '../src/workItemTime';
-import { WorkItemSheetLive } from '../src/workItemSheetLive';
+import { MAX_SHEET_SESSIONS, WorkItemSheetLive } from '../src/workItemSheetLive';
 import type { WorkItemSummary } from '../src/types';
 
 const ID = 'wi_00000000-0000-4000-8000-000000000001';
@@ -23,6 +23,9 @@ class Gateway {
   turn: Record<string, unknown> | undefined;
   questions: Record<string, unknown>[] = [];
   cards = new Map<string, Record<string, unknown>>();
+  /** The item's cards as its opening read and each cycle find them, and its delivery owner when it records one. */
+  cardRows: Record<string, unknown>[] = [{ id: 'asg_a', state: 'open', holderKey: 'agent:a' }];
+  owner: string | null = null;
   refused = new Set<string>();
   holdCards: Promise<void> | undefined;
   agentQuestions: Record<string, unknown>[] = [];
@@ -47,11 +50,15 @@ class Gateway {
       if (this.refused.has(path)) return json({ error: { code: 'gateway_refused' } }, 502);
       if (path.startsWith('pills/work-item/')) return json({ item: this.current });
       if (path.startsWith('pills/cards/') && this.holdCards) await this.holdCards;
-      if (path.startsWith('pills/cards/')) return json({ item: this.current, cards: [{ id: 'asg_a', state: 'open', holderKey: 'agent:a' }] });
+      if (path.startsWith('pills/cards/')) return json({ item: this.current, deliveryOwner: this.owner, cards: this.cardRows });
       if (path === 'pills/breathing/assignment/asg_a') {
         return json({ reason: this.breathingReason, holders: ['agent:a'], wake: { wakeId: 'w_a', sessionKey: 'agent:a', dueAt: Date.now() + 3_600_000, createdAt: 1 } });
       }
       if (path === 'pills/breathing/session/agent:a') return json({ reason: 'no_current_path', holders: ['agent:a'] });
+      // A second agent, when a test gives it a card, holds it with no turn running and no wait set.
+      if (path === 'pills/breathing/assignment/asg_b' || path === 'pills/breathing/session/agent:b') {
+        return json({ reason: 'no_current_path', holders: ['agent:b'] });
+      }
       if (this.turn && path === `pills/turn/${this.turn.seq}`) return json({ turn: this.turn });
       if (path.startsWith('pills/wake/w_a')) {
         return json({ wake: { wakeId: 'w_a', sessionKey: 'agent:a', creatorSessionKey: 'agent:a', state: this.waitState, consumer: null,
@@ -69,7 +76,7 @@ class Gateway {
       if (path.startsWith('pills/last-message/') && this.said.has(path.slice('pills/last-message/'.length))) {
         return json({ message: this.said.get(path.slice('pills/last-message/'.length)) });
       }
-      if (path.startsWith('sessions/')) return json({ item: { displayName: path === 'sessions/agent:b' ? 'Agent B' : 'Agent A', state: 'active', rowVersion: 1 } });
+      if (path.startsWith('sessions/')) return json({ item: { displayName: path === 'sessions/agent:b' ? 'Agent B' : path === 'sessions/agent:lead' ? 'Lead' : 'Agent A', state: 'active', rowVersion: 1 } });
       return json({ error: { code: 'not_found' } }, 404);
     },
     openAuthenticatedWorkChanges: async () => {
@@ -95,6 +102,9 @@ class Gateway {
   reads(prefix: string) { return this.log.filter(line => line.startsWith(`GET ${prefix}`)).length; }
   since(mark: number) { return this.log.slice(mark).filter(line => line.startsWith('GET ')); }
 }
+
+/** A card's place in the agent chain and how it ended, as Chat's server sends them for a card that records none. */
+const UNLINKED = { parentAssignmentId: null, reviewsAssignmentId: null, openedBySession: null, subject: null, openedAt: null, closedAt: null, outcome: null };
 
 const pass = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
 /** Advance the clock in small steps until the check passes. */
@@ -317,9 +327,10 @@ describe('the open dialog on a live connection', () => {
       mark = gateway.log.length;
       gateway.raw({ type: 'reload_required', reason: 'backlog_overflow' });
       await pass(1_100);
-      expect(lines(gateway, mark)).toEqual(full);
+      // A turn of the selected agent may have ended in the gap: what it last said is read again, once, with the dialog.
+      expect(lines(gateway, mark)).toEqual([LAST_MESSAGE, ...full]);
       await pass(30_000);
-      expect(lines(gateway, mark)).toEqual([...full, ...full]);
+      expect(lines(gateway, mark)).toEqual([LAST_MESSAGE, ...full, ...full]);
       mark = gateway.log.length;
       gateway.notice(`sheet:${ID}`, 'breathing.changed', scoped, {});
       await pass(30_000);
@@ -589,6 +600,310 @@ describe('the open dialog on a live connection', () => {
     expect(asked()).toEqual([LAST_MESSAGE, 'GET pills/last-message/agent:b']);
   });
 
+  describe('what the selected agent last said', () => {
+    const SAID_B = 'GET pills/last-message/agent:b';
+    const said = (text: string) => ({ text, clipped: false, at: 5_000 });
+    const asked = (gateway: Gateway, mark = 0) => gateway.log.slice(mark).filter(line => line.startsWith('GET pills/last-message/'));
+    const quote = (dialog: HTMLElement) => dialog.querySelector('[data-readout] .tb-chat-wi-quote')?.textContent;
+    const ended = (gateway: Gateway, agent: 'a' | 'b' | 'lead', turnSeq = 99) =>
+      gateway.notice(`sheet-session:agent:${agent}`, 'turn.ended', { turnSeq, sessionKey: `agent:${agent}` });
+    const AGENT_B = 'Agent B · Assignment · Idle';
+    /** Two agents, each holding a card of the item: the readout opens on the first, which waits on a timer. */
+    const two = () => open(gateway => {
+      gateway.cardRows.push({ id: 'asg_b', state: 'open', holderKey: 'agent:b' });
+      gateway.current = item({ holders: ['agent:a', 'agent:b'] });
+      gateway.said.set('agent:a', said('Waiting for the checks.'));
+      gateway.said.set('agent:b', said('Reviewing the first half.'));
+    });
+
+    it('reads it once more when one of that agent’s turns ends, and shows the new text', async () => {
+      const { gateway, dialog } = await open(gateway => { gateway.said.set('agent:a', said('Waiting for the checks.')); });
+      expect(asked(gateway)).toEqual([LAST_MESSAGE]);
+      expect(quote(dialog)).toBe('Waiting for the checks.');
+      // Nothing but the end of one of its turns is a reason to read it again.
+      let mark = gateway.log.length;
+      gateway.said.set('agent:a', said('The checks passed.'));
+      gateway.notice('sheet-session:agent:a', 'turn.started', { turnSeq: 99, sessionKey: 'agent:a' });
+      gateway.notice('sheet-session:agent:a', 'wake.scheduled', { wakeId: 'w_a', sessionKey: 'agent:a' });
+      await pass(5_000);
+      expect(asked(gateway, mark)).toEqual([]);
+      expect(quote(dialog)).toBe('Waiting for the checks.');
+      mark = gateway.log.length;
+      ended(gateway, 'a');
+      await pass(0);
+      expect(asked(gateway, mark)).toEqual([LAST_MESSAGE]);
+      expect(quote(dialog)).toBe('The checks passed.');
+      // Once for that turn: not again as time passes, nor with the view's own 30-second read.
+      await pass(60_000);
+      expect(asked(gateway, mark)).toEqual([LAST_MESSAGE]);
+      // And once more for the next turn that ends.
+      gateway.said.set('agent:a', said('Merged.'));
+      ended(gateway, 'a', 100);
+      await pass(0);
+      expect(asked(gateway, mark)).toEqual([LAST_MESSAGE, LAST_MESSAGE]);
+      expect(quote(dialog)).toBe('Merged.');
+    });
+
+    it('reads it once when the end of one turn comes through both the item’s subscription and the agent’s own', async () => {
+      const { gateway, dialog } = await open(gateway => { gateway.said.set('agent:a', said('Waiting for the checks.')); });
+      const mark = gateway.log.length;
+      gateway.said.set('agent:a', said('The checks passed.'));
+      gateway.turn = { seq: 77, status: 'delivered', workItemId: ID };
+      // One turn of this item's work ended. The Gateway sends the notice once for each subscription it matches.
+      const refs = { workItemId: ID, assignmentId: 'asg_a', sessionKey: 'agent:a', turnSeq: 77 };
+      gateway.notice(`work-item:${ID}`, 'turn.ended', refs, { jobRef: ID });
+      gateway.notice('sheet-session:agent:a', 'turn.ended', refs, { jobRef: ID });
+      await pass(300);
+      expect(quote(dialog)).toBe('The checks passed.');
+      expect(asked(gateway, mark)).toEqual([LAST_MESSAGE]);
+    });
+
+    it('reads nothing when another agent’s turn ends', async () => {
+      const { gateway, dialog } = await two();
+      expect(symbols(dialog)).toEqual([WAITING, TIMER, AGENT_B]);
+      // Both agents are shown, so both are subscribed; only the first is selected.
+      expect(gateway.log.filter(line => line.startsWith('subscribe sheet-session:'))).toEqual(['subscribe sheet-session:agent:a', 'subscribe sheet-session:agent:b']);
+      expect(asked(gateway)).toEqual([LAST_MESSAGE]);
+      const mark = gateway.log.length;
+      gateway.said.set('agent:a', said('Not read: no turn of this agent ended.'));
+      gateway.said.set('agent:b', said('Not read: this agent is not selected.'));
+      ended(gateway, 'b');
+      ended(gateway, 'b', 100);
+      await pass(5_000);
+      expect(asked(gateway, mark)).toEqual([]);
+      expect(quote(dialog)).toBe('Waiting for the checks.');
+    });
+
+    it('stops following an agent when another is selected, and follows that one', async () => {
+      const { gateway, dialog } = await two();
+      select(dialog, AGENT_B);
+      await pass(0);
+      expect(asked(gateway)).toEqual([LAST_MESSAGE, SAID_B]);
+      expect(quote(dialog)).toBe('Reviewing the first half.');
+      let mark = gateway.log.length;
+      gateway.said.set('agent:a', said('Not read: this agent is no longer selected.'));
+      ended(gateway, 'a');
+      await pass(5_000);
+      expect(asked(gateway, mark)).toEqual([]);
+      expect(quote(dialog)).toBe('Reviewing the first half.');
+      gateway.said.set('agent:b', said('Reviewed both halves.'));
+      ended(gateway, 'b');
+      await pass(0);
+      expect(asked(gateway, mark)).toEqual([SAID_B]);
+      expect(quote(dialog)).toBe('Reviewed both halves.');
+      // An event has no chat: selecting it follows nobody.
+      select(dialog, TIMER);
+      await pass(0);
+      mark = gateway.log.length;
+      ended(gateway, 'a');
+      ended(gateway, 'b');
+      await pass(5_000);
+      expect(asked(gateway, mark)).toEqual([]);
+      // Selected again, the first agent is read on selecting it, as any agent is, and followed from then.
+      select(dialog, WAITING);
+      await pass(0);
+      expect(asked(gateway, mark)).toEqual([LAST_MESSAGE]);
+      expect(quote(dialog)).toBe('Not read: this agent is no longer selected.');
+      gateway.said.set('agent:a', said('Back on it.'));
+      ended(gateway, 'a');
+      ended(gateway, 'b');
+      await pass(0);
+      expect(asked(gateway, mark)).toEqual([LAST_MESSAGE, LAST_MESSAGE]);
+      expect(quote(dialog)).toBe('Back on it.');
+    });
+
+    it('subscribes for a selected agent that holds no card, for as long as it is selected', async () => {
+      const { gateway, dialog } = await open(gateway => {
+        gateway.owner = 'agent:lead';
+        gateway.cardRows = [{ id: 'asg_a', state: 'open', holderKey: 'agent:a', ...UNLINKED, openedBySession: 'agent:lead' }];
+        gateway.said.set('agent:lead', said('Handed to Agent A.'));
+      });
+      const OWNER = 'Lead · Delivery owner';
+      expect(symbols(dialog)).toEqual([OWNER, WAITING, TIMER]);
+      const subscriptions = () => gateway.log.filter(line => /^(un)?subscribe sheet-session:/.test(line));
+      expect(subscriptions()).toEqual(['subscribe sheet-session:agent:a']);
+      select(dialog, OWNER);
+      await pass(0);
+      expect(subscriptions()).toEqual(['subscribe sheet-session:agent:a', 'subscribe sheet-session:agent:lead']);
+      // The readout opened on the agent holding the card; the owner is read on selecting it.
+      expect(asked(gateway)).toEqual([LAST_MESSAGE, 'GET pills/last-message/agent:lead']);
+      expect(quote(dialog)).toBe('Handed to Agent A.');
+      const mark = gateway.log.length;
+      gateway.said.set('agent:lead', said('Checked on Agent A.'));
+      ended(gateway, 'lead');
+      await pass(0);
+      expect(asked(gateway, mark)).toEqual(['GET pills/last-message/agent:lead']);
+      expect(quote(dialog)).toBe('Checked on Agent A.');
+      // Selecting another agent gives the subscription up; the agents shown with cards keep theirs.
+      select(dialog, WAITING);
+      await pass(0);
+      expect(subscriptions()).toEqual(['subscribe sheet-session:agent:a', 'subscribe sheet-session:agent:lead', 'unsubscribe sheet-session:agent:lead']);
+    });
+
+    it('reads nothing while the page is hidden, and once when it is shown again', async () => {
+      const { gateway, dialog } = await open(gateway => { gateway.said.set('agent:a', said('Waiting for the checks.')); });
+      const mark = gateway.log.length;
+      const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      try {
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        gateway.said.set('agent:a', said('The checks passed.'));
+        for (let n = 0; n < 3; n += 1) ended(gateway, 'a', 99 + n);
+        await pass(120_000);
+        expect(gateway.since(mark)).toEqual([]);
+        expect(quote(dialog)).toBe('Waiting for the checks.');
+        hidden.mockReturnValue('visible');
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        await pass(0);
+        // Three turns ended while it was hidden: one read, of what the agent last said.
+        expect(asked(gateway, mark)).toEqual([LAST_MESSAGE]);
+        expect(quote(dialog)).toBe('The checks passed.');
+        await pass(60_000);
+        expect(asked(gateway, mark)).toEqual([LAST_MESSAGE]);
+      } finally { hidden.mockRestore(); }
+    });
+
+    it('owes no read to a page shown again when no turn of the selected agent ended while it was hidden', async () => {
+      const { gateway } = await two();
+      const mark = gateway.log.length;
+      const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      try {
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        ended(gateway, 'b');
+        gateway.notice('sheet-session:agent:a', 'turn.started', { turnSeq: 99, sessionKey: 'agent:a' });
+        await pass(5_000);
+        hidden.mockReturnValue('visible');
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        await pass(60_000);
+        expect(asked(gateway, mark)).toEqual([]);
+      } finally { hidden.mockRestore(); }
+    });
+
+    it('reads it once more after a lost connection is back, and nothing for it once the view is closed', async () => {
+      const { gateway, dialog, closeDialog } = await open(gateway => { gateway.said.set('agent:a', said('Waiting for the checks.')); });
+      let mark = gateway.log.length;
+      gateway.said.set('agent:a', said('Said during the gap.'));
+      gateway.drop();
+      await pass(0);
+      expect(asked(gateway, mark)).toEqual([]);
+      await pass(1_100);
+      expect(gateway.connections).toBe(2);
+      expect(asked(gateway, mark)).toEqual([LAST_MESSAGE]);
+      expect(quote(dialog)).toBe('Said during the gap.');
+      await pass(60_000);
+      expect(asked(gateway, mark)).toEqual([LAST_MESSAGE]);
+      act(closeDialog);
+      mark = gateway.log.length;
+      ended(gateway, 'a');
+      await pass(60_000);
+      expect(gateway.since(mark)).toEqual([]);
+    });
+
+    describe('followed through the dialog’s own subscriptions', () => {
+      const holders = (count: number) => Array.from({ length: count }, (_, n) => `agent:${n + 1}`);
+      function live(count: number) {
+        const gateway = new Gateway();
+        const sheet = new WorkItemSheetLive({ id: ID, reads: gateway.transport, names: new AgentNames(), onItem: () => {},
+          changesSeen: () => 0, onRead: () => {} });
+        sheet.setBase({ item: item(), questions: [], moreHolders: 0, reads: 0,
+          groups: holders(count).map(holder => ({ agent: holder, holder, steps: [] })) });
+        return sheet;
+      }
+      const turnEnded = (sessionKey: string, via: 'session' | 'refs', turnSeq = 9) => via === 'session'
+        ? { className: 'turn.ended', refs: { turnSeq }, via: 'session', session: sessionKey } as const
+        : { className: 'turn.ended', refs: { turnSeq, sessionKey, workItemId: ID }, via: 'pill' } as const;
+
+      it('adds the selected agent to the agents subscribed for, within the most a dialog follows', () => {
+        const sheet = live(2);
+        const changed = vi.fn();
+        sheet.subscribe(changed);
+        expect(sheet.sessions()).toEqual(['agent:1', 'agent:2']);
+        // One already shown changes nothing; one that is not joins them.
+        const stopShown = sheet.follow('agent:2', () => {});
+        expect(sheet.sessions()).toEqual(['agent:1', 'agent:2']);
+        const stop = sheet.follow('agent:owner', () => {});
+        expect(sheet.sessions()).toEqual(['agent:1', 'agent:2', 'agent:owner']);
+        expect(changed).toHaveBeenCalledTimes(2);
+        // The earlier selection's stop no longer stops anything: the later one is what is followed.
+        stopShown();
+        expect(sheet.sessions()).toEqual(['agent:1', 'agent:2', 'agent:owner']);
+        expect(changed).toHaveBeenCalledTimes(2);
+        stop();
+        expect(sheet.sessions()).toEqual(['agent:1', 'agent:2']);
+        expect(changed).toHaveBeenCalledTimes(3);
+        sheet.dispose();
+
+        // With as many agents shown as a dialog follows, or more, the selected one takes the last place.
+        for (const count of [MAX_SHEET_SESSIONS, MAX_SHEET_SESSIONS + 2]) {
+          const full = live(count);
+          const shown = holders(MAX_SHEET_SESSIONS);
+          expect(full.sessions()).toEqual(shown);
+          const stopOther = full.follow('agent:owner', () => {});
+          expect(full.sessions()).toEqual([...shown.slice(0, -1), 'agent:owner']);
+          expect(full.sessions()).toHaveLength(MAX_SHEET_SESSIONS);
+          stopOther();
+          expect(full.sessions()).toEqual(shown);
+          full.follow('agent:3', () => {});
+          expect(full.sessions()).toEqual(shown);
+          full.dispose();
+        }
+      });
+
+      it('hears a turn of the followed agent end, by the subscription it came through or by the session it names', () => {
+        const sheet = live(2);
+        const heard = vi.fn();
+        const stop = sheet.follow('agent:1', heard);
+        sheet.receive(turnEnded('agent:1', 'session'));
+        expect(heard).toHaveBeenCalledTimes(1);
+        // The same turn's end, come again by the other route, is the one already heard.
+        sheet.receive(turnEnded('agent:1', 'refs'));
+        expect(heard).toHaveBeenCalledTimes(1);
+        sheet.receive(turnEnded('agent:1', 'refs', 10));
+        expect(heard).toHaveBeenCalledTimes(2);
+        // Another agent's turn, by either route; a turn starting; and a notice of another kind.
+        sheet.receive(turnEnded('agent:2', 'session'));
+        sheet.receive(turnEnded('agent:2', 'refs'));
+        sheet.receive({ className: 'turn.started', refs: { turnSeq: 10 }, via: 'session', session: 'agent:1' });
+        sheet.receive({ className: 'wake.scheduled', refs: { wakeId: 'w_a', sessionKey: 'agent:1' }, via: 'session', session: 'agent:1' });
+        // The subscription it came through says whose turn it is, over a session the notice names.
+        sheet.receive({ className: 'turn.ended', refs: { turnSeq: 11, sessionKey: 'agent:1' }, via: 'session', session: 'agent:2' });
+        expect(heard).toHaveBeenCalledTimes(2);
+        stop();
+        sheet.receive(turnEnded('agent:1', 'session', 12));
+        expect(heard).toHaveBeenCalledTimes(2);
+        sheet.dispose();
+      });
+
+      it('holds what it hears while the page is hidden, and passes it on once when the page is shown', () => {
+        const sheet = live(1);
+        const heard = vi.fn();
+        sheet.follow('agent:1', heard);
+        sheet.setActive(false);
+        for (let n = 0; n < 3; n += 1) sheet.receive(turnEnded('agent:1', 'session'));
+        expect(heard).not.toHaveBeenCalled();
+        sheet.setActive(true);
+        expect(heard).toHaveBeenCalledTimes(1);
+        // Nothing is owed twice, and nothing is owed for a page hidden with no turn ending.
+        sheet.setActive(false);
+        sheet.setActive(true);
+        expect(heard).toHaveBeenCalledTimes(1);
+        // What was owed for an agent no longer followed is not passed to the next one.
+        sheet.setActive(false);
+        sheet.receive(turnEnded('agent:1', 'session', 13));
+        const next = vi.fn();
+        sheet.follow('agent:2', next);
+        sheet.setActive(true);
+        expect(heard).toHaveBeenCalledTimes(1);
+        expect(next).not.toHaveBeenCalled();
+        sheet.dispose();
+        // A dialog that has closed follows nobody.
+        const late = vi.fn();
+        sheet.follow('agent:1', late)();
+        sheet.receive(turnEnded('agent:1', 'session'));
+        expect(late).not.toHaveBeenCalled();
+      });
+    });
+  });
+
   it('unsubscribes on dismissal and reads nothing after', async () => {
     const { gateway, closeDialog } = await open();
     closeDialog();
@@ -702,7 +1017,7 @@ describe('the open dialog on a live connection', () => {
     it('a closed card leaves its holder drawn as finished, with nothing it waits for', async () => {
       const { gateway, dialog } = await open();
       const mark = gateway.log.length;
-      gateway.cards.set('asg_a', { id: 'asg_a', state: 'closed', workItemId: ID, holderKey: 'agent:a', rowVersion: 5 });
+      gateway.cards.set('asg_a', { id: 'asg_a', state: 'closed', workItemId: ID, holderKey: 'agent:a', rowVersion: 5, ...UNLINKED, outcome: 'completed' });
       closed(gateway);
       await pass(300);
       expect(gateway.since(mark)).toEqual(['GET pills/assignment/asg_a']);
@@ -710,6 +1025,26 @@ describe('the open dialog on a live connection', () => {
       expect(fact(dialog, 'Did')).toBe('Finished this work.');
       expect(fact(dialog, 'Waiting on')).toBe('Nothing. Its assignment is closed.');
       expect(tag(dialog)).toBe('Assigned');
+      expect(dialog.textContent).not.toContain('Check back later');
+    });
+
+    it.each([
+      ['revoked', 'Revoked', 'The assignment for this work was revoked at CLOCK. It is not recorded as finished.'],
+      ['surrendered', 'Surrendered', 'Agent A gave up the assignment for this work at CLOCK. It is not recorded as finished.'],
+      [null, 'Closed', 'The assignment for this work closed at CLOCK. How it ended is not recorded here.'],
+    ] as const)('a card that closed with the outcome %s leaves its holder drawn as %s, not as finished', async (outcome, status, ended) => {
+      const { gateway, dialog } = await open();
+      const mark = gateway.log.length;
+      gateway.cards.set('asg_a', { id: 'asg_a', state: 'closed', workItemId: ID, holderKey: 'agent:a', rowVersion: 5, ...UNLINKED, closedAt: 9_000, outcome });
+      closed(gateway);
+      await pass(300);
+      expect(gateway.since(mark)).toEqual(['GET pills/assignment/asg_a']);
+      expect(symbols(dialog)).toEqual([`Agent A · Assignment · ${status}`]);
+      expect(dialog.querySelector('.tb-chat-wi-node')?.getAttribute('data-outcome')).toBe(outcome ?? 'closed');
+      expect(dialog.querySelector('.tb-chat-wi-node')?.getAttribute('data-tone')).toBe('idle');
+      expect(fact(dialog, 'Ended')).toBe(ended.replace('CLOCK', clockText(9_000, Date.now())));
+      expect(fact(dialog, 'Waiting on')).toBe('Nothing. Its assignment is closed.');
+      expect(fact(dialog, 'Did')).toBeNull();
       expect(dialog.textContent).not.toContain('Check back later');
     });
 

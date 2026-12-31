@@ -47,6 +47,8 @@ export interface WorkItemSheetNotice {
   readonly refs: WorkItemNoticeRefs;
   /** `pill` notices are the strip's own; it reads their turns, so the dialog never does. */
   readonly via: 'pill' | 'item' | 'session' | 'linked-turn';
+  /** For `session` notices: the agent whose own subscription brought it. */
+  readonly session?: string;
 }
 
 export interface WorkItemSheetLiveOptions {
@@ -108,6 +110,7 @@ interface Read<T> {
  */
 export class WorkItemSheetLive {
   private readonly listeners = new Set<() => void>();
+  private followed: { readonly sessionKey: string; readonly heard: () => void; owed: boolean; turn?: number } | undefined;
   private readonly coalesceMs: number;
   private base: WorkItemSheetData | undefined;
   private early: WorkItemSheetNotice[] = [];
@@ -176,10 +179,38 @@ export class WorkItemSheetLive {
 
   getSnapshot = (): WorkItemSheetLiveView => this.snapshot;
 
-  /** Agents whose own notices the dialog needs: the holders its cards showed. */
+  /** Agents whose own notices the dialog needs: the holders its cards showed, and the agent the reader has selected. */
   sessions(): readonly string[] {
     const groups = this.scopedRefs ? this.snapshot.data?.groups : this.base?.groups;
-    return [...new Set(groups?.flatMap(group => group.holder ?? []) ?? [])].slice(0, MAX_SHEET_SESSIONS);
+    const keys = [...new Set(groups?.flatMap(group => group.holder ?? []) ?? [])].slice(0, MAX_SHEET_SESSIONS);
+    const selected = this.followed?.sessionKey;
+    if (selected && !keys.includes(selected)) keys.splice(MAX_SHEET_SESSIONS - 1, 1, selected);
+    return keys;
+  }
+
+  /**
+   * Follow one agent's own turns while the reader has it selected. `heard` is called when
+   * one ends, and after a reconnect, so that what the agent last said can be read again.
+   * It is never called while the page is hidden: it is owed once, for when the page is
+   * shown. The agent's notices come through the same per-agent subscription as the other
+   * agents the view shows. The returned function stops following.
+   */
+  follow = (sessionKey: string, heard: () => void): (() => void) => {
+    if (this.disposed) return () => {};
+    const followed = { sessionKey, heard, owed: false };
+    this.followed = followed;
+    for (const listener of this.listeners) listener();
+    return () => {
+      if (this.followed !== followed) return;
+      this.followed = undefined;
+      for (const listener of this.listeners) listener();
+    };
+  };
+
+  private hear(): void {
+    const followed = this.followed;
+    if (!followed) return;
+    if (this.active) followed.heard(); else followed.owed = true;
   }
 
   /** The subscription generation a read starts in; pass it back to `setBase` or `readFailed`. */
@@ -221,6 +252,12 @@ export class WorkItemSheetLive {
   receive(notice: WorkItemSheetNotice): void {
     if (this.disposed) return;
     const { className, refs } = notice;
+    // One turn's end can come through several subscriptions; it is heard once.
+    if (className === 'turn.ended' && this.followed && (notice.session ?? refs.sessionKey) === this.followed.sessionKey &&
+        (refs.turnSeq === undefined || refs.turnSeq !== this.followed.turn)) {
+      this.followed.turn = refs.turnSeq;
+      this.hear();
+    }
     // Older Gateways could already add an item ref to a scheduled wake when
     // WaitLinks was enabled. A fired wake's full refs distinguish the new path.
     if (refs.workItemId === this.options.id && refs.assignmentId && refs.sessionKey &&
@@ -254,8 +291,11 @@ export class WorkItemSheetLive {
       this.abandonRead();
       return;
     }
+    const owed = this.followed?.owed === true;
+    if (this.followed && owed) { this.followed.owed = false; this.followed.heard(); }
     if (!this.base || this.reading) return;
     const reconnect = this.reconnectWanted && this.readyIn === this.generation;
+    if (reconnect && !owed) this.hear();
     if (reconnect || this.now() - this.lastReadAt >= this.cycleMs) {
       this.reconnectWanted = false;
       this.startRead(reconnect);
@@ -287,6 +327,7 @@ export class WorkItemSheetLive {
     this.readyIn = this.generation;
     if (!this.reconnectWanted || !this.base || this.reading || !this.active) return;
     this.reconnectWanted = false;
+    this.hear();
     this.startRead(true);
   }
 

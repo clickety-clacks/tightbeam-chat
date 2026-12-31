@@ -5,7 +5,7 @@ import type {
   AgentLastMessage, AgentNames, ChainStep, WorkItemActivityEvent, WorkItemCard, WorkItemRecord, WorkItemSheetData, WorkItemViewTransport,
 } from './workItemChain';
 import {
-  agentSteps, buildChainGraph, captionLines, connectedNodes, layoutChain, stepAgents, type ChainGraph, type ChainLayout, type ChainNode, type ChainNodeState,
+  agentSteps, buildChainGraph, captionLines, connectedNodes, lastClosed, layoutChain, stepLinks, type ChainGraph, type ChainLayout, type ChainNode, type ChainNodeState,
 } from './workItemGraph';
 import { chainGlyphs, GlyphMark, ViewIcon, viewIcons, type Glyph } from './workItemGlyphs';
 import { foldHiding, planRows, planStepViews, type PlanStepView } from './workItemPlan';
@@ -51,6 +51,11 @@ export interface WorkItemViewProps {
   /** Back to chat. Absent on the standalone page, which has nothing to return to. */
   readonly onClose?: () => void;
   readonly agentChat?: (sessionKey: string) => AgentChatLink | undefined;
+  /**
+   * Follows one agent's own turns while it is selected: `heard` is called when one ends, so
+   * what the agent last said is read again. The returned function stops following.
+   */
+  readonly followAgent?: (sessionKey: string, heard: () => void) => () => void;
   readonly onWebLinkClick?: (url: URL) => boolean;
 }
 
@@ -61,6 +66,8 @@ const flat = (text: Text): string => text.map(part => typeof part === 'string' ?
 const TONES: Readonly<Record<ChainNodeState, string>> = {
   working: 'working', waiting: 'waiting', you: 'you', done: 'done', idle: 'idle', unknown: 'idle',
 };
+/** A card that was revoked or given up is not shown in the colour of finished work. */
+const toneOf = (node: ChainNode): string => node.state === 'done' && node.outcome !== 'completed' ? 'idle' : TONES[node.state];
 const PILL_TONES: Readonly<Record<WorkItemPillState, string>> = {
   'not-started': 'idle', held: 'working', working: 'working', 'between-hands': 'idle', done: 'done', failed: 'failed',
   shelved: 'idle', waiting: 'waiting', you: 'you',
@@ -111,6 +118,8 @@ function confirmer(row: WorkItemPlanConfirmation, name: (key: string) => string 
 
 /** Each symbol's words: its name, the line under it, and what the readout says of it. */
 function useChainWords(graph: ChainGraph, names: AgentNames, now: number) {
+  // Names arrive after the agents they name; the words follow each one as it comes.
+  const known = graph.order.map(id => { const key = graph.nodes.get(id)!.sessionKey; return (key && names.get(key)) || ''; }).join('\n');
   return useMemo(() => {
     const name = (node: ChainNode): string => {
       if (node.kind === 'event') {
@@ -155,14 +164,15 @@ function useChainWords(graph: ChainGraph, names: AgentNames, now: number) {
         case 'working': return first?.kind === 'queued' ? 'Starting'
           : first?.kind === 'running' && first.since !== null && full ? `Working · ${shortDuration(now - first.since)}` : 'Working';
         case 'waiting': return 'Waiting';
-        case 'done': return 'Finished';
+        case 'done': return node.outcome === 'completed' ? 'Finished' : node.outcome === 'revoked' ? 'Revoked'
+          : node.outcome === 'surrendered' ? 'Surrendered' : 'Closed';
         case 'idle': return first?.kind === 'retired' ? 'Retired'
           : full && first?.kind === 'idle' && first.endedAt !== null ? `Idle · ${shortDuration(now - first.endedAt)}` : 'Idle';
         default: return '';
       }
     };
     return { name, subject, role, status };
-  }, [graph, names, now]);
+  }, [graph, names, now, known]);
 }
 type ChainWords = ReturnType<typeof useChainWords>;
 
@@ -245,10 +255,23 @@ function factsFor(node: ChainNode, graph: ChainGraph, words: ChainWords, now: nu
   const work = subject ? <b>{subject}</b> : 'this work';
   const below = node.children.map(id => graph.nodes.get(id)!).filter(child => child.kind === 'agent' && child.state !== 'done');
   if (node.state === 'done') {
-    const closed = Math.max(0, ...node.cards.map(card => card.closedAt ?? 0));
+    // How it ended is the record of the card that closed last, so that card is the one named.
+    const last = lastClosed(node.cards);
+    const closed = last.closedAt ?? 0;
+    const work = last.subject ? <b>{plain(last.subject)}</b> : 'this work';
+    if (node.outcome === 'completed') {
+      return [
+        { label: 'Did', body: <>Finished {work}.</> },
+        { label: 'Waiting on', body: <>Nothing. {closed ? `The assignment closed at ${clockText(closed, now)}.` : 'Its assignment is closed.'}</> },
+      ];
+    }
+    // A card that closed any other way is not finished work.
+    const when = closed ? ` at ${clockText(closed, now)}` : '';
     return [
-      { label: 'Did', body: <>Finished {work}.</> },
-      { label: 'Waiting on', body: <>Nothing. {closed ? `The assignment closed at ${clockText(closed, now)}.` : 'Its assignment is closed.'}</> },
+      { label: 'Ended', body: node.outcome === 'revoked' ? <>The assignment for {work} was revoked{when}. It is not recorded as finished.</>
+        : node.outcome === 'surrendered' ? <>{name} gave up the assignment for {work}{when}. It is not recorded as finished.</>
+          : <>The assignment for {work} closed{when}. How it ended is not recorded here.</> },
+      { label: 'Waiting on', body: 'Nothing. Its assignment is closed.' },
     ];
   }
   if (graph.closed) {
@@ -422,7 +445,8 @@ function ChainDiagram({ graph, layout, captions, glyphs, words, lit, active, pri
       const to = at.get(edge.to)!;
       const end = to.x - r - (child.kind === 'event' ? 4 : 0) - 3;
       links.push(<g key={`link ${edge.to}`} data-link={edge.to} data-lit={(active.has(edge.from) && active.has(edge.to)) || undefined}>
-        <title>{`${words.name(node)} ${edge.resolved ? 'worked with' : child.kind === 'event' ? 'waits for' : 'depends on'} ${words.name(child)}`}</title>
+        <title>{`${words.name(node)} ${edge.outcome === 'completed' ? 'worked with' : edge.outcome ? 'no longer depends on'
+          : edge.resolved ? 'depended on' : child.kind === 'event' ? 'waits for' : 'depends on'} ${words.name(child)}`}</title>
         <path className="tb-chat-wi-wire" strokeDasharray={edge.resolved ? '4 4' : undefined}
           d={`M${fork ?? from.x + r} ${from.y}${from.y === to.y ? '' : `V${to.y}`}H${end - 6}`} />
         <path className="tb-chat-wi-tip" d={`M${end} ${to.y}l-8 -3.3 1.5 3.3 -1.5 3.3Z`} />
@@ -450,7 +474,8 @@ function ChainDiagram({ graph, layout, captions, glyphs, words, lit, active, pri
         action.preventDefault();
         onPick(id);
       };
-      return <g key={id} className="tb-chat-wi-node" data-node={id} data-kind={node.kind} data-tone={TONES[node.state]}
+      return <g key={id} className="tb-chat-wi-node" data-node={id} data-kind={node.kind} data-tone={toneOf(node)}
+        data-outcome={node.outcome}
         data-linked={hot || undefined} data-primary={(primary === id && hot) || undefined}
         data-off-path={(tracing && !active.has(id)) || undefined} transform={`translate(${x} ${y})`} tabIndex={0} role="button"
         aria-pressed={hot} aria-label={label} onClick={() => onPick(id)} onKeyDown={pick}>
@@ -476,7 +501,7 @@ function ChainDiagram({ graph, layout, captions, glyphs, words, lit, active, pri
  * step lights the agents recorded with it; selecting an agent marks its steps.
  */
 export function WorkItemView({ id, titleId, item, plan, shown, stateWords, stateIcon, status, data, ending, names, now, transport,
-  focusStep, idControl, fullId, idNotice, onInsert, onRetry, onClose, agentChat, onWebLinkClick }: WorkItemViewProps) {
+  focusStep, idControl, fullId, idNotice, onInsert, onRetry, onClose, agentChat, followAgent, onWebLinkClick }: WorkItemViewProps) {
   const root = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const diagram = useRef<HTMLDivElement>(null);
@@ -499,7 +524,10 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
   const rows = useMemo(() => planRows(views, unfolded), [views, unfolded]);
   const graph = useMemo(() => buildChainGraph({ item: { state: (data?.item ?? item)?.state ?? 'open' }, cards: data?.cards ?? [],
     owner: data?.owner, groups: data?.groups ?? [], questions: data?.questions }), [data, item]);
-  const glyphs = useMemo(() => chainGlyphs(graph), [graph]);
+  // Each step's agents, from the links the Gateway records with it.
+  const links = useMemo(() => new Map(views.map(view => [view.step.id, stepLinks(view.step, graph)] as const)), [views, graph]);
+  const { byNode: glyphs, bySession: signs } = useMemo(() => chainGlyphs(graph,
+    [...links.values()].flatMap(agents => agents.filter(agent => !agent.nodes.length).map(agent => agent.sessionKey))), [graph, links]);
   const words = useChainWords(graph, names, now);
   // Names too long for their column take a second line, and every row makes room for it.
   const { layout, captions } = useMemo(() => {
@@ -512,8 +540,8 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
   const node = selected ? graph.nodes.get(selected) : undefined;
   const openStep = tracing ? null : chosenStep;
   const stepView = openStep ? views.find(view => view.step.id === openStep) : undefined;
-  const lit = useMemo(() => [...new Set([...(stepView ? stepAgents(stepView.step, graph) : []), ...(selected ? [selected] : [])])],
-    [stepView, graph, selected]);
+  const lit = useMemo(() => [...new Set([...(stepView ? links.get(stepView.step.id)!.flatMap(agent => agent.nodes) : []), ...(selected ? [selected] : [])])],
+    [stepView, links, selected]);
   const active = useMemo(() => tracing ? new Set(graph.path) : connectedNodes(graph, lit), [tracing, graph, lit]);
   const related = useMemo(() => new Set(!openStep && !tracing && selected ? agentSteps(plan, graph, selected) : []), [openStep, tracing, selected, plan, graph]);
 
@@ -576,18 +604,27 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     return () => controller.abort();
   }, [recordOpen, id, transport]);
 
-  // The selected agent's latest message is read when the agent is selected.
+  // The selected agent's latest message is read when the agent is selected, and again each
+  // time one of its turns ends while it stays selected. Nothing else is followed for it.
   const chatKey = node?.kind === 'agent' && !tracing ? node.sessionKey : undefined;
   useEffect(() => {
-    if (!chatKey || !transport.readLastMessage) return;
-    const controller = new AbortController();
-    transport.readLastMessage(chatKey, controller.signal).then(message => {
-      if (!controller.signal.aborted && message !== undefined) setSaid(previous => new Map(previous).set(chatKey, message));
-    }, () => {});
-    return () => controller.abort();
-  }, [chatKey, transport]);
+    const { readLastMessage } = transport;
+    if (!chatKey || !readLastMessage) return;
+    let reading: AbortController | undefined;
+    const read = () => {
+      reading?.abort();
+      const controller = reading = new AbortController();
+      readLastMessage(chatKey, controller.signal).then(message => {
+        if (!controller.signal.aborted && message !== undefined) setSaid(previous => new Map(previous).set(chatKey, message));
+      }, () => {});
+    };
+    read();
+    const stop = followAgent?.(chatKey, read);
+    return () => { stop?.(); reading?.abort(); };
+  }, [chatKey, transport, followAgent]);
 
-  // Escape closes the record, then the view. Tab stays within the view and the strip under it.
+  // Escape closes the record, then the view. The view covers the conversation, so Tab moves
+  // through what is in sight: the view, the strip under it and the composer under that.
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -596,15 +633,23 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
         return;
       }
       if (event.key !== 'Tab' || !onClose || !root.current) return;
-      const strip = root.current.closest('.tb-chat')?.querySelector('.tb-chat-work-strip');
-      const stops = [root.current, ...(strip ? [strip] : [])]
-        .flatMap(scope => [...scope.querySelectorAll<HTMLElement | SVGElement>('button, a[href], [tabindex="0"]')])
-        // A control this width hides is not a stop.
-        .filter(stop => typeof stop.checkVisibility !== 'function' || stop.checkVisibility());
-      const index = stops.indexOf(document.activeElement as HTMLElement);
-      const next = stops[(index + (event.shiftKey ? -1 : 1) + stops.length) % stops.length];
+      const chat = root.current.closest('.tb-chat');
+      const stops = [root.current, chat?.querySelector('.tb-chat-work-strip'), chat?.querySelector('.tb-chat-composer')]
+        .flatMap(scope => scope ? [...scope.querySelectorAll<HTMLElement | SVGElement>('button, a[href], input, select, textarea, [tabindex]')] : [])
+        // Only what the keyboard can reach: not disabled, not taken out of the order, not hidden at this width.
+        .filter(stop => stop.tabIndex >= 0 && !stop.matches(':disabled') && !stop.closest('[inert], [aria-hidden="true"], [hidden]') &&
+          (typeof stop.checkVisibility !== 'function' || stop.checkVisibility({ visibilityProperty: true })));
+      if (!stops.length) return;
       event.preventDefault();
-      next?.focus();
+      const step = event.shiftKey ? -1 : 1;
+      let index = stops.indexOf(document.activeElement as HTMLElement);
+      if (index < 0 && step < 0) index = 0;
+      // A stop that will not take focus, as one hidden where the browser cannot say so, is passed over.
+      for (let tries = 0; tries < stops.length; tries += 1) {
+        index = (index + step + stops.length) % stops.length;
+        stops[index].focus();
+        if (document.activeElement === stops[index]) break;
+      }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -631,11 +676,9 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     setTracing(false);
     if (openStep === stepId) { setChosenStep(null); return; }
     setChosenStep(stepId);
-    const agents = stepAgents(view.step, graph);
-    // The step's agents light up; the readout takes the one working, else the first.
-    if (agents.length && !(selected && agents.includes(selected))) {
-      setChosenNode(agents.find(agent => graph.nodes.get(agent)!.state === 'working') ?? agents[0]);
-    }
+    // The step's agents light up; the readout takes the primary one, the first recorded with a symbol here.
+    const [primary] = links.get(stepId)!.flatMap(agent => agent.nodes);
+    if (primary) setChosenNode(primary);
     reveal.current = `step ${stepId}`;
   };
   const toggleTrace = () => {
@@ -648,14 +691,26 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
   const name = (key: string) => { const known = names.get(key); return known ? plain(known) : undefined; };
   const planBy = !plan ? '' : plan.updatedByYou ? 'You' : plan.updatedBySession ? name(plan.updatedBySession) ?? 'The agent'
     : plan.updatedByPerson ? 'Someone' : 'The agent';
+  /** A step's agents as its row shows them: each one drawn in the chain, and any other whose name could be read. */
+  const rowAgents = (view: PlanStepView) => links.get(view.step.id)!.flatMap(agent => {
+    const [first] = agent.nodes;
+    const label = first ? words.name(graph.nodes.get(first)!) : name(agent.sessionKey);
+    const glyph = first ? glyphs.get(first) : signs.get(agent.sessionKey);
+    return label && glyph ? [{ key: agent.sessionKey, label, glyph }] : [];
+  });
   const explain = (view: PlanStepView): ReactNode => {
     const { step } = view;
+    // Who edited the step is the record of an edit. Only an agent recorded with the step is said to be on it.
+    const edited = step.updatedByYou || step.updatedBySession !== null || step.updatedByPerson;
     const by = step.updatedByYou ? 'You' : step.updatedBySession ? name(step.updatedBySession) ?? 'The agent' : step.updatedByPerson ? 'Someone' : planBy;
     const when = step.updatedAt === null ? '' : ` at ${clockText(step.updatedAt, now)}`;
-    const says = view.failure !== null ? `${by} marked this step failed${when}.`
-      : step.status === 'done' ? `${by} marked this step done${when}.${view.confirmations.length ? '' : ' Nobody else has confirmed it.'}`
-        : view.current ? (by === 'You' ? 'You are on this step now.' : `${by} is on this step now.`)
-          : planBy === 'You' ? 'You have not started this step.' : `${planBy} has not started this step.`;
+    const agents = rowAgents(view).map(agent => agent.label);
+    const who = flat(joinNames(agents));
+    const says = view.failure !== null ? `${by} marked this step failed${when}.${agents.length ? ` Recorded with ${who}.` : ''}`
+      : step.status === 'done' ? `${by} marked this step done${when}.${view.confirmations.length ? '' : ' Nobody else has confirmed it.'}${agents.length ? ` Recorded with ${who}.` : ''}`
+        : view.current ? `${agents.length ? `${who} ${agents.length === 1 ? 'is' : 'are'} recorded on this step, which is in progress.` : 'This step is in progress.'}${
+          edited ? ` ${by} last updated it${when}.` : ''}`
+          : `Not started.${agents.length ? ` Recorded with ${who}.` : ''}`;
     return <span className="tb-chat-wi-explain">{says}
       {view.confirmations.map((row, at) => {
         const who = confirmer(row, name);
@@ -667,12 +722,18 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
   const stepRow = (view: PlanStepView, inRun: boolean) => {
     const expanded = openStep === view.step.id;
     const mark: StepMark = view.failure !== null ? 'failed' : view.mark;
+    const agents = rowAgents(view);
     return <li key={view.step.id} className="tb-chat-wi-step" data-plan-step={view.step.id} data-mark={mark}
       data-current={view.current || undefined} data-failed={view.failure !== null || undefined} data-run={inRun || undefined}
       data-selected={expanded || undefined} data-related={(!expanded && related.has(view.step.id)) || undefined}>
       <button type="button" aria-expanded={expanded} onClick={() => pickStep(view)}>
         <Marker mark={mark} />
         <span className="tb-chat-wi-step-title">{plain(view.step.title) || 'Untitled step'}</span>
+        {agents.length > 0 && <span className="tb-chat-wi-sub" title={flat(joinNames(agents.map(agent => agent.label)))}>
+          <span className="tb-chat-wi-inline-agents" role="img" aria-label={flat(joinNames(agents.map(agent => agent.label)))}>
+            {agents.map(agent => <GlyphMark key={agent.key} glyph={agent.glyph} />)}</span>
+          <span className="tb-chat-wi-names" aria-hidden="true">{agents.map(agent => agent.label).join(' & ')}</span>
+        </span>}
         {view.current && <span className="tb-chat-wi-badge">Now</span>}
         {view.failure !== null && <span className="tb-chat-wi-failure">{plain(view.failure)}</span>}
         {expanded && explain(view)}
@@ -754,7 +815,8 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
                 </div>
               </div>}
             </div>
-            {views.length > 0 && <ol className="tb-chat-wi-steps" aria-label="Plan steps" data-quiet={views.some(view => view.current) ? undefined : true}>
+            {views.length > 0 && <ol className="tb-chat-wi-steps" aria-label="Plan steps" data-quiet={views.some(view => view.current) ? undefined : true}
+              data-agents={views.some(view => rowAgents(view).length > 0) || undefined}>
               {rows.flatMap(row => {
                 if (row.kind === 'step') return [stepRow(row.view, false)];
                 const count = row.steps.length;
@@ -784,7 +846,7 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
                 <svg viewBox="0 0 26 10" aria-hidden="true" focusable="false">
                   <path d="M1 5h18" stroke="currentColor" fill="none" strokeDasharray={graph.closed ? '4 3' : undefined} />
                   <path fill="currentColor" d="M25 5l-8 -3.3 1.5 3.3 -1.5 3.3Z" />
-                </svg>{graph.closed ? 'Completed dependency' : 'Depends on'}
+                </svg>{!graph.closed ? 'Depends on' : item?.state === 'closed' && item.closeReason === 'completed' ? 'Completed dependency' : 'Past dependency'}
               </span>
               {graph.path.length > 0 && <button type="button" className="tb-chat-wi-legend" title="Trace the critical path" aria-pressed={tracing} onClick={toggleTrace}>
                 <svg viewBox="0 0 26 10" aria-hidden="true" focusable="false">
@@ -814,7 +876,7 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
                     <div><div className="tb-chat-wi-who-line"><strong>Critical path</strong></div><span className="tb-chat-wi-role">What the work is waiting on</span></div></div>
                   <p className="tb-chat-wi-trace">{rich(traceText(graph, words, now))}</p>
                 </Fragment> : node && <Fragment key={node.id}>
-                  <div className="tb-chat-wi-who" data-tone={TONES[node.state]}>
+                  <div className="tb-chat-wi-who" data-tone={toneOf(node)}>
                     {glyphs.get(node.id) && <GlyphMark glyph={glyphs.get(node.id)!} />}
                     <div><div className="tb-chat-wi-who-line"><strong>{nodeName}</strong>
                       {words.status(node, true) && <span className="tb-chat-wi-stat"><i className="tb-chat-wi-dot" />{words.status(node, true)}</span>}</div>

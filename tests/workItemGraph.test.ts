@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
-  agentSteps, buildChainGraph, captionLines, connectedNodes, layoutChain, stepAgents, type ChainGraph, type ChainGraphInput, type ChainQuestion,
+  agentSteps, buildChainGraph, captionLines, connectedNodes, layoutChain, stepAgents, stepLinks, type ChainGraph, type ChainGraphInput, type ChainQuestion,
 } from '../src/workItemGraph';
+import { decodeWorkItemSummary } from '../src/public019';
+import { planStepViews } from '../src/workItemPlan';
 import type { ChainGroup, ChainStep, WaitTarget, WorkItemCard } from '../src/workItemChain';
 import type { WorkItemPlan, WorkItemPlanConfirmation, WorkItemPlanStep } from '../src/types';
 
 type Wait = Extract<ChainStep, { kind: 'wait' }>;
 
 const card = (id: string, holderKey: string | null, links: Partial<WorkItemCard> = {}): WorkItemCard => ({ id, open: true, holderKey, ...links });
-const closed = (id: string, holderKey: string | null, links: Partial<WorkItemCard> = {}) => card(id, holderKey, { ...links, open: false });
+/** A closed card. The Gateway records how every closed card ended; finished work unless the test says otherwise. */
+const closed = (id: string, holderKey: string | null, links: Partial<WorkItemCard> = {}) => card(id, holderKey, { outcome: 'completed', ...links, open: false });
 const wait = (target: WaitTarget = { kind: 'time' }, patch: Partial<Wait> = {}): ChainStep => ({ kind: 'wait', agent: 'An agent', target,
   since: 1, until: 2, recurring: false, reason: null, tied: true, setByOther: false, ...patch });
 const running: ChainStep = { kind: 'running', agent: 'An agent', title: null, since: 1, tied: true };
@@ -225,14 +228,83 @@ describe('buildChainGraph: what each agent is doing', () => {
       expect(states(graph)).toEqual({ [owner]: 'unknown', [a]: 'done', [b]: 'done', [c]: 'unknown' });
       expect(graph.order.map(id => graph.nodes.get(id)!.steps)).toEqual([[], [], [], []]);
       expect(graph.order.map(id => graph.nodes.get(id)!.waitsOn)).toEqual([undefined, undefined, undefined, undefined]);
+      // Every link is resolved; the ones to closed cards say how those ended, and the one to a card left open says nothing.
       expect(graph.edges).toEqual([
-        { from: owner, to: a, resolved: true, review: false },
-        { from: a, to: b, resolved: true, review: false },
+        { from: owner, to: a, resolved: true, review: false, outcome: 'completed' },
+        { from: a, to: b, resolved: true, review: false, outcome: 'completed' },
         { from: b, to: c, resolved: true, review: true },
       ]);
+      expect(graph.edges.map(edge => 'outcome' in edge)).toEqual([true, true, false]);
+      expect(graph.order.map(id => graph.nodes.get(id)!.outcome)).toEqual([undefined, 'completed', 'completed', undefined]);
       expect(graph.path).toEqual([]);
       expect(graph.focus).toBe(owner);
     }
+  });
+});
+
+describe('buildChainGraph: how closed cards ended', () => {
+  const outcomeOf = (...cards: WorkItemCard[]) => build({ cards }).nodes.get(agent('a'))!.outcome;
+
+  it('keeps how an agent’s one closed card ended, and says only closed when that is missing or not a known ending', () => {
+    for (const outcome of ['completed', 'revoked', 'surrendered'] as const) {
+      const graph = build({ cards: [closed('c1', 'a', { outcome, closedAt: 5 })] });
+      expect(graph.nodes.get(agent('a'))).toMatchObject({ state: 'done', outcome });
+    }
+    for (const outcome of [undefined, null, '', 'abandoned', 'Completed']) {
+      const graph = build({ cards: [closed('c1', 'a', { outcome, closedAt: 5 })] });
+      expect(graph.nodes.get(agent('a')), String(outcome)).toMatchObject({ state: 'done', outcome: 'closed' });
+    }
+    // A card with no closing time still says how it ended.
+    expect(outcomeOf(closed('c1', 'a', { outcome: 'surrendered' }))).toBe('surrendered');
+  });
+
+  it('takes the outcome of the card that closed last, wherever it is listed', () => {
+    const early = (outcome: string | null) => closed('c1', 'a', { outcome, closedAt: 5 });
+    const late = (outcome: string | null) => closed('c2', 'a', { outcome, closedAt: 9 });
+    expect(outcomeOf(early('completed'), late('revoked'))).toBe('revoked');
+    expect(outcomeOf(late('revoked'), early('completed'))).toBe('revoked');
+    expect(outcomeOf(early('revoked'), late('completed'))).toBe('completed');
+    expect(outcomeOf(late('completed'), early('revoked'))).toBe('completed');
+    expect(outcomeOf(early('completed'), late('surrendered'), closed('c3', 'a', { outcome: 'revoked', closedAt: 7 }))).toBe('surrendered');
+    // The last to close records no outcome: an earlier card's is not borrowed for it.
+    expect(outcomeOf(early('completed'), late(null))).toBe('closed');
+    expect(outcomeOf(early(null), late('completed'))).toBe('completed');
+  });
+
+  it('gives no outcome to an agent that still holds an open card, to one that holds none, or to an event', () => {
+    const graph = build({ owner: 'owner', cards: [closed('c1', 'a', { outcome: 'revoked', closedAt: 5 }), card('c2', 'a', { parentId: 'c1' }), card('c3', 'b')],
+      groups: [doing('a', idle), doing('b', wait())] });
+    expect(states(graph)).toEqual({ [agent('owner')]: 'unknown', [agent('a')]: 'idle', [agent('b')]: 'waiting', [event(agent('b'))]: 'waiting' });
+    expect(graph.order.map(id => graph.nodes.get(id)!.outcome)).toEqual([undefined, undefined, undefined, undefined]);
+    expect(graph.order.map(id => 'outcome' in graph.nodes.get(id)!)).toEqual([false, false, false, false]);
+  });
+
+  it('carries the outcome on the link to the agent, and none on a link that is not resolved by closed cards', () => {
+    const graph = build({ owner: 'owner', cards: [
+      closed('c1', 'a', { openedBy: 'owner', closedAt: 5 }), closed('c2', 'b', { openedBy: 'owner', outcome: 'revoked', closedAt: 6 }),
+      closed('c3', 'c', { openedBy: 'owner', outcome: 'surrendered', closedAt: 7 }), closed('c4', 'd', { openedBy: 'owner', outcome: null }),
+      card('c5', 'e', { openedBy: 'owner' })], groups: [doing('e', wait())] });
+    const owner = agent('owner'), e = agent('e', owner);
+    expect(graph.edges).toEqual([
+      { from: owner, to: agent('a', owner), resolved: true, review: false, outcome: 'completed' },
+      { from: owner, to: agent('b', owner), resolved: true, review: false, outcome: 'revoked' },
+      { from: owner, to: agent('c', owner), resolved: true, review: false, outcome: 'surrendered' },
+      { from: owner, to: agent('d', owner), resolved: true, review: false, outcome: 'closed' },
+      { from: owner, to: e, resolved: false, review: false },
+      { from: e, to: event(e), resolved: false, review: false },
+    ]);
+    expect(graph.edges.map(edge => 'outcome' in edge)).toEqual([true, true, true, true, false, false]);
+  });
+
+  it.each(['closed', 'failed', 'iceboxed'] as const)('keeps each outcome on an item that is %s', (state) => {
+    const graph = buildChainGraph({ item: { state }, groups: [], cards: [closed('c1', 'a', { closedAt: 5 }),
+      closed('c2', 'b', { parentId: 'c1', outcome: 'revoked', closedAt: 6 }), closed('c3', 'c', { parentId: 'c1', outcome: 'surrendered', closedAt: 7 }),
+      closed('c4', 'd', { parentId: 'c1', outcome: null })] });
+    const a = agent('a');
+    expect(graph.order.map(id => [graph.nodes.get(id)!.state, graph.nodes.get(id)!.outcome])).toEqual([
+      ['done', 'completed'], ['done', 'revoked'], ['done', 'surrendered'], ['done', 'closed']]);
+    expect(graph.edges.map(edge => [edge.to, edge.resolved, edge.outcome])).toEqual([
+      [agent('b', a), true, 'revoked'], [agent('c', a), true, 'surrendered'], [agent('d', a), true, 'closed']]);
   });
 });
 
@@ -308,6 +380,16 @@ describe('the critical path', () => {
     expect(path({ cards: fork(), groups: [doing('a', idle), doing('b', idle), doing('c', idle)] }).path).toEqual([a, b]);
   });
 
+  it('passes over an owner that holds no card and has nothing under it, for a root that does', () => {
+    // The owner opened none of these cards, so they stand on their own beside it.
+    const cards = [card('c1', 'a', { openedBy: 'someone' }), card('c2', 'b', { parentId: 'c1' })];
+    expect(path({ owner: 'owner', cards, groups: [doing('a', idle), doing('b', running)] }))
+      .toEqual({ path: [agent('a'), agent('b', agent('a'))], focus: agent('b', agent('a')) });
+    // With nothing else unresolved, the owner is where the work stops.
+    expect(path({ owner: 'owner', cards: [closed('c1', 'a', { openedBy: 'someone' })] }))
+      .toEqual({ path: [agent('owner')], focus: agent('owner') });
+  });
+
   it('starts at the first root with anything unresolved, and is empty when nothing is', () => {
     const cards = [closed('c1', 'a'), card('c2', 'b'), card('c3', 'c')];
     expect(path({ cards, groups: [doing('b', running), doing('c', idle)] })).toEqual({ path: [agent('b')], focus: agent('b') });
@@ -318,49 +400,231 @@ describe('the critical path', () => {
     // Every card closed on an item still open: no path, and the readout opens on the first root.
     expect(path({ cards: [closed('c1', 'a'), closed('c2', 'b', { parentId: 'c1' }), closed('c3', 'c')] })).toEqual({ path: [], focus: agent('a') });
   });
+
+  it('counts a card that was revoked, given up or closed with no recorded outcome as resolved, like a finished one', () => {
+    for (const outcome of ['revoked', 'surrendered', null, 'completed']) {
+      const label = String(outcome);
+      // Nothing waits on the closed card: the path goes to the open one beside it, though the closed one is listed first.
+      const cards = [card('c1', 'a'), closed('c2', 'b', { parentId: 'c1', outcome, closedAt: 5 }), card('c3', 'c', { parentId: 'c1' })];
+      const a = agent('a'), c = agent('c', a);
+      expect(path({ cards, groups: [doing('a', idle), doing('c', wait())] }), label).toEqual({ path: [a, c, event(c)], focus: c });
+      // A wait that names the closed card is not followed to it.
+      const named = wait({ kind: 'notice', name: 'assignment.closed', scope: 'c2' }, { card: 'c2' });
+      expect(path({ cards, groups: [doing('a', named), doing('c', idle)] }), label).toEqual({ path: [a, c], focus: c });
+      // Under an agent with nothing else below it, the work stops at that agent.
+      expect(path({ cards: cards.slice(0, 2), groups: [doing('a', idle)] }), label).toEqual({ path: [a], focus: a });
+      // A root whose only card closed that way is not where the path starts, and with nothing else open there is no path.
+      expect(path({ cards: [closed('c1', 'a', { outcome }), card('c2', 'b')], groups: [doing('b', running)] }), label)
+        .toEqual({ path: [agent('b')], focus: agent('b') });
+      expect(path({ cards: [closed('c1', 'a', { outcome }), closed('c2', 'b', { parentId: 'c1', outcome })] }), label).toEqual({ path: [], focus: a });
+    }
+  });
 });
 
 describe('plan steps and the agents recorded with them', () => {
   const step = (id: string, patch: Partial<WorkItemPlanStep> = {}): WorkItemPlanStep => ({ id, title: id, status: 'pending', failureReason: null,
-    updatedAt: null, updatedBySession: null, updatedByYou: false, updatedByPerson: false, confirmations: [], ...patch });
+    updatedAt: null, updatedBySession: null, updatedByYou: false, updatedByPerson: false, sessionKeys: [], assignmentIds: [], confirmations: [], ...patch });
   const by = (bySession: string | null, patch: Partial<WorkItemPlanConfirmation> = {}): WorkItemPlanConfirmation => ({ kind: 'attest', at: 1,
     byProcess: false, summary: null, bySession, byYou: false, byPerson: false, ...patch });
-  const graph = build({ owner: 'owner', cards: [card('c1', 'coder', { openedBy: 'owner' }), card('c2', 'reviewer', { reviewsId: 'c1' }), card('c3', 'reviewer')],
-    groups: [doing('coder', wait())] });
-  const owner = agent('owner'), coder = agent('coder', owner), reviewing = agent('reviewer', coder), reviewer = agent('reviewer');
+  /** What a step names: its sessions, then its cards. */
+  const naming = (sessionKeys: readonly string[], assignmentIds: readonly string[] = []) => ({ sessionKeys, assignmentIds });
+  // The reviewer has two symbols: one under the card it reviews, one for a card of its own. One card is held by nobody.
+  const graph = build({ owner: 'owner', cards: [card('c1', 'coder', { openedBy: 'owner' }), card('c2', 'reviewer', { reviewsId: 'c1' }), card('c3', 'reviewer'),
+    card('c4', null, { parentId: 'c1' }), closed('c5', 'helper', { parentId: 'c1', outcome: 'revoked' })],
+  groups: [doing('coder', wait())] });
+  const owner = agent('owner'), coder = agent('coder', owner), reviewing = agent('reviewer', coder), helper = agent('helper', coder), reviewer = agent('reviewer');
+  const links = (sessionKeys: readonly string[], assignmentIds: readonly string[] = []) => stepLinks(naming(sessionKeys, assignmentIds), graph);
+
+  it('builds the chain these steps are read against', () => {
+    expect(graph.order).toEqual([owner, coder, reviewing, helper, event(coder), reviewer]);
+    expect([reviewing, reviewer].map(id => cardsOf(graph, id))).toEqual([['c2'], ['c3']]);
+  });
+
+  it('names the sessions a step records, in the order recorded, each with every symbol it has', () => {
+    expect(links(['coder'])).toEqual([{ sessionKey: 'coder', nodes: [coder] }]);
+    // Both of the reviewer's symbols, in drawing order.
+    expect(links(['reviewer'])).toEqual([{ sessionKey: 'reviewer', nodes: [reviewing, reviewer] }]);
+    expect(links(['reviewer', 'owner', 'coder'])).toEqual([
+      { sessionKey: 'reviewer', nodes: [reviewing, reviewer] }, { sessionKey: 'owner', nodes: [owner] }, { sessionKey: 'coder', nodes: [coder] }]);
+    // An owner who holds no card is still an agent of the chain.
+    expect(stepAgents(naming(['owner']), graph)).toEqual([owner]);
+    // An agent with no symbol here is still recorded with the step; nothing in the chain stands for it.
+    expect(links(['outsider', 'coder'])).toEqual([{ sessionKey: 'outsider', nodes: [] }, { sessionKey: 'coder', nodes: [coder] }]);
+    expect(stepAgents(naming(['outsider', 'coder']), graph)).toEqual([coder]);
+    expect(stepAgents(naming(['outsider']), graph)).toEqual([]);
+  });
+
+  it('names whoever holds the cards a step records, by the symbol that holds each', () => {
+    expect(links([], ['c1'])).toEqual([{ sessionKey: 'coder', nodes: [coder] }]);
+    // The reviewer's symbol for that card, not its other one.
+    expect(links([], ['c2'])).toEqual([{ sessionKey: 'reviewer', nodes: [reviewing] }]);
+    expect(links([], ['c3'])).toEqual([{ sessionKey: 'reviewer', nodes: [reviewer] }]);
+    // Two cards of one agent: the agent once, with the symbol of each card in the order the cards are named.
+    expect(links([], ['c3', 'c2'])).toEqual([{ sessionKey: 'reviewer', nodes: [reviewer, reviewing] }]);
+    expect(links([], ['c2', 'c3', 'c2'])).toEqual([{ sessionKey: 'reviewer', nodes: [reviewing, reviewer] }]);
+    // A closed card still names who held it.
+    expect(links([], ['c5'])).toEqual([{ sessionKey: 'helper', nodes: [helper] }]);
+    expect(links([], ['c5', 'c1'])).toEqual([{ sessionKey: 'helper', nodes: [helper] }, { sessionKey: 'coder', nodes: [coder] }]);
+  });
+
+  it('lets a card that was not read with the item, or that nobody holds, name nobody', () => {
+    expect(links([], ['gone'])).toEqual([]);
+    expect(links([], ['c4'])).toEqual([]);
+    expect(links([], ['gone', 'c1', 'c4'])).toEqual([{ sessionKey: 'coder', nodes: [coder] }]);
+    expect(stepAgents(naming([], ['gone', 'c4']), graph)).toEqual([]);
+    // With no cards read at all, a step still names its sessions, with no symbol for any.
+    const bare = build({ cards: [] });
+    expect(stepLinks(naming(['coder'], ['c1']), bare)).toEqual([{ sessionKey: 'coder', nodes: [] }]);
+    expect(stepAgents(naming(['coder'], ['c1']), bare)).toEqual([]);
+  });
+
+  it('puts the sessions first, then the card holders: the first is the primary agent', () => {
+    expect(links(['reviewer'], ['c1'])).toEqual([{ sessionKey: 'reviewer', nodes: [reviewing, reviewer] }, { sessionKey: 'coder', nodes: [coder] }]);
+    expect(stepAgents(naming(['reviewer'], ['c1']), graph)).toEqual([reviewing, reviewer, coder]);
+    // A card listed for an agent drawn earlier does not move it ahead of a named session.
+    expect(links(['helper'], ['c1'])).toEqual([{ sessionKey: 'helper', nodes: [helper] }, { sessionKey: 'coder', nodes: [coder] }]);
+    expect(stepAgents(naming(['outsider', 'helper'], ['c3', 'c1']), graph)).toEqual([helper, reviewer, coder]);
+  });
+
+  it('names an agent once when a session and a card both name it, at its first place, by the symbol that holds the card', () => {
+    expect(links(['coder'], ['c1'])).toEqual([{ sessionKey: 'coder', nodes: [coder] }]);
+    expect(links(['coder', 'coder'], ['c1', 'c1'])).toEqual([{ sessionKey: 'coder', nodes: [coder] }]);
+    // The card says which of the reviewer's symbols: the session alone would have given both.
+    expect(links(['reviewer'], ['c3'])).toEqual([{ sessionKey: 'reviewer', nodes: [reviewer] }]);
+    expect(links(['coder', 'reviewer'], ['c2', 'c1'])).toEqual([{ sessionKey: 'coder', nodes: [coder] }, { sessionKey: 'reviewer', nodes: [reviewing] }]);
+    expect(stepAgents(naming(['coder', 'reviewer'], ['c2', 'c1']), graph)).toEqual([coder, reviewing]);
+  });
+
   const steps = [
-    step('confirmed', { status: 'done', updatedBySession: 'coder', confirmations: [by('reviewer')] }),
-    step('unconfirmed', { status: 'done', updatedBySession: 'coder' }),
+    step('sessions', { sessionKeys: ['reviewer', 'owner'] }),
+    step('card', { status: 'done', assignmentIds: ['c3'] }),
+    step('both', { sessionKeys: ['coder'], assignmentIds: ['c1', 'c2'] }),
+    // Edited and confirmed by agents of the chain, and recorded with none of them.
+    step('edited', { status: 'done', updatedBySession: 'coder', confirmations: [by('reviewer'), by('owner')] }),
     step('pending', { updatedBySession: 'coder', confirmations: [by('reviewer')] }),
-    step('failed', { status: 'failed', failureReason: 'Broke', updatedBySession: 'coder', confirmations: [by('reviewer')] }),
+    step('failed', { status: 'failed', failureReason: 'Broke', updatedBySession: 'reviewer', confirmations: [by('coder')] }),
     step('others', { status: 'done', updatedBySession: 'reviewer', confirmations: [by(null, { byYou: true }), by(null, { byPerson: true }),
       by(null, { byProcess: true, kind: 'conditionFact' }), by('not-on-this-item')] }),
-    step('two', { status: 'done', updatedBySession: 'reviewer', confirmations: [by('coder'), by('owner'), by('coder')] }),
+    step('elsewhere', { sessionKeys: ['outsider'], assignmentIds: ['gone'] }),
   ];
-  const plan: WorkItemPlan = { currentStepId: 'pending', updatedAt: null, updatedBySession: 'coder', updatedByYou: false, updatedByPerson: false, steps };
+  const plan: WorkItemPlan = { currentStepId: 'pending', currentStepIds: ['pending'], updatedAt: null, updatedBySession: 'coder', updatedByYou: false,
+    updatedByPerson: false, steps };
 
-  it('names only the agents whose own record confirmed a done step, never who last marked it', () => {
-    expect(graph.order).toEqual([owner, coder, reviewing, event(coder), reviewer]);
+  it('gives no membership to who last edited a step, who confirmed it, who edited the plan or which step is current', () => {
     expect(Object.fromEntries(steps.map(row => [row.id, stepAgents(row, graph)]))).toEqual({
-      // Every symbol of the confirming agent, in drawing order; not the coder who marked it done.
-      confirmed: [reviewing, reviewer],
-      unconfirmed: [],
+      sessions: [reviewing, reviewer, owner],
+      card: [reviewer],
+      both: [coder, reviewing],
+      edited: [],
       pending: [],
       failed: [],
       others: [],
-      two: [owner, coder],
+      elsewhere: [],
     });
+    for (const id of ['edited', 'pending', 'failed', 'others']) expect(stepLinks(steps.find(row => row.id === id)!, graph), id).toEqual([]);
+    expect(stepLinks(steps.find(row => row.id === 'elsewhere')!, graph)).toEqual([{ sessionKey: 'outsider', nodes: [] }]);
   });
 
-  it('marks, for an agent, the steps it confirmed, whichever of its symbols is selected', () => {
-    expect(agentSteps(plan, graph, reviewing)).toEqual(['confirmed']);
-    expect(agentSteps(plan, graph, reviewer)).toEqual(['confirmed']);
-    expect(agentSteps(plan, graph, coder)).toEqual(['two']);
-    expect(agentSteps(plan, graph, owner)).toEqual(['two']);
+  it('marks, for an agent, the steps recorded with its session, whichever of its symbols is selected', () => {
+    expect(agentSteps(plan, graph, reviewing)).toEqual(['sessions', 'card', 'both']);
+    expect(agentSteps(plan, graph, reviewer)).toEqual(['sessions', 'card', 'both']);
+    expect(agentSteps(plan, graph, coder)).toEqual(['both']);
+    expect(agentSteps(plan, graph, owner)).toEqual(['sessions']);
+    // On the item, and recorded with no step: not the ones it edited or confirmed.
+    expect(agentSteps(plan, graph, helper)).toEqual([]);
     expect(agentSteps(plan, graph, event(coder))).toEqual([]);
     expect(agentSteps(plan, graph, 'not a symbol')).toEqual([]);
     expect(agentSteps(undefined, graph, reviewer)).toEqual([]);
     expect(agentSteps({ ...plan, steps: [] }, graph, reviewer)).toEqual([]);
+    expect(agentSteps({ ...plan, steps: [step('none'), step('edited', { updatedBySession: 'reviewer', confirmations: [by('reviewer')] })] }, graph, reviewer)).toEqual([]);
+  });
+});
+
+describe('plan steps in progress', () => {
+  const step = (id: string, patch: Partial<WorkItemPlanStep> = {}): WorkItemPlanStep => ({ id, title: id, status: 'pending', failureReason: null,
+    updatedAt: null, updatedBySession: null, updatedByYou: false, updatedByPerson: false, sessionKeys: [], assignmentIds: [], confirmations: [], ...patch });
+  const plan = (currentStepIds: readonly string[], steps: readonly WorkItemPlanStep[]): WorkItemPlan => ({ currentStepId: currentStepIds[0] ?? null,
+    currentStepIds, updatedAt: null, updatedBySession: null, updatedByYou: false, updatedByPerson: false, steps });
+  const shown = (views: ReturnType<typeof planStepViews>) => views.map(view => [view.step.id, view.mark, view.current]);
+
+  it('marks every step the plan records as in progress, and no other', () => {
+    const steps = [step('a', { status: 'done' }), step('b'), step('c'), step('d'), step('e')];
+    expect(shown(planStepViews(plan(['b', 'd'], steps)))).toEqual([
+      ['a', 'done', false], ['b', 'now', true], ['c', 'todo', false], ['d', 'now', true], ['e', 'todo', false]]);
+    // The order they are listed in is not the order they are shown in.
+    expect(shown(planStepViews(plan(['e', 'b', 'c'], steps)))).toEqual([
+      ['a', 'done', false], ['b', 'now', true], ['c', 'now', true], ['d', 'todo', false], ['e', 'now', true]]);
+    expect(shown(planStepViews(plan(['c'], steps)))).toEqual([
+      ['a', 'done', false], ['b', 'todo', false], ['c', 'now', true], ['d', 'todo', false], ['e', 'todo', false]]);
+    expect(shown(planStepViews(plan([], steps))).map(([, mark, current]) => [mark, current])).toEqual([
+      ['done', false], ['todo', false], ['todo', false], ['todo', false], ['todo', false]]);
+  });
+
+  it('keeps a done or failed step’s own mark when it is also listed as in progress', () => {
+    const by: WorkItemPlanConfirmation = { kind: 'attest', at: 1, byProcess: false, summary: null, bySession: 'reviewer', byYou: false, byPerson: false };
+    const steps = [step('plain', { status: 'done' }), step('sealed', { status: 'done', confirmations: [by] }),
+      step('failed', { status: 'failed', failureReason: 'Broke' }), step('pending')];
+    const views = planStepViews(plan(['plain', 'sealed', 'failed', 'pending'], steps));
+    expect(shown(views)).toEqual([['plain', 'done', true], ['sealed', 'sealed', true], ['failed', 'done', true], ['pending', 'now', true]]);
+    expect(views.map(view => view.failure)).toEqual([null, null, 'Broke', null]);
+  });
+
+  describe('as decoded from what Chat’s server sends', () => {
+    const row = { id: 'wi_00000000-0000-4000-8000-000000000001', title: 'Product: Planned item', state: 'open', started: true, holders: ['agent:a'],
+      failReason: null, createdAt: 5, rowVersion: 2 };
+    const sent = (id: string, more: Record<string, unknown> = {}) => ({ id, title: `Step ${id}`, status: 'pending', failureReason: null, updatedAt: null,
+      updatedBySession: null, updatedByYou: false, updatedByPerson: false, confirmations: [], ...more });
+    const decode = (planRow: Record<string, unknown>) => decodeWorkItemSummary({ ...row, plan: { updatedAt: 4, updatedBySession: 'agent:a',
+      updatedByYou: false, updatedByPerson: false, steps: [sent('a'), sent('b'), sent('c')], ...planRow } }).plan!;
+    const current = (planRow: Record<string, unknown>) => { const { currentStepId, currentStepIds } = decode(planRow); return { currentStepId, currentStepIds }; };
+
+    it('takes the list of steps in progress as sent, in its order, and its first as the one current step', () => {
+      expect(current({ currentStepIds: ['c', 'a'] })).toEqual({ currentStepId: 'c', currentStepIds: ['c', 'a'] });
+      expect(current({ currentStepIds: ['b'] })).toEqual({ currentStepId: 'b', currentStepIds: ['b'] });
+      // The list is the record even when a single current step is sent with it and differs.
+      expect(current({ currentStepIds: ['c', 'b'], currentStepId: 'a' })).toEqual({ currentStepId: 'c', currentStepIds: ['c', 'b'] });
+      const views = planStepViews(decode({ currentStepIds: ['c', 'a'] }));
+      expect(shown(views)).toEqual([['a', 'now', true], ['b', 'todo', false], ['c', 'now', true]]);
+    });
+
+    it('takes an empty list as no step in progress, over a single current step sent with it', () => {
+      expect(current({ currentStepIds: [], currentStepId: 'b' })).toEqual({ currentStepId: null, currentStepIds: [] });
+      expect(current({ currentStepIds: [] })).toEqual({ currentStepId: null, currentStepIds: [] });
+      expect(planStepViews(decode({ currentStepIds: [], currentStepId: 'b' })).some(view => view.current)).toBe(false);
+    });
+
+    it('falls back to the single current step when no list is sent', () => {
+      expect(current({ currentStepId: 'b' })).toEqual({ currentStepId: 'b', currentStepIds: ['b'] });
+      expect(current({ currentStepId: null })).toEqual({ currentStepId: null, currentStepIds: [] });
+      expect(current({})).toEqual({ currentStepId: null, currentStepIds: [] });
+      // Anything that is not a list is no list.
+      for (const currentStepIds of [null, 'c', { 0: 'c' }, 3]) {
+        expect(current({ currentStepIds, currentStepId: 'b' }), JSON.stringify(currentStepIds)).toEqual({ currentStepId: 'b', currentStepIds: ['b'] });
+      }
+      expect(shown(planStepViews(decode({ currentStepId: 'b' })))).toEqual([['a', 'todo', false], ['b', 'now', true], ['c', 'todo', false]]);
+    });
+
+    it('drops current steps the plan does not have, anything that is not an ID, and repeats', () => {
+      expect(current({ currentStepIds: ['gone', 'b', 7, null, '', 'b', 'a', 'elsewhere'] })).toEqual({ currentStepId: 'b', currentStepIds: ['b', 'a'] });
+      expect(current({ currentStepIds: ['gone'], currentStepId: 'b' })).toEqual({ currentStepId: null, currentStepIds: [] });
+      expect(current({ currentStepId: 'gone' })).toEqual({ currentStepId: null, currentStepIds: [] });
+      expect(current({ currentStepId: 7 })).toEqual({ currentStepId: null, currentStepIds: [] });
+    });
+
+    it('reads each step’s recorded agents and cards in the order sent, each once, and none when none are sent', () => {
+      const { steps } = decode({ steps: [
+        sent('a', { sessionKeys: ['agent:b', 'agent:a', 'agent:b', 4, '', null], assignmentIds: ['asg_2', 'asg_1', 'asg_2', {}, ''] }),
+        sent('b', { sessionKeys: [], assignmentIds: [] }),
+        sent('c'),
+        sent('d', { sessionKeys: 'agent:a', assignmentIds: null }),
+      ] });
+      expect(steps.map(row => [row.id, row.sessionKeys, row.assignmentIds])).toEqual([
+        ['a', ['agent:b', 'agent:a'], ['asg_2', 'asg_1']], ['b', [], []], ['c', [], []], ['d', [], []]]);
+      // Who edited or confirmed a step is decoded apart from who is recorded with it.
+      const edited = decode({ steps: [sent('a', { updatedBySession: 'agent:a', confirmations: [{ kind: 'attest', at: 1, bySession: 'agent:b' }] })] }).steps[0];
+      expect([edited.updatedBySession, edited.confirmations.map(entry => entry.bySession), edited.sessionKeys, edited.assignmentIds])
+        .toEqual(['agent:a', ['agent:b'], [], []]);
+    });
   });
 });
 

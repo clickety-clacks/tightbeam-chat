@@ -52,18 +52,23 @@ function hash(text: string): number {
   return value;
 }
 
+export interface ChainGlyphs {
+  /** By symbol. */
+  readonly byNode: ReadonlyMap<string, Glyph>;
+  /** By agent, for those named outside the drawing too. */
+  readonly bySession: ReadonlyMap<string, Glyph>;
+}
+
 /**
- * One signature per agent of the chain: the one its session key picks, or the next one
- * free when another agent of this item already has it.
+ * One signature per agent: the one its session key picks, or the next one free when another
+ * agent of this item already has it. The chain's agents come first, then any others a plan
+ * step names.
  */
-export function chainGlyphs(graph: ChainGraph): ReadonlyMap<string, Glyph> {
+export function chainGlyphs(graph: ChainGraph, others: readonly string[] = []): ChainGlyphs {
   const bySession = new Map<string, Glyph>();
   const used = new Set<number>();
-  const glyphs = new Map<string, Glyph>();
-  for (const id of graph.order) {
-    const node = graph.nodes.get(id)!;
-    if (node.kind === 'event') { glyphs.set(id, EVENT_GLYPHS[node.event!]); continue; }
-    const key = node.sessionKey ?? id;
+  const byNode = new Map<string, Glyph>();
+  const sign = (key: string): Glyph => {
     let glyph = bySession.get(key);
     if (!glyph) {
       let at = hash(key) % AGENT_GLYPHS.length;
@@ -72,9 +77,14 @@ export function chainGlyphs(graph: ChainGraph): ReadonlyMap<string, Glyph> {
       glyph = AGENT_GLYPHS[at];
       bySession.set(key, glyph);
     }
-    glyphs.set(id, glyph);
+    return glyph;
+  };
+  for (const id of graph.order) {
+    const node = graph.nodes.get(id)!;
+    byNode.set(id, node.kind === 'event' ? EVENT_GLYPHS[node.event!] : sign(node.sessionKey ?? id));
   }
-  return glyphs;
+  others.forEach(sign);
+  return { byNode, bySession };
 }
 
 export const GlyphMark = ({ glyph }: { readonly glyph: Glyph }) =>

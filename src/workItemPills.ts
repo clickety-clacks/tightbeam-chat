@@ -640,8 +640,8 @@ export class WorkItemPills {
     if (change.kind === 'sheet') {
       const sheet = this.sheet;
       if (sheet && sheet.subscribed.has(change.subscriptionId)) {
-        sheet.live.receive({ className: change.className, refs: change.refs,
-          via: change.subscriptionId.startsWith('sheet-session:') ? 'session' : 'item' });
+        const session = change.subscriptionId.startsWith('sheet-session:') ? change.subscriptionId.slice('sheet-session:'.length) : undefined;
+        sheet.live.receive({ className: change.className, refs: change.refs, ...(session ? { via: 'session', session } : { via: 'item' }) });
       }
       return;
     }
