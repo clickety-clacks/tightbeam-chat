@@ -113,7 +113,7 @@ function longPlan() {
 /** The chain item's plan: one step confirmed by the reviewer, one in progress, two not started. */
 function chainPlan() {
   return { currentStepId: 'build', updatedAt: at, updatedBySession: builder, updatedByUser: null, steps: [
-    step('outline', 'Draft the outline', 'done', { confirmations: [confirmation('attest', 'att_chain_outline', { confirmedBySession: reviewer }, 'Reviewed clean')] }),
+    step('outline', 'Draft the outline', 'done', { sessionKeys: [reviewer], confirmations: [confirmation('attest', 'att_chain_outline', { confirmedBySession: reviewer }, 'Reviewed clean')] }),
     step('build', 'Build the feature', 'pending'),
     step('checks', 'Run the checks', 'pending'),
     step('ship', 'Ship the feature', 'pending'),
@@ -168,9 +168,9 @@ function fixture({ version, plans, chain = false }) {
       card(4, tester, { parentAssignmentId: asg(1), openedBySession: sessionKey, subject: 'Run the checks' }),
     ]);
     cardsByItem.set(DONE, [
-      card(11, sessionKey, { state: 'closed', closedAt: at + 900_000, subject: 'Coordinate the finished feature' }),
-      card(12, builder, { state: 'closed', closedAt: at + 800_000, parentAssignmentId: asg(11), openedBySession: sessionKey, subject: 'Build the finished feature' }),
-      card(13, reviewer, { state: 'closed', closedAt: at + 850_000, parentAssignmentId: asg(11), reviewsAssignmentId: asg(12), openedBySession: sessionKey, subject: 'Review the finished feature' }),
+      card(11, sessionKey, { state: 'closed', outcome: 'completed', closedAt: at + 900_000, subject: 'Coordinate the finished feature' }),
+      card(12, builder, { state: 'closed', outcome: 'completed', closedAt: at + 800_000, parentAssignmentId: asg(11), openedBySession: sessionKey, subject: 'Build the finished feature' }),
+      card(13, reviewer, { state: 'closed', outcome: 'completed', closedAt: at + 850_000, parentAssignmentId: asg(11), reviewsAssignmentId: asg(12), openedBySession: sessionKey, subject: 'Review the finished feature' }),
     ]);
   }
   const wakeRow = (wakeId, who, kind, scope, assignmentId, extra = {}) => ({ wakeId, sessionKey: who, state: 'pending', consumer: 'prompt',
@@ -394,7 +394,7 @@ function fixture({ version, plans, chain = false }) {
   /** Close one of the chain's cards, as an agent recording completion does. */
   function closeCard(id, assignmentId, who) {
     const row = cardsByItem.get(id).find(entry => entry.id === assignmentId);
-    Object.assign(row, { state: 'closed', closedAt: Date.now(), rowVersion: row.rowVersion + 1 });
+    Object.assign(row, { state: 'closed', outcome: 'completed', closedAt: Date.now(), rowVersion: row.rowVersion + 1 });
     cardChange(id, assignmentId, who);
   }
   return { gateway, firehose, works, visible, requests, fixtureErrors, sockets, workSubscriptions, update, sheetChange, cardChange, closeCard, cardsByItem, wakes, turnStarted, controls,
@@ -525,8 +525,11 @@ async function checkShortPlan(viewer, label) {
   const audit = await expand(viewer, 'audit');
   assert.match(audit, /marked this step done at [^.]+\. Confirmed at [^.]+\.$/, `${label}: a private confirmation reads only "Confirmed"`);
   assert.ok(!/Nobody else/.test(audit) && !audit.includes('att_private_source'), `${label}: no private identity or source ID`);
-  assert.match(await expand(viewer, 'open-pr', /Sample builder is on this step now\./), /Sample builder is on this step now\./);
-  assert.match(await expand(viewer, 'merge'), /has not started this step\./);
+  // The editor of a plan is never said to be on a step; only a recorded link to an agent says that.
+  const now = await expand(viewer, 'open-pr', /This step is in progress\./);
+  assert.match(now, /Sample builder last updated it at/);
+  assert.ok(!/is on this step/.test(now), `${label}: the editor is not on the step`);
+  assert.match(await expand(viewer, 'merge'), /Not started\./);
   await collapse(viewer, 'merge');
 }
 
@@ -1475,7 +1478,7 @@ test('the unified view by keyboard: open from its pill, reach every symbol and s
       const element = document.activeElement;
       return { label: element?.getAttribute('aria-label') ?? element?.textContent?.trim().slice(0, 40) ?? '', in: Boolean(element?.closest('[data-work-item-viewer]')),
         node: element?.hasAttribute('data-node') ?? false, step: element?.closest('li[data-plan-step]')?.dataset.planStep ?? null,
-        strip: Boolean(element?.closest('.tb-chat-work-strip')) };
+        strip: Boolean(element?.closest('.tb-chat-work-strip')), composer: Boolean(element?.closest('form.tb-chat-composer')) };
     });
     // Focus moves into the view when it opens, onto its Back to chat button.
     assert.match((await active()).label, /Close work item and return to chat/);
@@ -1484,7 +1487,7 @@ test('the unified view by keyboard: open from its pill, reach every symbol and s
     for (let press = 0; press < 40; press++) {
       await tab.keyboard.press('Tab');
       const now = await active();
-      assert.ok(now.in || now.strip, `Tab ${press} stays in the view or the strip under it: ${JSON.stringify(now)}`);
+      assert.ok(now.in || now.strip || now.composer, `Tab ${press} stays in the view, the strip under it or the composer: ${JSON.stringify(now)}`);
       if (now.node) seen.nodes.add(now.label);
       if (now.step) seen.steps.add(now.step);
       if (now.strip) seen.strip = true;
@@ -1608,8 +1611,7 @@ test('the unified view in the Tuner embed: the host takes the agent chat link, n
   });
 });
 
-// The Gateway's upcoming plan shape. The product does not read it yet, so these run as TODO: they
-// report what is missing without failing the run, and become real checks once Chat reads the fields.
+// The Gateway's ordered plan shape: every active step, and explicit links from steps to agents.
 const orderedPlan = () => ({ currentStepId: 'build', currentStepIds: ['build', 'checks'], updatedAt: at, updatedBySession: builder, updatedByUser: null, steps: [
   step('outline', 'Draft the outline', 'done', { confirmations: [confirmation('attest', 'att_chain_outline', { confirmedBySession: reviewer }, 'Reviewed clean')] }),
   step('build', 'Build the feature', 'pending', { sessionKeys: [builder], assignmentIds: [asg(2)] }),
@@ -1630,7 +1632,7 @@ test('plan shapes: the old singular currentStepId marks one active step, and an 
   });
 });
 
-test('plan shapes: ordered currentStepIds mark every active step', { timeout: 120_000, todo: 'Chat does not read plan.currentStepIds yet' }, async () => {
+test('plan shapes: ordered currentStepIds mark every active step', { timeout: 120_000 }, async () => {
   await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
     const { context, viewer } = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[3] });
     gw.update(CHAIN, () => ({ plan: orderedPlan() }));
@@ -1641,7 +1643,7 @@ test('plan shapes: ordered currentStepIds mark every active step', { timeout: 12
   });
 });
 
-test('plan shapes: an explicitly empty currentStepIds means no active step, whatever the singular says', { timeout: 120_000, todo: 'Chat does not read plan.currentStepIds yet' }, async () => {
+test('plan shapes: an explicitly empty currentStepIds means no active step, whatever the singular says', { timeout: 120_000 }, async () => {
   await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
     const { context, viewer } = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[3] });
     gw.update(CHAIN, row => ({ plan: { ...row.plan, currentStepId: 'build', currentStepIds: [] } }));
@@ -1651,7 +1653,7 @@ test('plan shapes: an explicitly empty currentStepIds means no active step, what
   });
 });
 
-test('plan shapes: step.sessionKeys and assignmentIds link steps and agents both ways', { timeout: 120_000, todo: 'Chat does not read step.sessionKeys or step.assignmentIds yet' }, async () => {
+test('plan shapes: step.sessionKeys and assignmentIds link steps and agents both ways', { timeout: 120_000 }, async () => {
   await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
     const { context, tab, viewer } = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[3] });
     gw.update(CHAIN, () => ({ plan: orderedPlan() }));
