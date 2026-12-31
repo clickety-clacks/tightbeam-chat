@@ -352,6 +352,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
   const liveView = useSyncExternalStore(live?.subscribe ?? noLive, live?.getSnapshot ?? (() => NO_LIVE), live?.getSnapshot ?? (() => NO_LIVE));
   // The latest item read that carries the plan: the item read itself, not the card roster.
   const [planSeen, setPlanSeen] = useState<WorkItemSummary>();
+  // A read whose item ended while it was shown: its details stay dropped if the item reopens.
+  const [spent, setSpent] = useState<WorkItemSheetData>();
   // Once a read says the reader can no longer see the item, nothing read before may show its plan again.
   const unavailable = useRef(false);
   const readOrder = useRef({ issued: 0, applied: 0 });
@@ -540,7 +542,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
   // A state change can invalidate the tap's wait chain and questions; without live
   // updates, so can a holder change. Discard those details so a later return to
   // the same state cannot revive them.
-  const kept = tap && item && tap.item.state === item.state && (sameHolders || live) ? tap : undefined;
+  const kept = tap && tap !== spent && item && tap.item.state === item.state && (sameHolders || live) ? tap : undefined;
   // With live updates, a holder who left drops out, and one who joined is counted
   // until the view can read what they do.
   const data = kept && live && !sameHolders && item ? {
@@ -566,7 +568,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     : ended ? { ...tap, item, groups: [], questions: [], moreHolders: 0 } : undefined, [data, currentGroups, ended, tap, item]);
   useLayoutEffect(() => {
     if (tap && !drawn) setState({ status: 'updated' });
-  }, [tap, drawn]);
+    else if (ended && tap !== spent) setSpent(tap);
+  }, [tap, drawn, ended, spent]);
   const base = item && item !== summary ? workItemBaseState(item, pill?.endedTurns) : pill?.state ?? 'held';
   const found = data && foundState({ ...data, groups: currentGroups });
   // A turn the strip confirmed running outranks a wait the view read earlier.

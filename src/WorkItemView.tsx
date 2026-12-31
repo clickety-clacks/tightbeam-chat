@@ -182,7 +182,7 @@ function after(steps: readonly ChainStep[], now: number): Text {
       case 'limit': out.push(' There is more, but a tap follows only so far.'); break;
       case 'unreadable': if (step.what === 'notice') out.push(' Tightbeam does not record who will send it.');
         else if (step.what !== 'time') out.push(' What comes next could not be read.'); break;
-      case 'wait': out.push(' ', { b: plain(step.agent) }, ' is waiting in turn.'); break;
+      case 'wait': out.push(' ', { b: plain(step.agent) }, step.tied ? ' is waiting in turn.' : ' has it, with no turn running and no wait tied to it.'); break;
     }
   }
   return out;
@@ -366,7 +366,7 @@ function summaryLine({ status, shown, stateWords, item, views, graph, words, dat
   }
   if (graph.path.length) {
     const stuck = graph.nodes.get(graph.path[graph.path.length - 1])!;
-    const idle = stuck.kind === 'agent' && (stuck.state === 'idle' || stuck.state === 'unknown');
+    const idle = stuck.kind === 'agent' && stuck.state === 'idle';
     return { lead: idle ? 'Nothing is moving.' : `${stateWords}.`, rest: flat(traceText(graph, words, now)) };
   }
   return { lead: `${stateWords}.`, ...(ending ? { rest: ending } : at ? { rest: at.trim() } : {}) };
