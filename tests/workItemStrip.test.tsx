@@ -1606,6 +1606,19 @@ describe('the sheet: plan steps and the agents recorded with them', () => {
         expect(stepRow(dialog, 'reviewed').querySelectorAll('.tb-chat-wi-result[data-earlier]')).toHaveLength(2);
       });
 
+      it('names whoever gave the verdict, as the receipt records it, never whoever holds the review’s assignment now', async () => {
+        // The review card was handed to another agent after the verdict; the reviewer holds none of the item's cards.
+        const reassigned: WorkItemCards['cards'] = [chain[0], { ...chain[1], holderKey: 'agent:x' }];
+        chat([summary(1, { plan: planOf([], [planStep('reviewed', { status: 'done', witness: witness() })]) })], { owner: 'agent:lead', names,
+          chain: reassigned, idleOnTap: true, witnesses: async () => ({ rowVersion: 1, hasOlder: false, entries: [entry()] }) });
+        fireEvent.click((await pills())[0]);
+        const dialog = await screen.findByRole('dialog');
+        await waitFor(() => expect(symbols(dialog)).toContain('Publisher · Review the build · Idle'));
+        pick(dialog, 'reviewed');
+        await waitFor(() => expect(sides(dialog, 'reviewed', false)[1]).toBe(`WitnessedReviewed at ${seen}. Tester approved example/widget at 0123456789ab.`));
+        expect(stepRow(dialog, 'reviewed').textContent).not.toContain('Publisher');
+      });
+
       it('says a receipt is restricted when the scoped read withholds it, and says so when the read fails or cannot be understood', async () => {
         let answer: () => Promise<WorkItemWitnessPage | undefined> = async () => ({ rowVersion: 1, hasOlder: true,
           entries: [entry({ observation: { access: 'withheld' } }), { unavailable: true }] });

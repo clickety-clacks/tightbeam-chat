@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { formatVisibleIds } from './activityPresentation';
 import { stripProvenanceMarkup } from './displayText';
 import type {
-  AgentLastMessage, AgentNames, ChainStep, WorkItemActivityEvent, WorkItemCard, WorkItemRecord, WorkItemSheetData, WorkItemViewTransport,
+  AgentLastMessage, AgentNames, ChainStep, WorkItemActivityEvent, WorkItemCard, WorkItemRecord, WorkItemSheetData, WorkItemSheetTransport, WorkItemViewTransport,
 } from './workItemChain';
 import {
   agentSteps, buildChainGraph, captionLines, connectedNodes, lastClosed, layoutChain, stepLinks, type ChainGraph, type ChainLayout, type ChainNode, type ChainNodeState,
@@ -39,7 +39,7 @@ export interface WorkItemViewProps {
   readonly ending?: string | false;
   readonly names: AgentNames;
   readonly now: number;
-  readonly transport: Partial<WorkItemViewTransport>;
+  readonly transport: Partial<WorkItemViewTransport> & Partial<Pick<WorkItemSheetTransport, 'readAgentName'>>;
   /** A plan step to open the view at. */
   readonly focusStep?: string;
   /**
@@ -633,6 +633,31 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     }, () => settle(null));
     return () => controller.abort();
   }, [id, receiptStep, itemVersion, evidencePast, transport]);
+
+  // A review is named by whoever gave the verdict, as the receipt records it: never by whoever
+  // holds the review's assignment now. That agent may hold none of the item's cards, so its
+  // name is read here, once, for as long as the view is open.
+  const reviewers = [...new Set(receipts?.page?.entries.flatMap(row => 'unavailable' in row ? [] : row.observation?.review?.by?.sessionKey ?? []) ?? [])]
+    .filter(key => !names.get(key)).join('\n');
+  const [, setNamed] = useState(0);
+  const namesAsked = useRef(new Set<string>());
+  const naming = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    const lifetime = new AbortController();
+    naming.current = lifetime;
+    return () => { lifetime.abort(); namesAsked.current.clear(); };
+  }, [names, transport]);
+  useEffect(() => {
+    const signal = naming.current?.signal;
+    if (!signal || signal.aborted || !transport.readAgentName) return;
+    for (const key of reviewers ? reviewers.split('\n') : []) {
+      if (namesAsked.current.has(key)) continue;
+      namesAsked.current.add(key);
+      transport.readAgentName(key, signal).then(found => {
+        if (found && !signal.aborted) { names.set(key, found); setNamed(value => value + 1); }
+      }, () => { namesAsked.current.delete(key); });
+    }
+  }, [reviewers, names, transport]);
 
   // The record is read when the reader opens it, and again each time they do.
   useEffect(() => {
