@@ -134,7 +134,9 @@ function fixture({ version, plans, chain = false }) {
   const requests = [], fixtureErrors = [], sockets = new Set();
   // Test controls: search page size, one failed older search page, held item reads, late subscription readiness.
   // detailGone: the item's own REST read says not found while the scoped cards read still returns it.
-  const controls = { breathing: new Map(), searchPage: 100, failOlderSearch: 0, holdDetail: undefined, holdActivity: undefined, readyDelay: new Map(), detailGone: new Set(), turns: new Map() };
+  const controls = { breathing: new Map(), searchPage: 100, failOlderSearch: 0, holdDetail: undefined, holdActivity: undefined, readyDelay: new Map(), detailGone: new Set(), turns: new Map(),
+    // failDetail: the item's own reads (REST and its scoped cards) fail as unavailable, as a refresh that cannot reach the Gateway.
+    failDetail: new Set() };
   const item = (id, title, plan, extra = {}) => ({ id, title, state: 'open', started: true, holders: [builder],
     failReason: null, createdAt: at + Number(id.slice(-2)), createdBySession: sessionKey, rowVersion: 1,
     waiting: { agent: false, event: false, time: false, userIds: [] },
@@ -219,6 +221,7 @@ function fixture({ version, plans, chain = false }) {
           .map(([key, displayName]) => ({ sessionKey: key, displayName, spawnedBy: null })) } });
         if (verb === 'decision-requests') return json(response, { result: { decisionRequests: [] } });
         if (verb === 'work-item-get') {
+          if (controls.failDetail.has(params.workItemId)) return json(response, { error: { code: 'unavailable' } }, 503);
           const row = visible.has(params.workItemId) && works.get(params.workItemId);
           return row ? json(response, { result: { workItem: row, assignments: structuredClone(cardsOf(row.id)) } })
             : json(response, { error: { code: 'not_found' } }, 404);
@@ -239,6 +242,7 @@ function fixture({ version, plans, chain = false }) {
         assert.equal(searchParams.get('asUser'), principalKey, 'item reads are scoped to the reader');
         if (legacy && searchParams.has('activeTurnSeqs')) return json(response, { error: { code: 'invalid_filter' } }, 400);
         const id = decodeURIComponent(pathname.slice('/api/work-items/'.length));
+        if (controls.failDetail.has(id)) return json(response, { error: { code: 'unavailable' } }, 503);
         // A held activity read answers when released, with what is true then.
         const activity = controls.holdActivity;
         if (activity?.id === id && searchParams.has('activeTurnSeqs') && !activity.held) {
@@ -1762,6 +1766,62 @@ test('a step that asks for evidence: the report and the review apart, a seal tha
       for (const hidden of [REVIEWED_COMMIT, 'att_', 'inc-private-1', builder, reviewer]) assert.ok(!text.includes(hidden), `"${hidden}" stays off screen`);
     }
     await embed.context.close();
+    await context.close();
+  });
+});
+
+/** A step's row as shown: its mark, the evidence state and words beside the report, whether as last read, and any seal. */
+const rowEvidence = (page, id) => rowOf(page, id).evaluate(row => ({ mark: row.dataset.mark ?? null, state: row.dataset.evidence ?? null,
+  words: row.querySelector('.tb-chat-wi-evidence')?.textContent ?? null, past: row.dataset.evidencePast ?? null,
+  seal: row.querySelectorAll('.tb-chat-wi-seal').length }));
+
+// Review finding on the reader at its first revision: an item opened from search or a message link
+// that is not one of the strip's pills showed its evidence as current after a disconnect or a failed
+// refresh. This journey depends on the author's repair and fails on the unrepaired revision.
+test('an item opened from search, not a pill, shows its evidence as last read across a gap and a failed refresh, then reads it fresh', { timeout: 120_000 }, async () => {
+  await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
+    const setMeasure = witness => gw.update(FOUND, row => ({ plan: { ...row.plan, currentStepId: 'report',
+      steps: row.plan.steps.map(entry => entry.id === 'measure' ? { ...entry, status: 'done', confirmations: [], witness } : entry) } }));
+    setMeasure(stepWitness('satisfied', [witnessResult('review', 'satisfied')]));
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const tab = await openChat(context, origin, pageErrors);
+    await tab.getByRole('button', { name: 'Search work items', exact: true }).click();
+    const finder = tab.getByRole('dialog', { name: 'Find a work item', exact: true });
+    await finder.getByRole('searchbox').fill('latency budget');
+    await finder.locator(`.tb-chat-work-search-result[data-work-item="${FOUND}"]`).click();
+    const viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${FOUND}"]`);
+    await viewer.locator('.tb-chat-wi-steps').waitFor();
+    assert.equal(await tab.locator(`.tb-chat-work-pill[data-work-item="${FOUND}"]`).count(), 0, 'the item is not one of the strip\'s pills');
+    await until(async () => (await rowEvidence(viewer, 'measure')).mark === 'sealed', 'the review is read');
+    assert.deepEqual(await rowEvidence(viewer, 'measure'), { mark: 'sealed', state: 'satisfied', words: 'Reviewed', past: null, seal: 1 });
+    await expand(viewer, 'measure');
+    await until(() => gw.workSubscriptions(FOUND, { broad: false }).length > 0, 'the open viewer follows its item');
+
+    // The connection drops and the item's own reads fail; meanwhile the reviewer asks for changes.
+    gw.controls.readyDelay.set(FOUND, 3000);
+    gw.controls.failDetail.add(FOUND);
+    for (const row of [...gw.sockets]) if (row.auth && !row.auth.sessionKey) row.socket.terminate();
+    setMeasure(stepWitness('contradicted', [witnessResult('review', 'contradicted', { asOf: at + 240_000 })]));
+    await until(async () => (await rowEvidence(viewer, 'measure')).past === 'true', 'evidence is marked as last read once the connection drops', 5_000);
+    assert.equal((await rowEvidence(viewer, 'measure')).words, 'Reviewed, as last read');
+    assert.match(await rowOf(viewer, 'measure').locator('.tb-chat-wi-side').last().textContent(), /As last read\. It is being read again\.$/);
+    // Reconnected, but the read after it fails: the review is still only as last read.
+    await until(() => gw.workSubscriptions(FOUND, { broad: false }).length > 0, 'resubscribed after reconnect', 15_000);
+    const failedMark = gw.requests.length;
+    await until(() => gw.requests.slice(failedMark).some(row => row.path.startsWith(`/api/work-items/${FOUND}`) ||
+      row.path === '/agent/dispatch'), 'the item is asked for again', 10_000).catch(() => {});
+    await delay(2500);
+    assert.deepEqual(await rowEvidence(viewer, 'measure'), { mark: 'sealed', state: 'satisfied', words: 'Reviewed, as last read', past: 'true', seal: 1 },
+      'a failed refresh leaves the evidence as last read, never as current');
+    await shot(tab, 'witness-search-last-read');
+
+    // The Gateway answers again; the next notice is read fresh over the scoped read and the gap ends.
+    gw.controls.readyDelay.delete(FOUND);
+    gw.controls.failDetail.delete(FOUND);
+    setMeasure(stepWitness('contradicted', [witnessResult('review', 'contradicted', { asOf: at + 240_000 })]));
+    await until(async () => (await rowEvidence(viewer, 'measure')).state === 'contradicted', 'the fresh read replaces the last reading', 20_000);
+    assert.deepEqual(await rowEvidence(viewer, 'measure'), { mark: 'done', state: 'contradicted', words: 'Review says otherwise', past: null, seal: 0 });
+    assert.match(await rowOf(viewer, 'measure').locator('.tb-chat-wi-side').last().textContent(), /^Witnessed ?Review says otherwise at .+?\.$/);
     await context.close();
   });
 });
