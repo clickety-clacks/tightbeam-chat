@@ -14,6 +14,8 @@ type PageState =
   | { readonly status: 'error'; readonly message: string };
 
 const pageShown = () => document.visibilityState === 'visible';
+/** An agent's own chat from this page: this Chat's Tuner page at that agent. */
+const agentChat = (sessionKey: string) => ({ href: `/tuner?session=${encodeURIComponent(sessionKey)}` });
 
 /** The work item viewer on a page of its own, at /work-items/<id>, optionally ?step=<step id>. */
 export function WorkItemViewerPage() {
@@ -82,7 +84,7 @@ function Viewer({ id, step, target }: { readonly id: string; readonly step?: str
     return () => { document.removeEventListener('visibilitychange', visible); dispose(); };
   }, [id, pills, dispose]);
   return <section className="tb-chat tb-chat-work-viewer-page" aria-label="Work item">
-    {ready ? <WorkItemSheet id={id} pills={pills} transport={transport} names={names} focusStep={step} standalone />
+    {ready ? <WorkItemSheet id={id} pills={pills} transport={transport} names={names} focusStep={step} standalone agentChat={agentChat} />
       : <p className="chat-entry-state" role="status">Connecting…</p>}
   </section>;
 }

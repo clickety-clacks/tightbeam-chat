@@ -353,20 +353,76 @@ function pillWorkItemPage(body, principalKey) {
     ...(body.page?.partial === true ? { partial: true } : {}) };
 }
 
-// Each read keeps only the fields a pill or its sheet shows. Prompts, bodies and
-// histories that the Gateway sends with them never reach the browser.
+/** How a card sits in the agent chain: the card it was opened under, the card it reviews, and what it is for. */
+function pillCardLinks(card) {
+  return {
+    parentAssignmentId: textOrNull(card.parentAssignmentId), reviewsAssignmentId: textOrNull(card.reviewsAssignmentId),
+    openedBySession: textOrNull(card.openedBySession), subject: textOrNull(card.subject),
+    openedAt: numberOrNull(card.openedAt), closedAt: numberOrNull(card.closedAt),
+  };
+}
+
+const TRACE_EVENT_TYPES = new Set(['turn_start', 'turn_end', 'attest', 'wake_scheduled', 'wake_fired', 'wake_canceled']);
+const TRACE_EVENT_LIMIT = 8;
+const LAST_MESSAGE_CHARS = 600;
+
+// Each read keeps only the fields a pill or the work item view shows. Prompts and
+// histories that the Gateway sends with them never reach the browser, and the request's
+// own text only when the reader opens that one item's record.
 const WORK_ITEM_PILL_PROJECTIONS = {
   'work-item': (body, principalKey) => {
     const item = pillWorkItem(body.item, principalKey);
     return item && { item };
   },
+  // The opened item's cards, with what the agent chain draws: who holds each, which card
+  // opened it or is reviewed by it, what it is for and when it opened and closed.
   cards: (body, principalKey) => {
     const item = pillWorkItem(body.result?.workItem, principalKey);
     return item && Array.isArray(body.result.assignments) ? { item,
+      deliveryOwner: textOrNull(body.result.workItem.deliveryOwnerSessionKey),
       cards: body.result.assignments.filter((card) => card && typeof card.id === 'string').map((card) => ({
         id: card.id, state: textOrNull(card.state), holderKey: textOrNull(card.holderKey),
         ...(Number.isSafeInteger(card.rowVersion) ? { rowVersion: card.rowVersion } : {}),
+        ...pillCardLinks(card),
       })) } : undefined;
+  },
+  // What the reader opens Record to see: the request as written, its priority and when it was opened.
+  record: (body) => {
+    const item = body.result?.workItem;
+    return item && typeof item.id === 'string' ? { record: {
+      id: item.id, body: textOrNull(item.body), priority: numberOrNull(item.priority), createdAt: numberOrNull(item.createdAt),
+      assignments: Array.isArray(body.result.assignments) ? body.result.assignments.length : null,
+    } } : undefined;
+  },
+  // The item's latest recorded activity, newest first: what happened, when and on which card.
+  // Prompts, notes, files, commit references and mementos stay behind.
+  trace: (body) => {
+    const timeline = body.result?.timeline;
+    if (!Array.isArray(timeline)) return undefined;
+    const events = [];
+    for (let at = timeline.length - 1; at >= 0 && events.length < TRACE_EVENT_LIMIT; at -= 1) {
+      const row = timeline[at];
+      if (!row || typeof row !== 'object' || !TRACE_EVENT_TYPES.has(row.type) || !Number.isFinite(row.at)) continue;
+      events.push({
+        type: row.type, at: row.at, assignmentId: textOrNull(row.assignmentId),
+        ...(row.type === 'attest' ? { kind: textOrNull(row.kind), verdict: textOrNull(row.verdict) } : {}),
+        ...(row.type === 'wake_scheduled' ? { dueAt: numberOrNull(row.dueAt) } : {}),
+      });
+    }
+    return { events };
+  },
+  // The last thing one agent said in its own chat, shortened, as the way into that chat.
+  'last-message': (body) => {
+    if (!Array.isArray(body.items)) return undefined;
+    for (let at = body.items.length - 1; at >= 0; at -= 1) {
+      const row = body.items[at];
+      if (!row || row.role !== 'assistant' || row.messageType === 'marker' || typeof row.content !== 'string' ||
+          !row.content.trim() || (typeof row.sender === 'string' && row.sender.startsWith('process:'))) continue;
+      const time = typeof row.at === 'string' ? Date.parse(row.at) : row.at;
+      return { message: { text: row.content.trim().slice(0, LAST_MESSAGE_CHARS), clipped: row.content.trim().length > LAST_MESSAGE_CHARS,
+        at: numberOrNull(time) } };
+    }
+    return { message: null };
   },
   breathing: (body) => {
     const result = body.result;
@@ -400,6 +456,7 @@ const WORK_ITEM_PILL_PROJECTIONS = {
     return card && typeof card.id === 'string' ? { assignment: {
       id: card.id, state: textOrNull(card.state), workItemId: textOrNull(card.workItemId),
       holderKey: textOrNull(card.holderKey), rowVersion: numberOrNull(card.rowVersion),
+      ...pillCardLinks(card),
     } } : undefined;
   },
   // One question, by its key. Only the reader's own may be shown as waiting on them.
@@ -450,7 +507,8 @@ const WORK_ITEM_PILL_PROJECTIONS = {
 
 // Every route makes exactly one Gateway read, for one item, agent, turn or wait,
 // for the reader's own questions, or for one page of the work items the reader can read,
-// searched or not. Each is read as the reader; none lists the org.
+// searched or not. An opened item's record and activity, and the latest message of an
+// agent selected in it, are each one such read. Each is read as the reader; none lists the org.
 function parseWorkItemPillsTarget(pathname, routeParams, principalKey) {
   const asUser = `asUser=${encodeURIComponent(principalKey)}`;
   const dispatch = (verb, params) => ({ dispatch: { verb, asUser: principalKey, params } });
@@ -497,7 +555,11 @@ function parseWorkItemPillsTarget(pathname, routeParams, principalKey) {
   if (projection === 'wake') return { projection, path: `/api/wakes/${encodeURIComponent(id)}?${asUser}` };
   if (projection === 'assignment') return { projection, path: `/api/assignments/${encodeURIComponent(id)}?${asUser}` };
   if (projection === 'question') return { projection, path: `/api/decision-requests/${encodeURIComponent(id)}?${asUser}` };
-  if (projection === 'cards') return { projection, ...dispatch('work-item-get', { workItemId: id }) };
+  if (projection === 'cards' || projection === 'record') return { projection, ...dispatch('work-item-get', { workItemId: id }) };
+  if (projection === 'trace') return { projection, ...dispatch('work-item-trace', { workItemId: id }) };
+  if (projection === 'last-message') {
+    return { projection, path: `/api/sessions/${encodeURIComponent(id)}/messages?${asUser}&limit=50&tail=true` };
+  }
   if (projection === 'turn' && /^[1-9][0-9]*$/.test(id) && Number.isSafeInteger(Number(id))) {
     return { projection, path: `/api/turns/${id}?${asUser}` };
   }

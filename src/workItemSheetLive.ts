@@ -1,10 +1,11 @@
-import { isIdleBreathing, onePerChain, raiserSession, waitTargetItem, type AgentNames, type ChainGroup, type ChainStep,
-  type WorkItemBreathing, type WorkItemCards, type WorkItemQuestion, type WorkItemSheetData, type WorkItemSheetTransport, type WorkItemWait } from './workItemChain';
+import { isIdleBreathing, onePerChain, raiserSession, waitTargetCard, waitTargetItem, type AgentNames, type ChainGroup, type ChainStep,
+  type WorkItemBreathing, type WorkItemCard, type WorkItemCardLinks, type WorkItemCards, type WorkItemQuestion, type WorkItemSheetData,
+  type WorkItemSheetTransport, type WorkItemWait } from './workItemChain';
 import type { WorkItemNoticeRefs, WorkItemTurn } from './workItemPills';
 import type { WorkItemSummary } from './types';
 
 /** One card, read by its key. */
-export interface WorkItemCardRow {
+export interface WorkItemCardRow extends WorkItemCardLinks {
   readonly id: string;
   readonly open: boolean;
   readonly workItemId: string | null;
@@ -149,6 +150,8 @@ export class WorkItemSheetLive {
   private requestCounter = 0;
 
   private cards = new Map<string, { readonly open: boolean; readonly holderKey: string | null }>();
+  /** Each card's newest row with its place in the agent chain, for cards a notice opened, closed or moved. */
+  private cardRows = new Map<string, WorkItemCard>();
   private waits = new Map<string, WorkItemWait>();
   private heads = new Map<string, readonly ChainStep[]>();
   private breathingHeads = new Map<string, readonly ChainStep[]>();
@@ -195,6 +198,7 @@ export class WorkItemSheetLive {
       this.missedMembership = false;
     }
     this.cards = new Map((data.cards ?? []).map(card => [card.id, { open: card.open, holderKey: card.holderKey }]));
+    this.cardRows.clear();
     this.waits.clear();
     this.goneWakes.clear();
     this.heads.clear();
@@ -495,8 +499,14 @@ export class WorkItemSheetLive {
       if (row && !this.newer(`assignment ${id}`, row.rowVersion)) return;
       const before = this.cards.get(id);
       const ours = row !== undefined && row.workItemId === this.options.id;
-      if (ours) this.cards.set(id, { open: row.open, holderKey: row.holderKey });
-      else this.cards.delete(id);
+      if (ours) {
+        this.cards.set(id, { open: row.open, holderKey: row.holderKey });
+        const { workItemId: _item, ...card } = row;
+        this.cardRows.set(id, card);
+      } else {
+        this.cards.delete(id);
+        this.cardRows.delete(id);
+      }
       const holder = (ours ? row.holderKey : before?.holderKey) ?? null;
       const open = ours && row.open;
       if (!open || before?.holderKey !== holder) {
@@ -721,8 +731,10 @@ export class WorkItemSheetLive {
     const title = item && (item === this.options.id ? this.base?.item.title : this.options.itemTitle?.(item));
     // A wait on another item names it when it is already loaded; following it would be another read.
     if (title) return [tag({ ...base, target: { kind: 'item', title } })];
-    return [tag({ ...base, target: { kind: 'notice', name: wait.conditionKind, scope: wait.conditionScope } }),
-      { kind: 'unreadable', what: 'notice' }];
+    const card = waitTargetCard(wait.conditionScope, [...this.cards.keys()].map(id => ({ id })));
+    const notice = { ...base, target: { kind: 'notice' as const, name: wait.conditionKind, scope: wait.conditionScope } };
+    if (card) return [tag({ ...notice, card })];
+    return [tag(notice), { kind: 'unreadable', what: 'notice' }];
   }
 
   /** One known wait step, as its newest row says. */
@@ -807,7 +819,15 @@ export class WorkItemSheetLive {
         questions = base.questions === undefined && merged.size === 0 ? undefined : [...merged.values()];
       }
       const shownJoined = [...this.extraHolders].filter(holder => !groups.some(group => group.holder === holder));
-      data = { ...base, groups: this.scopedRefs ? onePerChain(groups) : groups,
+      // The chain draws every card: those the opening read returned as their newest rows say, then any a notice added.
+      const cards = base.cards && [
+        ...base.cards.flatMap((card): WorkItemCard[] => {
+          const now = this.cards.get(card.id);
+          return now ? [{ ...card, ...this.cardRows.get(card.id), ...now }] : [];
+        }),
+        ...[...this.cardRows.values()].filter(card => this.cards.has(card.id) && !base.cards!.some(known => known.id === card.id)),
+      ];
+      data = { ...base, groups: this.scopedRefs ? onePerChain(groups) : groups, ...(cards && { cards }),
         questions, moreHolders: base.moreHolders + shownJoined.length,
         ...(this.extraHolders.size ? { joined: [...this.extraHolders] } : {}) };
     }

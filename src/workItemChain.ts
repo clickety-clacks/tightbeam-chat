@@ -1,9 +1,67 @@
 import type { WorkItemSummary } from './types';
 
+/** How a card sits among the item's other cards. Absent on Chat services that do not send it. */
+export interface WorkItemCardLinks {
+  /** The card this one was opened under. */
+  readonly parentId?: string | null;
+  /** The card this one reviews. */
+  readonly reviewsId?: string | null;
+  /** The agent that opened it. */
+  readonly openedBy?: string | null;
+  /** What the card is for, in its opener's words. */
+  readonly subject?: string | null;
+  readonly openedAt?: number | null;
+  readonly closedAt?: number | null;
+}
+
+export interface WorkItemCard extends WorkItemCardLinks {
+  readonly id: string;
+  readonly open: boolean;
+  readonly holderKey: string | null;
+  readonly rowVersion?: number | null;
+}
+
 export interface WorkItemCards {
   readonly item: WorkItemSummary;
-  readonly cards: readonly { readonly id: string; readonly open: boolean; readonly holderKey: string | null;
-    readonly rowVersion?: number | null }[];
+  readonly cards: readonly WorkItemCard[];
+  /** The agent accountable for delivering the item, when the item records one. */
+  readonly owner?: string | null;
+}
+
+/** What the reader opens an item's record to see. Read only then. */
+export interface WorkItemRecord {
+  /** The request as written; null when the item records none. */
+  readonly body: string | null;
+  readonly priority: number | null;
+  readonly createdAt: number | null;
+  readonly assignments: number | null;
+}
+
+/** One entry of an item's recorded activity. */
+export interface WorkItemActivityEvent {
+  readonly type: 'turn_start' | 'turn_end' | 'attest' | 'wake_scheduled' | 'wake_fired' | 'wake_canceled';
+  readonly at: number;
+  readonly assignmentId: string | null;
+  /** An attest's kind: progress, verdict or completion. */
+  readonly kind?: string | null;
+  readonly verdict?: string | null;
+  readonly dueAt?: number | null;
+}
+
+/** The last thing an agent said in its own chat, shortened. */
+export interface AgentLastMessage {
+  readonly text: string;
+  readonly clipped: boolean;
+  readonly at: number | null;
+}
+
+/** Reads the work item view makes for what the reader opens or selects in it. Each call is exactly one Gateway read. */
+export interface WorkItemViewTransport {
+  readRecord(id: string, signal: AbortSignal): Promise<WorkItemRecord | undefined>;
+  /** The item's latest activity, newest first. */
+  readActivity(id: string, signal: AbortSignal): Promise<readonly WorkItemActivityEvent[] | undefined>;
+  /** Null when the agent has said nothing the reader can read; undefined when its chat cannot be read. */
+  readLastMessage(sessionKey: string, signal: AbortSignal): Promise<AgentLastMessage | null | undefined>;
 }
 
 /** One bounded answer about what an item, one of its cards, or an agent is doing. */
@@ -74,7 +132,9 @@ export type ChainStep =
       /** False when the agent did not tie this wait to the tapped item. */
       readonly tied: boolean;
       /** Set by someone other than the agent it wakes. */
-      readonly setByOther: boolean }
+      readonly setByOther: boolean;
+      /** The card of the tapped item this wait names, when it names one. */
+      readonly card?: string }
   | { readonly kind: 'running'; readonly agent: string; readonly title: string | null; readonly since: number | null; readonly tied: boolean; readonly turnSeq?: number }
   | { readonly kind: 'queued'; readonly agent: string }
   | { readonly kind: 'idle'; readonly agent: string; readonly title: string | null; readonly endedAt: number | null }
@@ -116,6 +176,8 @@ export interface WorkItemSheetData {
   readonly assignmentTurns?: readonly number[];
   /** Every card the opening read returned, so later notices can be matched to this item. */
   readonly cards?: WorkItemCards['cards'];
+  /** The agent accountable for delivering the item, when the item records one. */
+  readonly owner?: string | null;
   /** The wake each shown wait step was read from. */
   readonly stepWakes?: WeakMap<ChainStep, string>;
   readonly reads: number;
@@ -130,6 +192,14 @@ const IDLE_REASONS = new Set(['no_current_path', 'latest_terminal_failed', 'late
 
 export function waitTargetItem(scope: string | null): string | undefined {
   return FULL_ITEM.exec(scope ?? '')?.[1];
+}
+
+const CARD_ID = /^(?:assignment:)?(asg_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/** The card of this item a wait's scope names, when it names one. */
+export function waitTargetCard(scope: string | null, cards: readonly { readonly id: string }[]): string | undefined {
+  const id = CARD_ID.exec(scope ?? '')?.[1];
+  return id && cards.some(card => card.id === id) ? id : undefined;
 }
 
 export function isIdleBreathing(state: WorkItemBreathing): boolean {
@@ -187,6 +257,7 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
   const cards = await spend(() => transport.readCards(id, signal));
   if (!cards) return undefined;
   const { item } = cards;
+  const itemCards = cards.cards;
   const open = item.state === 'open' ? cards.cards.filter((card) => card.open) : [];
   // Every agent before any agent's second card.
   const repeats = (card: typeof open[number], at: number) => card.holderKey !== null && open.findIndex((other) => other.holderKey === card.holderKey) < at;
@@ -218,8 +289,17 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
     };
     if (!wait.conditionKind) return [step({ kind: 'time' }), { kind: 'unreadable', what: 'time' }];
     const target = waitTargetItem(wait.conditionScope);
-    if (!target) return [step({ kind: 'notice', name: wait.conditionKind, scope: wait.conditionScope }),
-      { kind: 'unreadable', what: 'notice' }];
+    if (!target) {
+      // A notice about one of this item's own cards is a wait on the agent that holds it.
+      const card = waitTargetCard(wait.conditionScope, itemCards);
+      const shown = step({ kind: 'notice', name: wait.conditionKind, scope: wait.conditionScope });
+      if (card && shown.kind === 'wait') {
+        const named: ChainStep = { ...shown, card };
+        stepWakes.set(named, wakeId);
+        return [named];
+      }
+      return [shown, { kind: 'unreadable', what: 'notice' }];
+    }
     if (visited.has(target)) {
       return [step({ kind: 'item', title: target === item.id ? item.title : title ?? item.title }),
         { kind: 'loop', title: target === item.id ? item.title : title ?? item.title }];
@@ -346,7 +426,7 @@ export async function readWorkItemSheet(id: string, transport: WorkItemSheetTran
     ? [...assignmentActivity.values()].filter((seq): seq is number => seq !== null) : undefined;
   const assignmentTurns = [...new Set([...assignmentActivity.values()].filter((seq): seq is number => seq !== null))];
   return { item, questions, groups, cardGroups, moreHolders, reads, holderActivity, assignmentTurns, cards: cards.cards, stepWakes,
-    ...(assignmentRunning && { assignmentRunning }) };
+    ...(cards.owner !== undefined && { owner: cards.owner }), ...(assignmentRunning && { assignmentRunning }) };
 }
 
 /** An agent's several cards repeat what it is doing. Show each chain once, and what it did not tie to this item only if nothing is tied. */

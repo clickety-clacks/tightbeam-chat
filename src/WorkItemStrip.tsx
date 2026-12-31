@@ -1,18 +1,18 @@
 import { nextWorkItemActivityGeneration } from './workItemActivity';
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
 import { formatVisibleIds } from './activityPresentation';
 import { stripProvenanceMarkup } from './displayText';
 import {
-  AgentNames, foundState, readWorkItemSheet, type ChainStep, type WaitTarget, type WorkItemBreathing, type WorkItemCards,
-  type WorkItemSheetData, type WorkItemSheetTransport, type WorkItemWait,
+  AgentNames, foundState, readWorkItemSheet, type WorkItemBreathing, type WorkItemCards,
+  type WorkItemSheetData, type WorkItemSheetTransport, type WorkItemViewTransport, type WorkItemWait,
 } from './workItemChain';
 import { workItemBaseState, type WorkItemPill, type WorkItemPills, type WorkItemPillState } from './workItemPills';
 import { isWorkItemId } from './workItemId';
 import { orderByMention } from './workItemMentions';
 import type { WorkItemCloseReason, WorkItemPlan, WorkItemSummary } from './types';
-import { agoText, clockText, untilText } from './workItemTime';
 import { WorkItemSheetLive, type WorkItemSheetLiveReads, type WorkItemSheetLiveView } from './workItemSheetLive';
-import { WorkItemPlanSteps } from './WorkItemPlanSteps';
+import { WorkItemView, type AgentChatLink } from './WorkItemView';
+import { ViewIcon } from './workItemGlyphs';
 import './workItemPills.css';
 
 const words: Readonly<Record<WorkItemPillState, string>> = {
@@ -58,8 +58,10 @@ function stateText(state: WorkItemPillState, stale: boolean, item?: WorkItemSumm
   return stale ? `Was ${word.toLowerCase()}` : word;
 }
 
-const Pill = memo(function Pill({ pill, onOpen, register }: {
+const Pill = memo(function Pill({ pill, open, onOpen, register }: {
   readonly pill: WorkItemPill;
+  /** Its work item is the one open above the strip. */
+  readonly open: boolean;
   readonly onOpen: (id: string, trigger: HTMLElement) => void;
   readonly register: (id: string, element: HTMLElement | null) => void;
 }) {
@@ -67,7 +69,7 @@ const Pill = memo(function Pill({ pill, onOpen, register }: {
   const text = stateText(pill.state, pill.stale, pill.summary);
   const full = plain(pill.title);
   return <button type="button" ref={ref} className={`tb-chat-work-pill${pill.stale ? ' tb-chat-work-pill-stale' : ''}`}
-    data-state={pill.state} data-work-item={pill.id} title={full}
+    data-state={pill.state} data-work-item={pill.id} title={full} aria-pressed={open}
     aria-label={`${full}. ${text}${pill.stale ? '. Changed, not read again yet' : ''}`} onClick={(event) => onOpen(pill.id, event.currentTarget)}>
     <span className={`tb-chat-work-disc${pill.state === 'working' ? ' tb-chat-work-ring' : ''}`}><Icon name={pill.state} /></span>
     <span className="tb-chat-work-pill-text">
@@ -96,7 +98,9 @@ const touchStrip = () => typeof window !== 'undefined' && typeof window.matchMed
   window.matchMedia('(hover: none), (pointer: coarse)').matches;
 
 /** The strip above the message box. It is absent while there is nothing to show. */
-export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, mentioned = NO_MENTIONS, decisions, decisionCount = 0, onSearch }: {
+export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, mentioned = NO_MENTIONS, decisions, decisionCount = 0, onSearch, openId }: {
+  /** The work item open above the strip; its pill is shown pressed. */
+  readonly openId?: string;
   /** Work item search. Its button sits beyond the leftmost pill: shown with a mouse, revealed on touch by swiping right. */
   readonly onSearch?: (trigger: HTMLElement) => void;
   readonly decisions?: ReactNode;
@@ -234,80 +238,10 @@ export function WorkItemStrip({ pills, folded, fetchFailed, onOpen, onShown, men
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20.5 20.5" /></svg>
       </button>}
       {decisions}
-      {ordered.map((pill) => <Pill key={pill.id} pill={pill} onOpen={onOpen} register={register} />)}
+      {ordered.map((pill) => <Pill key={pill.id} pill={pill} open={pill.id === openId} onOpen={onOpen} register={register} />)}
       {onSearch && <span ref={spacer} className="tb-chat-work-strip-spacer" aria-hidden="true" />}
     </div>}
   </div>;
-}
-
-function When({ since, until, untilLabel, strong = false, now }: {
-  readonly since: number | null; readonly until: number | null; readonly untilLabel: string;
-  readonly strong?: boolean; readonly now: number;
-}) {
-  if (since === null && until === null) return null;
-  return <dl className={`tb-chat-work-when${strong ? ' tb-chat-work-when-strong' : ''}`}>
-    {since !== null && <><dt>Since</dt><dd><b>{clockText(since, now)}</b> · {agoText(since, now)}</dd></>}
-    {until !== null && <><dt>{untilLabel}</dt><dd className="tb-chat-work-until"><b>{clockText(until, now)}</b> · {untilText(until, now)}</dd></>}
-  </dl>;
-}
-
-function waitText(target: Exclude<WaitTarget, { kind: 'time' }>): ReactNode {
-  switch (target.kind) {
-    case 'item': return <>Waits for a notice about <b>{plain(target.title)}</b>.</>;
-    case 'notice': return <>Waits for a notice named <b>{plain(target.name)}</b>
-      {target.scope && <> ({plain(target.scope)})</>}.</>;
-    case 'agent': return <>Cannot go on until <b>{plain(target.agent)}</b> answers.</>;
-  }
-}
-
-const endText: Readonly<Record<string, string>> = { closed: 'is done', failed: 'failed', iceboxed: 'is shelved' };
-const unreadable: Readonly<Record<Exclude<Extract<ChainStep, { kind: 'unreadable' }>['what'], 'time'>, readonly [string, string]>> = {
-  notice: ['Can’t tell who will send it', 'The notice names no work item that can be looked up, and Tightbeam does not record who will send it.'],
-  item: ['Can’t tell what comes next', 'What this waits on could not be read.'],
-  wait: ['This wait could not be read', 'It may just have ended.'],
-};
-
-function Step({ step, now, groupAgent }: {
-  readonly step: ChainStep; readonly now: number; readonly groupAgent?: string;
-}) {
-  const actorAlreadyShown = 'agent' in step && groupAgent === plain(step.agent);
-  const purpose = actorAlreadyShown && step.kind === 'wait' && step.reason ? plain(step.reason) : '';
-  const line = (icon: keyof typeof paths, kind: string, title: string, body: ReactNode, extra?: ReactNode, ring = false) =>
-    <li className={`tb-chat-work-step tb-chat-work-step-${kind}`}>
-      <span className={`tb-chat-work-node${ring ? ' tb-chat-work-ring' : ''}`}><Icon name={icon} /></span>
-      <div>{purpose ? <h3>{purpose}</h3> : !actorAlreadyShown && <h3>{plain(title)}</h3>}{body !== null && <p className="tb-chat-work-what">{body}</p>}{extra}</div>
-    </li>;
-  switch (step.kind) {
-    case 'wait': {
-      if (step.target.kind === 'time') {
-        const reason = step.reason ? plain(step.reason) : '';
-        const checkLabel = step.until !== null && step.until > now ? 'Next check' : 'Scheduled check';
-        return line('waiting', 'wait', step.agent, step.recurring ? 'Checks on a recurring schedule.' : null, <>
-          {reason && !purpose && <p className="tb-chat-work-why">{reason}</p>}
-          <When since={step.since} until={step.until} untilLabel={checkLabel} strong now={now} />
-        </>);
-      }
-      return line('waiting', 'wait', step.agent, waitText(step.target), <>
-        <When since={step.since} until={step.until} untilLabel="At the latest" now={now} />
-        {!purpose && <p className={`tb-chat-work-why${step.reason ? '' : ' tb-chat-work-why-none'}`}>{step.reason ? plain(step.reason) : 'No reason given'}</p>}
-        {!step.tied && <p className="tb-chat-work-note">The agent did not tie this wait to this work item. It may be for other work it has.</p>}
-        {step.setByOther && <p className="tb-chat-work-note">Someone else set this reminder.</p>}
-      </>);
-    }
-    case 'running': return line('working', 'run', step.agent, step.tied
-      ? <>Running a turn on {step.title ? <b>{plain(step.title)}</b> : 'this work'} now.</>
-      : 'Running a turn now. It is not tied to this work, so it may be about something else.',
-    <When since={step.since} until={null} untilLabel="" now={now} />, true);
-    case 'queued': return line('held', 'idle', step.agent, 'Has a message or turn about to start.');
-    case 'idle': return line('held', 'idle', step.agent, <>Has {step.title ? <b>{plain(step.title)}</b> : 'this work'}. No turn is running and no wait is set, so nothing is moving.
-      {step.endedAt !== null && ` Its last turn ended ${agoText(step.endedAt, now)}.`}</>);
-    case 'retired': return line('between-hands', 'idle', step.agent, 'This agent has been retired while still holding the work, so nobody is on it.');
-    case 'ended': return line('done', 'idle', step.title, `That work ${endText[step.state] ?? 'has ended'}. The notice has not come.`);
-    case 'nobody': return line('between-hands', 'idle', step.title, 'No agent has that work now.');
-    case 'loop': return line('loop', 'loop', 'This comes back to where it started', <>It leads back to <b>{plain(step.title)}</b>, so each waits for the other and neither is running.</>);
-    case 'limit': return line('unknown', 'unknown', 'Stopped here', 'There is more, but a tap follows only so far.');
-    case 'unreadable': return step.what === 'time' ? null : line('unknown', 'unknown', unreadable[step.what][0], unreadable[step.what][1]);
-  }
 }
 
 const endings: Readonly<Partial<Record<WorkItemPillState, string>>> = {
@@ -319,7 +253,7 @@ const endings: Readonly<Partial<Record<WorkItemPillState, string>>> = {
 type SheetState = { readonly status: 'looking' } | { readonly status: 'failed' } | { readonly status: 'gone' }
   | { readonly status: 'ready'; readonly data: WorkItemSheetData } | { readonly status: 'updated' };
 
-type SheetReads = WorkItemSheetTransport & Partial<WorkItemSheetLiveReads>;
+type SheetReads = WorkItemSheetTransport & Partial<WorkItemSheetLiveReads> & Partial<WorkItemViewTransport>;
 const liveReads = (transport: SheetReads): WorkItemSheetLiveReads | undefined =>
   transport.readAssignment && transport.readQuestion && transport.readSession && transport.readTurn
     ? transport as WorkItemSheetLiveReads : undefined;
@@ -371,26 +305,27 @@ function viaLive(transport: WorkItemSheetTransport, live: WorkItemSheetLive) {
   return { reads, covered, failed: () => failed, reusedCovered: () => reusedCovered };
 }
 
-/** Agents a plan names, so each can be named once rather than shown by key. */
-function planSessions(plan: WorkItemPlan | undefined): readonly string[] {
-  if (!plan) return [];
+/** Agents the view names: those a plan names, the item's owner and whoever holds its cards. Each is named once rather than shown by key. */
+function namedSessions(plan: WorkItemPlan | undefined, data: Pick<WorkItemSheetData, 'cards' | 'owner'> | undefined): readonly string[] {
   const keys = new Set<string>();
-  if (plan.updatedBySession) keys.add(plan.updatedBySession);
-  for (const step of plan.steps) {
+  if (plan?.updatedBySession) keys.add(plan.updatedBySession);
+  for (const step of plan?.steps ?? []) {
     if (step.updatedBySession) keys.add(step.updatedBySession);
     for (const row of step.confirmations) if (row.bySession) keys.add(row.bySession);
   }
+  if (data?.owner) keys.add(data.owner);
+  for (const card of data?.cards ?? []) if (card.holderKey) keys.add(card.holderKey);
   return [...keys];
 }
 
 /**
- * The work item viewer. Embedded in Chat it is a dialog that the reader closes with its x;
- * standalone it is the page itself. Both are this one component. With a plan it shows the
- * plan's steps; on Gateways without plans, and for items with none, the current state.
- * Everything here is read only because the reader opened this one item, or because a notice
- * named a record it shows.
+ * The work item view and the reads that keep it current. Embedded in Chat it fills the
+ * conversation above the strip, which stays in reach, and the reader returns to the chat
+ * with its x; standalone it is the page itself. Both are this one component. Everything here
+ * is read only because the reader opened this one item, selected something in it, or because
+ * a notice named a record it shows.
  */
-export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, onWebLinkClick, focusStep, standalone = false }: {
+export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, onWebLinkClick, agentChat, focusStep, standalone = false }: {
   readonly id: string;
   readonly pills: WorkItemPills;
   readonly transport: SheetReads;
@@ -399,23 +334,19 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
   readonly onClose?: () => void;
   readonly onInsert?: (id: string) => boolean;
   readonly onWebLinkClick?: (url: URL) => boolean;
-  /** A plan step to open the viewer at. */
+  /** Where an agent's own chat opens from here. */
+  readonly agentChat?: (sessionKey: string) => AgentChatLink | undefined;
+  /** A plan step to open the view at. */
   readonly focusStep?: string;
   readonly standalone?: boolean;
 }) {
   const snapshot = useSyncExternalStore(pills.subscribe, pills.getSnapshot, pills.getSnapshot);
   const pill = snapshot.find((row) => row.id === id);
-  // Finished work that has not changed since its one read needs nothing more. Open
-  // work is always read: a question can be open with no agent holding it.
-  const settled = pill && !pill.stale && pill.summary.state !== 'open';
   const [state, setState] = useState<SheetState>({ status: 'looking' });
   const [attempt, setAttempt] = useState(0);
   const [copyFeedback, setCopyFeedback] = useState<{ status: 'copied' | 'unavailable' }>();
   const [now, setNow] = useState(() => Date.now());
-  const sheet = useRef<HTMLElement>(null);
-  const closeButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
-  const readNow = useRef(!settled);
   // Open work stays current from notices while the dialog is open, when the connection can carry its subscriptions.
   const [live, setLive] = useState<WorkItemSheetLive>();
   const liveView = useSyncExternalStore(live?.subscribe ?? noLive, live?.getSnapshot ?? (() => NO_LIVE), live?.getSnapshot ?? (() => NO_LIVE));
@@ -430,8 +361,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
   }, [id]);
   const [, setNamed] = useState(0);
 
+  // Every opening reads the item: finished work too, whose agents and assignments its chain draws.
   useEffect(() => {
-    if (!readNow.current) return;
     const controller = new AbortController();
     setState({ status: 'looking' });
     const reads = liveReads(transport);
@@ -554,7 +485,6 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     if (other !== id) return;
     readOrder.current.applied = ++readOrder.current.issued;
     unavailable.current = true;
-    readNow.current = true;
     setPlanSeen(undefined);
     setState({ status: 'gone' });
   }), [id, pills]);
@@ -567,29 +497,13 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     const timer = setTimeout(() => setCopyFeedback(undefined), 1_500);
     return () => clearTimeout(timer);
   }, [copyFeedback]);
-  useLayoutEffect(() => { closeButton.current?.focus({ preventScroll: true }); }, []);
-  useEffect(() => {
-    if (!onClose) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (event.key === 'Escape') { event.preventDefault(); onClose(); return; }
-      if (event.key !== 'Tab' || !sheet.current) return;
-      const stops = [...sheet.current.querySelectorAll<HTMLElement>('button, a[href], [tabindex="0"]')];
-      const index = stops.indexOf(document.activeElement as HTMLElement);
-      const next = stops[(index + (event.shiftKey ? -1 : 1) + stops.length) % stops.length];
-      event.preventDefault();
-      next?.focus();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   // The plan rides on every item read this dialog already makes: the pill, the sheet's own
   // read and live item updates. The newest of them wins. Gateways without plans send none.
   const sheetItem = state.status === 'ready' ? (liveView.data ?? state.data).item : undefined;
   const plan = state.status === 'gone' ? undefined : [pill?.summary, sheetItem, planSeen].reduce<WorkItemSummary | undefined>((best, row) =>
     row && row.id === id && (!best || row.rowVersion > best.rowVersion) ? row : best, undefined)?.plan;
-  const planKeys = planSessions(plan).filter(key => !names.get(key)).join('\n');
+  const shownData = state.status === 'ready' ? liveView.data ?? state.data : undefined;
+  const planKeys = namedSessions(plan, shownData).filter(key => !names.get(key)).join('\n');
   const namesAsked = useRef(new Set<string>());
   // Names are read for as long as the viewer is open; one arriving must not stop the others.
   const namesLifetime = useRef<AbortController | undefined>(undefined);
@@ -628,7 +542,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
   // the same state cannot revive them.
   const kept = tap && item && tap.item.state === item.state && (sameHolders || live) ? tap : undefined;
   // With live updates, a holder who left drops out, and one who joined is counted
-  // until the dialog can read what they do.
+  // until the view can read what they do.
   const data = kept && live && !sameHolders && item ? {
     ...kept,
     groups: kept.groups.filter(group => !group.holder || item.holders.includes(group.holder)),
@@ -639,99 +553,57 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
       return joined ? { moreHolders: kept.moreHolders + joined } : {};
     })(),
   } : kept;
-  const currentGroups = data?.groups.flatMap(group => {
+  const currentGroups = useMemo(() => data?.groups.flatMap(group => {
     const steps = group.steps.filter(step =>
       step.kind !== 'running' || step.turnSeq === undefined ||
         (!pill?.endedTurns?.has(step.turnSeq) && !pill?.lapsedTurns?.has(step.turnSeq)));
     return steps.length ? [{ ...group, steps }] : [];
-  }) ?? [];
-  const groups = currentGroups.flatMap(group => {
-    const steps = group.steps.filter(step =>
-      !(step.kind === 'wait' && step.target.kind === 'time' && !step.tied) &&
-      !(step.kind === 'unreadable' && step.what === 'time'));
-    return steps.length ? [{ ...group, steps }] : [];
-  }) ?? [];
+  }) ?? [], [data, pill?.endedTurns, pill?.lapsedTurns]);
+  // Work that ended while it was shown keeps its drawing, who held what, and says nothing
+  // more of what its agents are doing.
+  const ended = tap && !data && item && item.state !== 'open';
+  const drawn = useMemo(() => data ? { ...data, groups: currentGroups }
+    : ended ? { ...tap, item, groups: [], questions: [], moreHolders: 0 } : undefined, [data, currentGroups, ended, tap, item]);
   useLayoutEffect(() => {
-    if (tap && !data) setState({ status: 'updated' });
-  }, [tap, data]);
+    if (tap && !drawn) setState({ status: 'updated' });
+  }, [tap, drawn]);
   const base = item && item !== summary ? workItemBaseState(item, pill?.endedTurns) : pill?.state ?? 'held';
   const found = data && foundState({ ...data, groups: currentGroups });
-  // A turn the strip confirmed running outranks a wait the dialog read earlier.
+  // A turn the strip confirmed running outranks a wait the view read earlier.
   const shown: WorkItemPillState = (live && found !== 'you' && item?.state === 'open' && pill?.state === 'working' ? 'working' : found) ??
     (item?.state === 'open' && pill?.batchActive ? 'working' : base);
-  const ended = base === 'done' ? `${stateText(base, false, item)}.` : item && endings[base];
+  const ending = base === 'done' ? `${stateText(base, false, item)}.` : item && endings[base];
   const canUseId = state.status !== 'gone' && item && isWorkItemId(id);
   const shortId = formatVisibleIds(id);
   const copied = copyFeedback?.status === 'copied';
-  const lead = shown === 'you' ? 'The next move is yours.' : undefined;
-  const body = <section ref={sheet} className={`tb-chat-work-sheet tb-chat-work-viewer${plan ? ' tb-chat-work-viewer-plan' : ''}`}
-      {...(standalone ? { 'aria-labelledby': titleId } : { role: 'dialog', 'aria-modal': true, 'aria-labelledby': titleId })}
-      data-work-item-viewer={id}>
-      {onClose && <button ref={closeButton} type="button" className="tb-chat-modal-close" aria-label="Close work item" onClick={onClose}>×</button>}
-      <div className="tb-chat-work-sheet-scroll" tabIndex={0} data-plan-scroll>
-        <header>
-          <div className="tb-chat-work-sheet-meta">
-            <span className="tb-chat-work-chip" data-state={shown}><Icon name={shown} />
-              {stateText(shown, pill?.stale === true && !data, item)}</span>
-            {canUseId && (standalone ? <>
-              <button type="button" className="tb-chat-work-id-caption"
-                onClick={() => { void copyId(); }}>
-                {copied ? <><Icon name="done" /> Copied</> : <>{shortId} · Copy ID</>}
-              </button>
-              <span className="tb-chat-sr-only" role="status">{copied ? 'Copied' : ''}</span>
-            </> : <a className="tb-chat-work-id-caption" href={`/work-items/${encodeURIComponent(id)}`}
-              target="_blank" rel="noreferrer noopener" onClick={onWebLinkClick ? (event) => {
-                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                if (onWebLinkClick(new URL(event.currentTarget.href))) event.preventDefault();
-              } : undefined}>{shortId}</a>)}
-          </div>
-          <h2 id={titleId}>{item ? plain(item.title) : 'Work item'}</h2>
-          {canUseId && onInsert && <button type="button" className="tb-chat-work-id-action" onClick={() => {
-            if (!onInsert(id)) setCopyFeedback({ status: 'unavailable' });
-          }}>
-            Insert work item ID
-          </button>}
-        </header>
-        <div className="tb-chat-work-sheet-body" aria-live="polite" aria-busy={state.status === 'looking' && readNow.current}>
-          {canUseId && copyFeedback?.status === 'unavailable' && <p role="status">Select the work item ID to copy it. <code>{id}</code></p>}
-          {(settled || state.status === 'updated') && !data && ended && <p className="tb-chat-work-box">{ended}{item?.failReason && ` ${plain(item.failReason)}`}</p>}
-          {readNow.current && state.status === 'looking' && <p className="tb-chat-work-note" role="status">Looking…</p>}
-          {readNow.current && state.status === 'gone' && <p className="tb-chat-work-box">This work item is no longer available.</p>}
-          {readNow.current && state.status === 'failed' && <p className="tb-chat-work-box">This could not be read. <button type="button"
-            onClick={() => setAttempt((value) => value + 1)}>Try again</button></p>}
-          {data && <>
-            {lead && <p>{lead}</p>}
-            {data.questions === undefined && <p className="tb-chat-work-note">Your open questions could not be read, so this may also be waiting on you.</p>}
-            {data.questions?.map((question) => <div className="tb-chat-work-question" key={question.id}>
-              <h3>Waiting on you</h3>
-              <p className="tb-chat-work-question-text">{formatVisibleIds(stripProvenanceMarkup(question.question))}</p>
-              {question.options.length > 0 && <ul>{question.options.map((option) => <li key={option}>{plain(option)}</li>)}</ul>}
-              <When since={question.raisedAt} until={question.deadlineAt} untilLabel="Answer by" now={now} />
-              <p className="tb-chat-work-note">Asked by {plain(question.asker)}</p>
-            </div>)}
-            {!plan && <>
-              {groups.map((group, index) => <div key={index}>
-                {groups.length > 1 && <p className="tb-chat-work-group">{plain(group.agent)}</p>}
-                <ol className="tb-chat-work-chain">{group.steps.map((step, at) => <Step key={at} step={step} now={now}
-                  groupAgent={groups.length > 1 && at === 0 ? plain(group.agent) : undefined} />)}</ol>
-              </div>)}
-              {data.moreHolders > 0 && <p className="tb-chat-work-note">{data.moreHolders} more {data.moreHolders === 1 ? 'agent has' : 'agents have'} this work.</p>}
-              {groups.length === 0 && ended && <p className="tb-chat-work-box">{ended}{item?.failReason && ` ${plain(item.failReason)}`}</p>}
-            </>}
-          </>}
-          {plan && <WorkItemPlanSteps plan={plan} name={key => names.get(key)} now={now} focusStep={focusStep} />}
-        </div>
-      </div>
-    </section>;
-  if (standalone) return <div className="tb-chat-work-items tb-chat-work-standalone">{body}</div>;
-  return <div className="tb-chat-work-items tb-chat-work-layer tb-chat-work-viewer-layer">
-    <button type="button" className="tb-chat-work-scrim" aria-label="Close work item" tabIndex={-1} onClick={onClose} />
-    {body}
-  </div>;
+  const page = `/work-items/${encodeURIComponent(id)}`;
+  const toPage = onWebLinkClick ? (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (onWebLinkClick(new URL(event.currentTarget.href))) event.preventDefault();
+  } : undefined;
+  // The item's ID is one action wherever it is written: the page of its own from Chat, Copy ID on that page.
+  const idAction = (className: string, text: string) => standalone
+    ? <button type="button" className={className} title="Copy ID" onClick={() => { void copyId(); }}>
+      {copied ? <><ViewIcon name="done" /> Copied</> : text}</button>
+    : <a className={className} href={page} target="_blank" rel="noreferrer noopener" onClick={toPage}>{text}</a>;
+  const view = <WorkItemView id={id} titleId={titleId} item={state.status === 'gone' ? undefined : item} plan={plan}
+    shown={shown} stateWords={stateText(shown, pill?.stale === true && !data, item)}
+    stateIcon={<svg className="tb-chat-wi-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{paths[shown]}</svg>}
+    status={state.status} data={drawn} ending={ending ? `${ending}${item?.failReason ? ` ${plain(item.failReason)}` : ''}` : undefined}
+    names={names} now={now} transport={transport} focusStep={focusStep}
+    idControl={canUseId ? <>{idAction('tb-chat-wi-id', standalone ? `${shortId} · Copy ID` : shortId)}
+      {standalone && <span className="tb-chat-wi-sr" role="status">{copied ? 'Copied' : ''}</span>}</> : undefined}
+    fullId={canUseId ? idAction('tb-chat-wi-fullid', id) : undefined}
+    idNotice={canUseId && copyFeedback?.status === 'unavailable'
+      ? <p className="tb-chat-wi-notice" role="status">Select the work item ID to copy it. <code>{id}</code></p> : undefined}
+    onInsert={canUseId && onInsert ? () => { if (!onInsert(id)) setCopyFeedback({ status: 'unavailable' }); } : undefined}
+    onRetry={() => setAttempt(value => value + 1)} onClose={onClose} agentChat={agentChat} onWebLinkClick={onWebLinkClick} />;
+  return <div className={`tb-chat-work-items ${standalone ? 'tb-chat-wi-standalone' : 'tb-chat-wi-layer'}`}>{view}</div>;
 }
 
 /** Strip and sheet together, for one opened conversation. */
-export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, openStep, onOpen, onClose, onInsert, mentioned, decisions, decisionCount, onSearch, onWebLinkClick }: {
+export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, openStep, onOpen, onClose, onInsert, mentioned, decisions, decisionCount, onSearch, onWebLinkClick, agentChat }: {
+  readonly agentChat?: (sessionKey: string) => AgentChatLink | undefined;
   readonly decisions?: ReactNode;
   readonly decisionCount?: number;
   readonly pills: WorkItemPills;
@@ -752,8 +624,8 @@ export function WorkItems({ pills, transport, folded, fetchFailed, onShown, open
 }) {
   const names = useMemo(() => new AgentNames(), [pills]);
   return <>
-    <WorkItemStrip decisions={decisions} decisionCount={decisionCount} pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} mentioned={mentioned} onSearch={onSearch} />
+    <WorkItemStrip decisions={decisions} decisionCount={decisionCount} pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} mentioned={mentioned} onSearch={onSearch} openId={openId} />
     {openId !== undefined && <WorkItemSheet key={`${openId}\n${openStep ?? ''}`} id={openId} pills={pills} transport={transport}
-      names={names} onClose={onClose} onInsert={onInsert} onWebLinkClick={onWebLinkClick} focusStep={openStep} />}
+      names={names} onClose={onClose} onInsert={onInsert} onWebLinkClick={onWebLinkClick} agentChat={agentChat} focusStep={openStep} />}
   </>;
 }

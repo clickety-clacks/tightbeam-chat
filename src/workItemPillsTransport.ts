@@ -1,7 +1,8 @@
 import { WorkItemActivityUnsupported } from './workItemPills';
 import { decodeWorkItemSummary, type Public019Channel } from './public019';
 import type {
-  WorkItemBreathing, WorkItemCards, WorkItemQuestion, WorkItemSheetTransport, WorkItemWait, AgentQuestion,
+  WorkItemActivityEvent, WorkItemBreathing, WorkItemCardLinks, WorkItemCards, WorkItemQuestion, WorkItemSheetTransport,
+  WorkItemViewTransport, WorkItemWait, AgentQuestion,
 } from './workItemChain';
 import type {
   WorkItemChange, WorkItemChangeConnection, WorkItemLiveTransport, WorkItemNoticeRefs, WorkItemTurn,
@@ -29,7 +30,7 @@ export interface WorkItemSearchTransport {
 
 /** The open dialog's own reads are optional: without them it keeps its opening read, as before. */
 export type WorkItemPillsTransport = WorkItemLiveTransport & WorkItemSheetTransport & Partial<WorkItemSheetLiveTransport>
-  & Partial<WorkItemSearchTransport>;
+  & Partial<WorkItemSearchTransport> & Partial<WorkItemViewTransport>;
 
 export interface WorkItemPillsTransportConfig {
   /** Approved host route; no credentials, query, or fragment. */
@@ -60,7 +61,17 @@ function noticeRefs(refs: Row): WorkItemNoticeRefs {
   return out;
 }
 
-export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfig): WorkItemPillsTransport & WorkItemSheetLiveTransport & WorkItemSearchTransport {
+const ACTIVITY_TYPES: ReadonlySet<string> = new Set<WorkItemActivityEvent['type']>(
+  ['turn_start', 'turn_end', 'attest', 'wake_scheduled', 'wake_fired', 'wake_canceled']);
+
+/** A card's place in the agent chain; nothing on Chat services that do not send it. */
+function cardLinks(card: Row): WorkItemCardLinks {
+  if (!('parentAssignmentId' in card) && !('subject' in card)) return {};
+  return { parentId: text(card.parentAssignmentId), reviewsId: text(card.reviewsAssignmentId), openedBy: text(card.openedBySession),
+    subject: text(card.subject), openedAt: number(card.openedAt), closedAt: number(card.closedAt) };
+}
+
+export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfig): WorkItemPillsTransport & WorkItemSheetLiveTransport & WorkItemSearchTransport & WorkItemViewTransport {
   const base = config.baseUrl.replace(/\/$/, '');
   const responseTimeoutMs = config.responseTimeoutMs ?? 15_000;
   const heartbeatTimeoutMs = config.heartbeatTimeoutMs ?? 45_000;
@@ -117,8 +128,33 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
       return body && { item: decodeWorkItemSummary(body.item), cards: rows(body.cards).flatMap((card) => {
         const cardId = text(card.id);
         return cardId ? [{ id: cardId, open: card.state === 'open', holderKey: text(card.holderKey),
-          ...(typeof card.rowVersion === 'number' ? { rowVersion: card.rowVersion } : {}) }] : [];
-      }) };
+          ...(typeof card.rowVersion === 'number' ? { rowVersion: card.rowVersion } : {}), ...cardLinks(card) }] : [];
+      }), ...('deliveryOwner' in body ? { owner: text(body.deliveryOwner) } : {}) };
+    },
+    async readRecord(id, signal) {
+      const body = await read(one('record', id), signal);
+      if (!body) return undefined;
+      if (!isRow(body.record) || body.record.id !== id) throw new Error('Work item read returned unusable data.');
+      const { record } = body;
+      return { body: text(record.body), priority: number(record.priority), createdAt: number(record.createdAt),
+        assignments: number(record.assignments) };
+    },
+    async readActivity(id, signal) {
+      const body = await read(one('trace', id), signal);
+      return body && rows(body.events).flatMap((event): WorkItemActivityEvent[] => {
+        const type = text(event.type);
+        const at = number(event.at);
+        return type && ACTIVITY_TYPES.has(type) && at !== null ? [{ type: type as WorkItemActivityEvent['type'], at,
+          assignmentId: text(event.assignmentId), kind: text(event.kind), verdict: text(event.verdict), dueAt: number(event.dueAt) }] : [];
+      });
+    },
+    async readLastMessage(sessionKey, signal) {
+      const body = await read(one('last-message', sessionKey), signal);
+      if (!body) return undefined;
+      if (body.message === null) return null;
+      const said = isRow(body.message) ? text(body.message.text) : null;
+      if (!isRow(body.message) || !said) throw new Error('Work item read returned unusable data.');
+      return { text: said, clipped: body.message.clipped === true, at: number(body.message.at) };
     },
     async readBreathing(kind, id, signal): Promise<WorkItemBreathing | undefined> {
       const body = await read(`pills/breathing/${kind}/${encodeURIComponent(id)}`, signal);
@@ -148,7 +184,7 @@ export function createWorkItemPillsTransport(config: WorkItemPillsTransportConfi
       if (!isRow(body.assignment) || body.assignment.id !== id) throw new Error('Work item read returned unusable data.');
       const card = body.assignment;
       return { id, open: card.state === 'open', workItemId: text(card.workItemId), holderKey: text(card.holderKey),
-        rowVersion: number(card.rowVersion) };
+        rowVersion: number(card.rowVersion), ...cardLinks(card) };
     },
     async readQuestion(id, signal) {
       const body = await read(one('question', id), signal);
