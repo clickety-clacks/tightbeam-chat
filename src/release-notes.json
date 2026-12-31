@@ -1,5 +1,19 @@
 [
   {
+    "version": "v0.1.173",
+    "items": [
+      {
+        "title": "One view for a work item and its plan",
+        "description": "Tapping a work item pill in Chat or Tuner now opens a single view with the work item record and its plan above a live drawing of what it depends on, with a readout and a link to the conversation of the agent working on it. The selected agent chat preview updates when its turn ends. Parallel steps and links from steps to agents need the newer Gateway; older Gateways show the single recorded step and still show real activity and waits. From the desktop app, agent chat links open in Tuner on the web, which switches in place."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.172",
     "items": [
       {
