@@ -207,6 +207,7 @@ export class WorkItemPills {
   private gap = false;
   private connection: WorkItemChangeConnection | undefined;
   private readonly unavailableListeners = new Set<(id: string) => void>();
+  private readonly gapListeners = new Set<() => void>();
   /** Open search results, refreshed on any change to work this reader can see. */
   private search: { readonly onChange: () => void; connection?: WorkItemChangeConnection } | undefined;
   private connecting: Promise<void> | undefined;
@@ -362,6 +363,16 @@ export class WorkItemPills {
     return () => { this.unavailableListeners.delete(listener); };
   }
 
+  /**
+   * Calls `listener` whenever changes may have gone unheard: the change connection was lost or
+   * could not be opened. An open view of an item the strip does not hold has no pill to carry
+   * this, so it listens here and shows what it read as last read until it reads the item again.
+   */
+  onGap(listener: () => void): () => void {
+    this.gapListeners.add(listener);
+    return () => { this.gapListeners.delete(listener); };
+  }
+
   /** A read made elsewhere says the reader can no longer see this item: forget it, and say so. */
   noteUnavailable(id: string): void {
     if (this.lifetime.signal.aborted) return;
@@ -488,6 +499,7 @@ export class WorkItemPills {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.listeners.clear();
     this.unavailableListeners.clear();
+    this.gapListeners.clear();
   }
 
   private want(id: string): boolean {
@@ -558,6 +570,7 @@ export class WorkItemPills {
       entry.runningTurns.clear();
       entry.turnRetries.clear();
     }
+    for (const listener of [...this.gapListeners]) listener();
     this.publish();
   }
 

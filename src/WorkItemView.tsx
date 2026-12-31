@@ -43,10 +43,12 @@ export interface WorkItemViewProps {
   /** A plan step to open the view at. */
   readonly focusStep?: string;
   /**
-   * The connection was lost, or a notice was missed, and the item has not been read again:
-   * evidence is shown as it was last read, not as it stands now.
+   * The connection was lost, a notice was missed or a later read failed, and the item has not
+   * been read again: evidence, and every seal it earns, is shown as last read, not as it stands now.
    */
   readonly evidencePast?: boolean;
+  /** Whether the item will be read again on its own. Where it will not, the view does not say that it is. */
+  readonly evidenceReread?: boolean;
   /** The item's short ID as its own control: the link to its page, or Copy ID on that page. */
   readonly idControl?: ReactNode;
   /** The full ID as the same control, for the record. */
@@ -369,8 +371,9 @@ function traceText(graph: ChainGraph, words: ChainWords, now: number): Text {
 }
 
 /** The one line under the title: where the work stands, from its records. */
-function summaryLine({ status, shown, stateWords, item, views, graph, words, data, ending, now }: {
+function summaryLine({ status, shown, stateWords, item, views, graph, words, data, ending, now, evidencePast }: {
   readonly status: WorkItemViewProps['status']; readonly shown: WorkItemPillState; readonly stateWords: string;
+  readonly evidencePast: boolean;
   readonly item?: WorkItemSummary; readonly views: readonly PlanStepView[]; readonly graph: ChainGraph; readonly words: ChainWords;
   readonly data?: WorkItemSheetData; readonly ending?: string | false; readonly now: number;
 }): { readonly lead: string; readonly rest?: string } {
@@ -379,8 +382,10 @@ function summaryLine({ status, shown, stateWords, item, views, graph, words, dat
   if (item && item.state !== 'open') {
     if (shown === 'failed') return { lead: 'Failed.', rest: item.failReason ? sentence(item.failReason) : 'Ended without being done.' };
     if (shown === 'done' && views.length) {
-      return sealed === views.length ? { lead: `${views.length === 1 ? 'The one step was' : `All ${views.length} steps were`} independently confirmed.`, rest: stateWords + '.' }
-        : { lead: `${stateWords}.`, rest: `${sealed} of ${views.length} steps ${sealed === 1 ? 'was' : 'were'} independently confirmed.` };
+      // A count that rests on evidence is no more current than the evidence.
+      const past = evidencePast && views.some(view => view.mark === 'sealed' && view.witness) ? ', as last read' : '';
+      return sealed === views.length ? { lead: `${views.length === 1 ? 'The one step was' : `All ${views.length} steps were`} independently confirmed${past}.`, rest: stateWords + '.' }
+        : { lead: `${stateWords}.`, rest: `${sealed} of ${views.length} steps ${sealed === 1 ? 'was' : 'were'} independently confirmed${past}.` };
     }
     return { lead: `${stateWords}.`, ...(ending && ending !== `${stateWords}.` ? { rest: ending } : {}) };
   }
@@ -514,7 +519,7 @@ function ChainDiagram({ graph, layout, captions, glyphs, words, lit, active, pri
  * step lights the agents recorded with it; selecting an agent marks its steps.
  */
 export function WorkItemView({ id, titleId, item, plan, shown, stateWords, stateIcon, status, data, ending, names, now, transport,
-  focusStep, evidencePast = false, idControl, fullId, idNotice, onInsert, onRetry, onClose, agentChat, followAgent, onWebLinkClick }: WorkItemViewProps) {
+  focusStep, evidencePast = false, evidenceReread = true, idControl, fullId, idNotice, onInsert, onRetry, onClose, agentChat, followAgent, onWebLinkClick }: WorkItemViewProps) {
   const root = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const diagram = useRef<HTMLDivElement>(null);
@@ -734,7 +739,7 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
         {!read ? <span className="tb-chat-wi-result" data-state="unavailable">Evidence unavailable. This version of Chat cannot read the evidence the Gateway sent for this step, so it shows none of it.</span>
           : read.results.length ? read.results.map(resultLine)
             : <span className="tb-chat-wi-result" data-state={read.state}>{witnessWords(read)}.</span>}
-        {evidencePast && <span className="tb-chat-wi-result-note">As last read. It is being read again.</span>}
+        {evidencePast && <span className="tb-chat-wi-result-note">{evidenceReread ? 'As last read. It is being read again.' : 'As last read. Open this item again to read it now.'}</span>}
       </span>
     </span>;
   };
@@ -788,7 +793,7 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     </li>;
   };
 
-  const summary = summaryLine({ status, shown, stateWords, item, views, graph, words, data, ending, now });
+  const summary = summaryLine({ status, shown, stateWords, item, views, graph, words, data, ending, now, evidencePast });
   const title = item ? plain(item.title) : 'Work item';
   const owner = graph.roots.map(rootId => graph.nodes.get(rootId)!).find(row => row.owner);
   const facts = node && !tracing ? factsFor(node, graph, words, now) : [];
@@ -867,16 +872,18 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
               {rows.flatMap(row => {
                 if (row.kind === 'step') return [stepRow(row.view, false)];
                 const count = row.steps.length;
-                const fold = <li key={`fold-${row.key}`} className="tb-chat-wi-step tb-chat-wi-fold" data-plan-fold={row.key}>
+                // A run whose seals rest on evidence is no more current than that evidence.
+                const past = evidencePast && row.steps.some(view => view.witness);
+                const fold = <li key={`fold-${row.key}`} className="tb-chat-wi-step tb-chat-wi-fold" data-plan-fold={row.key} data-evidence-past={past || undefined}>
                   <button type="button" aria-expanded={row.open}
-                    aria-label={`${count} steps, each marked done and ${row.steps.some(view => view.witness) ? 'confirmed by someone else or by its evidence' : 'confirmed by someone else'}. ${row.open ? 'Hide' : 'Show'} these steps.`}
+                    aria-label={`${count} steps, each marked done and ${row.steps.some(view => view.witness) ? `confirmed by someone else or by its evidence${past ? ', as last read' : ''}` : 'confirmed by someone else'}. ${row.open ? 'Hide' : 'Show'} these steps.`}
                     onClick={() => setUnfolded(previous => {
                       const next = new Set(previous);
                       if (row.open) next.delete(row.key); else next.add(row.key);
                       return next;
                     })}>
                     <Marker mark="sealed" folded />
-                    <span className="tb-chat-wi-step-title">{count} confirmed steps<ViewIcon name="chevron" /></span>
+                    <span className="tb-chat-wi-step-title">{count} confirmed steps{past && ', as last read'}<ViewIcon name="chevron" /></span>
                   </button>
                 </li>;
                 return row.open ? [fold, ...row.steps.map(view => stepRow(view, true))] : [fold];

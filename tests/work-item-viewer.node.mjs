@@ -1631,8 +1631,10 @@ test('a step that asks for evidence: the report and the review apart, a seal tha
     const { context, tab, viewer } = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[3] });
     // Everything the browser is sent about the item comes through Chat's own origin; keep it to check what was passed on.
     const projected = [];
-    const keep = response => { if (new URL(response.url()).pathname.startsWith('/__chat/api/pills/')) projected.push(response.text().catch(() => '')); };
-    tab.on('response', keep);
+    // Only reads that finished are kept: one that is cut off or still open never delivers a body, and waiting for it would never end.
+    const keep = request => { if (new URL(request.url()).pathname.startsWith('/__chat/api/pills/')) projected.push(
+      request.response().then(response => response ? response.text() : '').catch(() => '')); };
+    tab.on('requestfinished', keep);
     await until(() => gw.workSubscriptions(CHAIN, { broad: false }).length > 0, 'the open view follows its item');
     const setSteps = patches => gw.update(CHAIN, row => ({ plan: { ...row.plan, currentStepId: 'checks',
       steps: row.plan.steps.map(entry => entry.id in patches ? { ...entry, ...patches[entry.id] } : entry) } }));
@@ -1739,7 +1741,7 @@ test('a step that asks for evidence: the report and the review apart, a seal tha
     await until(async () => (await evidenceOf('build')).state === 'contradicted' && (await evidenceOf('outline')).mark === 'sealed', 'the readable evidence is read');
     const standalone = await context.newPage();
     standalone.on('pageerror', error => pageErrors.push(error));
-    standalone.on('response', keep);
+    standalone.on('requestfinished', keep);
     await standalone.goto(`${origin}/work-items/${CHAIN}`);
     const page = standalone.locator(`section[data-work-item-viewer="${CHAIN}"]`);
     await page.locator('.tb-chat-wi-steps').waitFor();
@@ -1750,7 +1752,7 @@ test('a step that asks for evidence: the report and the review apart, a seal tha
     assert.match((await sides(page, 'build'))[0], /^Claimed ?The agent marked this step done at/);
     await shot(standalone, 'witness-standalone');
     const embed = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[0], host: true });
-    embed.tab.on('response', keep);
+    embed.tab.on('requestfinished', keep);
     await until(async () => (await rowOf(embed.viewer, 'build').getAttribute('data-evidence')) === 'contradicted', 'the Tuner embed reads the same evidence');
     assert.equal(await rowOf(embed.viewer, 'build').locator('.tb-chat-wi-evidence').textContent(), 'Review says otherwise');
     assert.equal(await rowOf(embed.viewer, 'outline').getAttribute('data-mark'), 'sealed');

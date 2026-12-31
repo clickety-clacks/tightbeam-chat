@@ -363,11 +363,27 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     setPlanSeen(previous => !previous || summary.rowVersion >= previous.rowVersion ? summary : previous);
   }, [id]);
   const [, setNamed] = useState(0);
+  // Changes may have gone unheard since this view last read the item: the connection was lost,
+  // or one of its own later reads failed. Its next read that answers with the item ends that.
+  const [missed, setMissed] = useState(false);
+  const gaps = useRef(0);
+  // Nothing read for one reader, or through one service, is shown to the next: the view starts over.
+  const [reader, setReader] = useState({ pills, transport });
+  if (reader.pills !== pills || reader.transport !== transport) {
+    setReader({ pills, transport });
+    setState({ status: 'looking' });
+    setLive(undefined);
+    setPlanSeen(undefined);
+    setSpent(undefined);
+    setMissed(false);
+  }
 
   // Every opening reads the item: finished work too, whose agents and assignments its chain draws.
   useEffect(() => {
     const controller = new AbortController();
     setState({ status: 'looking' });
+    setMissed(false);
+    const stopGaps = pills.onGap(() => { gaps.current += 1; setMissed(true); });
     const reads = liveReads(transport);
     let sheetLive: WorkItemSheetLive | undefined;
     let handle: ReturnType<WorkItemPills['openSheet']> | undefined;
@@ -377,6 +393,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
       // An answer older than one already shown, or than a read that found the item gone, never replaces it.
       const order = ++readOrder.current.issued;
       const seen = pills.changesSeen(id);
+      const gap = gaps.current;
       const generation = nextWorkItemActivityGeneration();
       const startedIn = sheetLive?.currentGeneration();
       // A later read stops when the page is hidden, as well as when the dialog closes.
@@ -392,10 +409,12 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
         if (stopped()) return;
         if (!again) opening = 'done';
         // A later read with any part that failed would show less than is shown: keep what is shown.
-        if (again && tracked?.failed()) { sheetLive?.readFailed(startedIn); return; }
+        if (again && tracked?.failed()) { setMissed(true); sheetLive?.readFailed(startedIn); return; }
         if (order < readOrder.current.applied) return;
         readOrder.current.applied = order;
         setNow(Date.now());
+        // A read that began before the connection was lost cannot say what changed after it.
+        if (data && gap === gaps.current) setMissed(false);
         unavailable.current = !data;
         if (!data) setPlanSeen(undefined);
         setState(data ? { status: 'ready', data } : { status: 'gone' });
@@ -413,14 +432,16 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
       }, () => {
         if (stopped()) return;
         if (!again) opening = 'done';
-        // A later read that fails keeps what is shown and is tried again on the next cycle.
-        if (again) sheetLive?.readFailed(startedIn);
+        // A later read that fails keeps what is shown, as last read, and is tried again on the next cycle.
+        if (again) { setMissed(true); sheetLive?.readFailed(startedIn); }
         else setState({ status: 'failed' });
       });
     };
     if (reads && pills.sheetSupported()) {
       sheetLive = new WorkItemSheetLive({ id, reads, names,
         onItem: (summary, seen) => { pills.acceptItem(summary, seen); notePlan(summary); },
+        onItemRead: () => setMissed(false),
+        onItemUnread: () => setMissed(true),
         // Authoritative: other reads that still return the item (its cards) do not bring it back.
         onUnavailable: () => pills.noteUnavailable(id),
         changesSeen: () => pills.changesSeen(id),
@@ -475,6 +496,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     void (handle?.ready ?? Promise.resolve()).catch(() => {}).then(startOpening);
     return () => {
       controller.abort();
+      stopGaps();
       stopUnavailable();
       document.removeEventListener('visibilitychange', visibility);
       stopSessions?.();
@@ -594,7 +616,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     shown={shown} stateWords={stateText(shown, pill?.stale === true && !data, item)}
     stateIcon={<svg className="tb-chat-wi-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{paths[shown]}</svg>}
     status={state.status} data={drawn} ending={ending ? `${ending}${item?.failReason ? ` ${plain(item.failReason)}` : ''}` : undefined}
-    names={names} now={now} transport={transport} focusStep={focusStep} evidencePast={pill?.gap === true}
+    names={names} now={now} transport={transport} focusStep={focusStep}
+    // A pill's item is read again by the strip; an item it does not hold only by this view's own reads.
+    evidencePast={pill ? pill.gap : missed} evidenceReread={pill !== undefined || live !== undefined}
     idControl={canUseId ? <>{idAction('tb-chat-wi-id', standalone ? `${shortId} · Copy ID` : shortId)}
       {standalone && <span className="tb-chat-wi-sr" role="status">{copied ? 'Copied' : ''}</span>}</> : undefined}
     fullId={canUseId ? idAction('tb-chat-wi-fullid', id) : undefined}
