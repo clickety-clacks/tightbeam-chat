@@ -76,6 +76,11 @@ export interface WorkItemPill {
   readonly state: WorkItemPillState;
   /** Something changed and it has not been read again; show the state as past. */
   readonly stale: boolean;
+  /**
+   * The change connection was lost or skipped a notice and the item has not been read again:
+   * what changed meanwhile is unknown, so its evidence is only what was last read.
+   */
+  readonly gap: boolean;
   readonly summary: WorkItemSummary;
   readonly batchActive: boolean;
   readonly endedTurns?: ReadonlySet<number>;
@@ -115,6 +120,8 @@ interface Entry {
   /** Turns a tap read through one of this item's open cards; a turn lookup without a job reference keeps that tie. */
   assignmentTies: Set<number>;
   stale: boolean;
+  /** Notices may have been missed since the last read; cleared by the read that clears `stale`. */
+  missed: boolean;
   /** Advances with every notice, so a read cannot clear a change it did not see. */
   changes: number;
   endedTurns?: ReadonlySet<number>;
@@ -500,7 +507,7 @@ export class WorkItemPills {
     const turns = new Map([...(early?.turns ?? [])].filter(([seq]) => keep(seq)));
     this.entries.set(summary.id, { summary, activityGeneration: generation, aggregateTurns, endedTurns: ended,
       batchTurns: new Set(summary.activeTurnSeqs?.filter(seq => !ended?.has(seq))), tapTurns: new Map(), assignmentTies: new Set(), independentTurns: new Set([...turns].filter(([, assignment]) => assignment === null).map(([seq]) => seq)),
-      stale: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
+      stale: false, missed: false, changes: 0, lastChangeAt: 0, lastRereadAt: -Infinity, reading: false,
       unreadTurns: new Set(turns.keys()), runningTurns: new Set(), readingTurns: new Set(), turnRetries: new Map(),
       turnReadAt: new Map(), noJobRef: new Set(), readConfirmed: new Set(), tapSeen: new Set(), tapRetry: new Set(),
       noticePending: new Set(turns.keys()) });
@@ -520,7 +527,7 @@ export class WorkItemPills {
       }
     }
     if (summary.rowVersion >= entry.summary.rowVersion) entry.summary = summary;
-    if (entry.changes === seen) entry.stale = false;
+    if (entry.changes === seen) entry.stale = entry.missed = false;
   }
 
   private refresh(visibleIds?: readonly string[]): void {
@@ -534,7 +541,7 @@ export class WorkItemPills {
   private markAllUnknown(): void {
     if (this.entries.size) this.gap = true;
     for (const entry of this.entries.values()) {
-      entry.stale = true;
+      entry.stale = entry.missed = true;
       entry.changes += 1;
       const at = this.now();
       // Tap observations stop showing across the gap but keep their holder and
@@ -1035,11 +1042,11 @@ export class WorkItemPills {
         return Object.freeze({ id: entry.summary.id, title: entry.summary.title, summary: entry.summary,
           batchActive, endedTurns: entry.endedTurns, lapsedTurns: entry.lapsedTurns, state: ringing ? 'working' : workItemBaseState(entry.summary, entry.endedTurns),
           // A confirmed running turn is the newest thing known, so the ring stands.
-          stale: entry.stale && !ringing });
+          stale: entry.stale && !ringing, gap: entry.missed });
       });
     const same = next.length === this.pills.length && next.every((pill, index) => {
       const old = this.pills[index];
-      return old.id === pill.id && old.state === pill.state && old.stale === pill.stale && old.summary === pill.summary &&
+      return old.id === pill.id && old.state === pill.state && old.stale === pill.stale && old.gap === pill.gap && old.summary === pill.summary &&
         old.batchActive === pill.batchActive && old.endedTurns === pill.endedTurns && old.lapsedTurns === pill.lapsedTurns;
     });
     if (!same) {

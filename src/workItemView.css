@@ -279,6 +279,21 @@
 .tb-chat-wi-failure, .tb-chat-wi-explain { display: block; grid-column: 2 / -1; }
 .tb-chat-wi-failure { margin-top: 1px; color: var(--tb-chat-wi-red); font-size: .75rem; font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
 .tb-chat-wi-explain { margin-top: 2px; padding-bottom: 2px; color: var(--muted); font-size: .75rem; line-height: 1.42; overflow-wrap: anywhere; text-wrap: pretty; }
+/* A step that asks for evidence says what the evidence says under its name, apart from its mark. */
+.tb-chat-wi-evidence { display: block; grid-column: 2 / -1; margin-top: 1px; color: var(--muted); font-size: .72rem; font-weight: 600; line-height: 1.4; }
+.tb-chat-wi-evidence[data-state="satisfied"] { color: var(--tb-chat-wi-ok); }
+.tb-chat-wi-evidence[data-state="contradicted"] { color: var(--tb-chat-wi-red); }
+/* Evidence not read since the connection was lost is shown as past, its seal included. */
+.tb-chat-wi-step[data-evidence-past] .tb-chat-wi-evidence, .tb-chat-wi-step[data-evidence-past] .tb-chat-wi-marker[data-mark="sealed"],
+.tb-chat-wi-side[data-past] .tb-chat-wi-result { opacity: .55; }
+/* The report and the evidence side by side, one under the other where there is no room. */
+.tb-chat-wi-explain[data-sides] { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 6px 16px; }
+.tb-chat-wi-side { display: block; min-width: 0; }
+.tb-chat-wi-side-name { display: block; color: var(--ink); font-size: .6875rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.tb-chat-wi-result { display: block; }
+.tb-chat-wi-result[data-state="satisfied"] { color: var(--tb-chat-wi-ok); font-weight: 600; }
+.tb-chat-wi-result[data-state="contradicted"] { color: var(--tb-chat-wi-red); font-weight: 600; }
+.tb-chat-wi-result-note { display: block; margin-top: 2px; font-style: italic; }
 .tb-chat-wi-source { display: block; margin-top: 3px; color: var(--tb-chat-wi-ok); font-size: .72rem; font-weight: 600; }
 .tb-chat-wi-source-note { display: block; color: var(--muted); font-weight: 400; }
 .tb-chat-wi-fold .tb-chat-wi-step-title { display: flex; align-items: center; gap: 5px; color: var(--muted); font-weight: 500; }

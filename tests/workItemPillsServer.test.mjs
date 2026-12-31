@@ -226,6 +226,56 @@ describe('work item pill routes', () => {
     });
   });
 
+  describe('the evidence a step asks for', () => {
+    const recorded = (id, more = {}) => ({ id, title: `Step ${id}`, status: 'done', failureReason: null, updatedAt: 3,
+      updatedBySession: 'agent:a', updatedByUser: null, confirmations: [], ...more });
+    const result = (more = {}) => ({ id: 'review', generation: 1, bindingVersion: 1, mode: 'current', authority: 'review',
+      state: 'satisfied', reason: null, asOf: 9, access: 'check', ...more });
+    const witness = (more = {}) => ({ v: 1, incarnation: 'inc-1', state: 'satisfied', reportedAt: 5,
+      reportedBy: { kind: 'agent', relation: 'other' }, results: [result()], ...more });
+    async function project(steps) {
+      const row = { ...item, plan: { updatedAt: 4, updatedBySession: 'agent:a', updatedByUser: null, steps } };
+      const chat = await service((request, body) => {
+        if (body?.verb === 'work-item-get') return { body: { result: { workItem: row, assignments: [] } } };
+        return { body: { schemaVersion: 1, resource: 'work items', item: row } };
+      }, { CHAT_WORK_ITEM_PILLS: '1' });
+      // The item's own read and the opened item's cards carry the same plan.
+      const one = await chat.get('/__chat/api/pills/work-item/wi_1');
+      expect(one.status).toBe(200);
+      expect((await chat.get('/__chat/api/pills/cards/wi_1')).body.item).toEqual(one.body.item);
+      return one.body.item.plan.steps;
+    }
+
+    it('passes only the named fields of version 1, and nothing on a step that sends none', async () => {
+      const steps = await project([
+        recorded('a'),
+        recorded('b', { witness: witness({ secret: 'secret', reportedBy: { kind: 'human', relation: 'you', userId: 'secret' },
+          results: [result({ declaration: { secret: 'secret' }, sourceId: 'secret' })] }) }),
+        recorded('c', { witness: witness({ state: 'awaiting', reportedAt: null, reportedBy: null, results: [] }) }),
+      ]);
+      expect('witness' in steps[0]).toBe(false);
+      expect(steps[1].witness).toEqual({ v: 1, incarnation: 'inc-1', state: 'satisfied', reportedAt: 5,
+        reportedBy: { kind: 'human', relation: 'you' }, results: [result()] });
+      expect(steps[2].witness).toEqual({ v: 1, incarnation: 'inc-1', state: 'awaiting', reportedAt: null, reportedBy: null, results: [] });
+      expect(JSON.stringify(steps)).not.toContain('secret');
+    });
+
+    it('sends evidence it cannot read in full as unavailable, never in part', async () => {
+      const unusable = [
+        null, 'satisfied', [], {}, witness({ v: 2 }), witness({ v: '1' }), witness({ incarnation: '' }), witness({ state: 'sealed' }),
+        witness({ reportedAt: '5' }), witness({ reportedAt: 5.5 }), witness({ reportedBy: 'agent' }),
+        witness({ reportedBy: { kind: 'robot', relation: null } }), witness({ reportedBy: { kind: 'agent', relation: 'friend' } }),
+        witness({ results: null }), witness({ results: [null] }), witness({ results: [result({ id: '' })] }),
+        witness({ results: [result({ generation: '1' })] }), witness({ results: [result({ bindingVersion: -1 })] }),
+        witness({ results: [result({ mode: 'always' })] }), witness({ results: [result({ authority: 'rumor' })] }),
+        witness({ results: [result({ state: 'passed' })] }), witness({ results: [result({ reason: 7 })] }),
+        witness({ results: [result({ asOf: 'now' })] }), witness({ results: [result({ access: 'open' })] }),
+      ];
+      const steps = await project(unusable.map((value, at) => recorded(`s${at}`, { witness: value })));
+      for (const [at, step] of steps.entries()) expect(step.witness, JSON.stringify(unusable[at])).toEqual({ unavailable: true });
+    });
+  });
+
   it('passes running and what an item waits on, naming only whether a question waits on the reader', async () => {
     const waits = (userIds, flags = {}) => ({ agent: false, event: false, time: false, userIds, ...flags });
     const rows = [

@@ -4,7 +4,7 @@ import { LocalFixtureTransport, fixtureTarget } from '../examples/mockTransport'
 import { createTightbeamAdapter, TightbeamChat } from '../src';
 import { decodeWorkItemSummary } from '../src/public019';
 import { clockText } from '../src/workItemTime';
-import type { ChangeCallbacks, SessionRecordEvent, WorkItemPlan, WorkItemPlanStep, WorkItemSummary } from '../src/types';
+import type { ChangeCallbacks, SessionRecordEvent, WorkItemPlan, WorkItemPlanStep, WorkItemStepWitness, WorkItemSummary, WorkItemWitnessResult } from '../src/types';
 import type { WorkItemCards } from '../src/workItemChain';
 import type { WorkItemChange } from '../src/workItemPills';
 import type { WorkItemPillsTransport } from '../src/workItemPillsTransport';
@@ -1511,6 +1511,91 @@ describe('the sheet: plan steps and the agents recorded with them', () => {
     expect(badges()).toEqual([['outline', 'done', null, null], ['build', 'now', 'true', 'Now'], ['review', 'now', 'true', 'Now'],
       ['publish', 'todo', null, null]]);
     expect(dialog.querySelector('ol.tb-chat-wi-steps')?.hasAttribute('data-quiet')).toBe(false);
+  });
+
+  describe('a step that asks for evidence', () => {
+    const seenAt = Date.now() - 1_800_000;
+    const result = (patch: Partial<WorkItemWitnessResult> = {}): WorkItemWitnessResult => ({ id: 'review', generation: 1, bindingVersion: 1,
+      mode: 'current', authority: 'review', state: 'satisfied', reason: null, asOf: seenAt, access: 'check', ...patch });
+    const witness = (patch: Partial<WorkItemStepWitness> = {}): WorkItemStepWitness => ({ v: 1, incarnation: 'inc-1', state: 'satisfied',
+      reportedAt: updatedAt, reportedBy: { kind: 'agent', relation: 'other' }, results: [result()], ...patch });
+    const confirmed = { confirmations: [{ kind: 'attest' as const, at: updatedAt, byProcess: false, summary: null, bySession: 'agent:b', byYou: false, byPerson: false }] };
+    const evidence = (dialog: HTMLElement, id: string) => stepRow(dialog, id).querySelector('.tb-chat-wi-evidence')?.textContent ?? null;
+    const mark = (dialog: HTMLElement, id: string) => stepRow(dialog, id).dataset.mark;
+    /** The opened step's two sides, each as its name and what it says. */
+    const sides = (dialog: HTMLElement, id: string) => { pick(dialog, id);
+      return [...stepRow(dialog, id).querySelectorAll('.tb-chat-wi-side')].map(side => side.textContent); };
+
+    it('shows the report and the evidence apart, and seals only a done step whose evidence is satisfied', async () => {
+      const reported = clockText(updatedAt, Date.now());
+      const seen = clockText(seenAt, Date.now());
+      const { dialog } = await planned(planOf([], [
+        planStep('reviewed', { status: 'done', witness: witness() }),
+        // A confirmation never seals a step that asks for evidence.
+        planStep('waiting', { status: 'done', ...confirmed, witness: witness({ state: 'awaiting', results: [result({ state: 'awaiting', asOf: null })] }) }),
+        planStep('withdrawn', { status: 'done', witness: witness({ state: 'contradicted', results: [result({ state: 'contradicted' })] }) }),
+        planStep('moved', { status: 'done', witness: witness({ state: 'stale', results: [result({ state: 'stale' })] }) }),
+        planStep('unknown', { status: 'done', witness: witness({ state: 'unknown', reportedBy: null,
+          results: [result({ state: 'unknown', reason: 'withdrawn', asOf: null })] }) }),
+        // Evidence can arrive before the report; the step is still not reported.
+        planStep('early', { witness: witness({ reportedAt: null, reportedBy: null }) }),
+        planStep('restricted', { status: 'done', witness: witness({ reportedBy: { kind: 'human', relation: 'you' }, results: [result({ access: 'withheld' })] }) }),
+        planStep('partial', { status: 'done', witness: witness({ state: 'awaiting',
+          results: [result(), result({ id: 'tool', authority: 'adapter', mode: 'occurrence', state: 'awaiting', asOf: null })] }) }),
+        planStep('legacy', { status: 'done', ...confirmed }),
+      ]));
+      expect(['reviewed', 'waiting', 'withdrawn', 'moved', 'unknown', 'early', 'restricted', 'partial', 'legacy'].map(id => [id, mark(dialog, id), evidence(dialog, id)])).toEqual([
+        ['reviewed', 'sealed', 'Reviewed'], ['waiting', 'done', 'Waiting for evidence'], ['withdrawn', 'done', 'Review says otherwise'],
+        ['moved', 'done', 'Changed since review'], ['unknown', 'done', 'Evidence unknown'], ['early', 'todo', 'Reviewed'],
+        ['restricted', 'sealed', 'Reviewed'], ['partial', 'done', 'Waiting for evidence'], ['legacy', 'sealed', null]]);
+      expect(stepRow(dialog, 'reviewed').querySelector('.tb-chat-wi-marker')?.getAttribute('aria-label')).toBe('Marked done. Reviewed');
+      expect(stepRow(dialog, 'waiting').querySelector('.tb-chat-wi-marker')?.getAttribute('aria-label')).toBe('Marked done. Waiting for evidence');
+      expect(stepRow(dialog, 'legacy').querySelector('.tb-chat-wi-marker')?.getAttribute('aria-label')).toBe('Done and independently confirmed');
+
+      expect(sides(dialog, 'reviewed')).toEqual([`ClaimedThe agent marked this step done at ${reported}.`, `WitnessedReviewed at ${seen}.`]);
+      expect(sides(dialog, 'waiting')).toEqual([`ClaimedThe agent marked this step done at ${reported}.`, 'WitnessedWaiting for evidence.']);
+      expect(sides(dialog, 'withdrawn')[1]).toBe(`WitnessedReview says otherwise at ${seen}.`);
+      expect(sides(dialog, 'moved')[1]).toBe(`WitnessedChanged since review at ${seen}.`);
+      // Who reported it is private here, and the reason is one this Chat knows.
+      expect(sides(dialog, 'unknown')).toEqual([`ClaimedThis step was marked done at ${reported}.`, 'WitnessedEvidence unknown. It was withdrawn.']);
+      expect(sides(dialog, 'early')).toEqual(['ClaimedNot started.', `WitnessedReviewed at ${seen}.`]);
+      expect(sides(dialog, 'restricted')).toEqual([`ClaimedYou marked this step done at ${reported}.`, `WitnessedReviewed at ${seen}. Receipt restricted.`]);
+      // Each result is shown whatever the step's own state is.
+      expect(sides(dialog, 'partial')[1]).toBe(`WitnessedReviewed at ${seen}.Waiting for evidence.`);
+      // A step that asks for none reads as it always has.
+      pick(dialog, 'legacy');
+      expect(stepRow(dialog, 'legacy').querySelectorAll('.tb-chat-wi-side')).toHaveLength(0);
+      expect(explained(dialog, 'legacy')).toBe(`The agent marked this step done.Confirmed by Tester at ${reported}.`);
+    });
+
+    it('shows evidence it cannot read as unavailable, and never as a seal', async () => {
+      const { dialog } = await planned(planOf([], [planStep('newer', { status: 'done', ...confirmed, witness: { unavailable: true } })]));
+      expect([mark(dialog, 'newer'), evidence(dialog, 'newer'), stepRow(dialog, 'newer').dataset.evidence]).toEqual(['done', 'Evidence unavailable', 'unavailable']);
+      const [claimed, witnessed] = sides(dialog, 'newer');
+      expect(claimed).toBe('ClaimedThis step was marked done.');
+      expect(witnessed).toMatch(/^WitnessedEvidence unavailable\./);
+      expect(dialog.querySelectorAll('.tb-chat-wi-source')).toHaveLength(0);
+    });
+
+    it('shows evidence as last read after the connection is lost, until the item is read again', async () => {
+      const items = [summary(1, { plan: planOf([], [planStep('reviewed', { status: 'done', witness: witness() })]) })];
+      const run = chat(items, { owner: 'agent:lead', names, chain, idleOnTap: true });
+      const [pill] = await pills();
+      await act(async () => { Visible.all.at(-1)!.show(uuid(1)); });
+      fireEvent.click(pill);
+      const dialog = await screen.findByRole('dialog');
+      await waitFor(() => expect(evidence(dialog, 'reviewed')).toBe('Reviewed'));
+      expect(stepRow(dialog, 'reviewed').dataset.evidencePast).toBeUndefined();
+      // While the connection was down the reviewer asked for changes.
+      items[0] = { ...items[0], rowVersion: 2, plan: planOf([], [planStep('reviewed', { status: 'done',
+        witness: witness({ state: 'contradicted', results: [result({ state: 'contradicted' })] }) })]) };
+      await run.lose();
+      expect(evidence(dialog, 'reviewed')).toBe('Reviewed, as last read');
+      expect(stepRow(dialog, 'reviewed').dataset.evidencePast).toBe('true');
+      await waitFor(() => expect(evidence(dialog, 'reviewed')).toBe('Review says otherwise'), { timeout: 5_000 });
+      expect(stepRow(dialog, 'reviewed').dataset.evidencePast).toBeUndefined();
+      expect(mark(dialog, 'reviewed')).toBe('done');
+    }, 12_000);
   });
 
   it('shows no step as in progress when the plan records none, and marks the list quiet', async () => {

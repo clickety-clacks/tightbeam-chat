@@ -1,6 +1,7 @@
 import type { FiledWorkItemPage, SessionRecordEvent, RecordEventPage, WorkItemSummary, WorkItemWaiting, WorkItemPlan, WorkItemPlanStep, WorkItemPlanConfirmation,
   RoleModelChoice, SessionControlRequest, SessionControlResult, SessionModelChoiceStatus,
   SessionModelChoiceTransport } from './types';
+import { decodeStepWitness } from './workItemWitness';
 import { gatewaySupportsUserModelSwitch } from './gatewayFeatures';
 import {
   AuthorizationError,
@@ -435,7 +436,9 @@ function decodeWorkItemPlan(value: unknown): { readonly plan: WorkItemPlan } | u
           return [Object.freeze({ kind, at: time(confirmation.at), summary: text(confirmation.summary),
             byProcess: confirmation.byProcess === true,
             ...author(confirmation, 'by') as Pick<WorkItemPlanConfirmation, 'bySession' | 'byYou' | 'byPerson'> })];
-        })) });
+        })),
+        // A step that asks for evidence says so here, even when what it sent cannot be read.
+        ...(step.witness !== undefined ? { witness: decodeStepWitness(step.witness) } : {}) });
     });
     // The list of steps in progress is the record when it is sent, even empty. Without it, the one current step is.
     const legacy = text(row.currentStepId);

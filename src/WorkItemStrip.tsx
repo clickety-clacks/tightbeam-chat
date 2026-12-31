@@ -594,7 +594,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     shown={shown} stateWords={stateText(shown, pill?.stale === true && !data, item)}
     stateIcon={<svg className="tb-chat-wi-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{paths[shown]}</svg>}
     status={state.status} data={drawn} ending={ending ? `${ending}${item?.failReason ? ` ${plain(item.failReason)}` : ''}` : undefined}
-    names={names} now={now} transport={transport} focusStep={focusStep}
+    names={names} now={now} transport={transport} focusStep={focusStep} evidencePast={pill?.gap === true}
     idControl={canUseId ? <>{idAction('tb-chat-wi-id', standalone ? `${shortId} · Copy ID` : shortId)}
       {standalone && <span className="tb-chat-wi-sr" role="status">{copied ? 'Copied' : ''}</span>}</> : undefined}
     fullId={canUseId ? idAction('tb-chat-wi-fullid', id) : undefined}
