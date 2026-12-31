@@ -10,7 +10,9 @@
 // selections that cross-highlight; the latest-message button that opens that agent's chat; the
 // plan's marks, who confirmed, folding long plans; the old singular currentStepId and the ordered
 // currentStepIds with step.sessionKeys and assignmentIds; wait, event and critical path views;
-// Record; keyboard use and return to the pill; standalone Chat and the Tuner embed; phone, Duo,
+// Record; a step that asks for evidence, its report and evidence shown apart, a review sealing and
+// then withdrawing it, evidence as last read across a dropped connection, and unreadable evidence
+// never sealing; keyboard use and return to the pill; standalone Chat and the Tuner embed; phone, Duo,
 // iPad and desktop, light and dark; composer clearance; live changes read back over REST; and
 // Gateways without plans or search.
 import assert from 'node:assert/strict';
@@ -529,6 +531,10 @@ async function checkShortPlan(viewer, label) {
   const now = await expand(viewer, 'open-pr', /This step is in progress\./);
   assert.match(now, /Sample builder last updated it at/);
   assert.ok(!/is on this step/.test(now), `${label}: the editor is not on the step`);
+  // Steps that ask for no evidence, as every Gateway before witnessed results sends them, read as they always have:
+  // a confirmation seals, and there is no Claimed or Witnessed side and no evidence word.
+  assert.equal(await viewer.locator('.tb-chat-wi-side, .tb-chat-wi-evidence, li[data-evidence]').count(), 0,
+    `${label}: no evidence readout on steps that ask for none`);
   assert.match(await expand(viewer, 'merge'), /Not started\./);
   await collapse(viewer, 'merge');
 }
@@ -1586,6 +1592,176 @@ test('the unified view follows live changes: a card closing, a plan moving, over
     gw.update(CHAIN, row => ({ plan: { ...row.plan, currentStepId: 'ship' } }));
     await until(() => gw.workSubscriptions(CHAIN, { broad: false }).length > 0, 'resubscribed after reconnect', 15_000);
     await until(async () => (await rowOf(viewer, 'ship').getAttribute('data-current')) === 'true', 'the missed change is read back', 15_000);
+    await context.close();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Witnessed results, reader side (version 1 of step.witness). A step that says what would prove it
+// shows the agent's report (Claimed) beside the evidence the Gateway holds (Witnessed), each in its
+// own words, through the same-origin Chat projection the browser actually reads.
+//
+// Exercised on a shipped surface here: Chat's own server projection (/__chat/api/pills/...) of a
+// synthetic Gateway field, the browser's decoding and wording, the seal and its withdrawal, the
+// Firehose invalidation read back over REST, a dropped connection showing evidence as last read
+// until the item is read again, the standalone page and the Tuner embed agreeing afterwards, and
+// unreadable evidence never sealing. The stand-in Gateway decides each state, so what it means is
+// asserted only as the reader shows it. Which verdicts count (the claimant's own approval, a review
+// of another revision, the reviewer held by the linked assignment), the legacy response's empty
+// confirmations and the scoped /witnesses history first become directly testable against the
+// Gateway's matching writer in its follow-up change.
+// ---------------------------------------------------------------------------------------------
+
+const REVIEWED_COMMIT = '0123456789abcdef0123456789abcdef01234567';
+/** One thing a step asks evidence for, as the Gateway's version 1 sends it, with fields Chat must not pass on. */
+const witnessResult = (id, state, extra = {}) => ({ id, generation: 1, bindingVersion: 1, mode: 'current', authority: 'review', state,
+  reason: null, asOf: state === 'awaiting' ? null : at + 180_000, access: 'check',
+  sourceId: 'att_private_witness', reviewerSession: reviewer, declaration: { subject: { target: { commits: [
+    { repo: 'github.com/example/widget', commit: REVIEWED_COMMIT }] } }, want: { verdict: 'reviewed-clean' } }, ...extra });
+/** A step's evidence: the agent reported it at a fixed time that evidence never moves. */
+const stepWitness = (state, results, extra = {}) => ({ v: 1, incarnation: 'inc-private-1', state, reportedAt: at + 60_000,
+  reportedBy: { kind: 'agent', relation: 'other' }, results, expects: [{ id: 'review', kind: 'review.verdict' }], ...extra });
+
+test('a step that asks for evidence: the report and the review apart, a seal that follows the review, last read across a gap, never a false seal', { timeout: 180_000 }, async () => {
+  await withChain({}, async ({ gw, origin, browser, pageErrors }) => {
+    const { context, tab, viewer } = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[3] });
+    // Everything the browser is sent about the item comes through Chat's own origin; keep it to check what was passed on.
+    const projected = [];
+    const keep = response => { if (new URL(response.url()).pathname.startsWith('/__chat/api/pills/')) projected.push(response.text().catch(() => '')); };
+    tab.on('response', keep);
+    await until(() => gw.workSubscriptions(CHAIN, { broad: false }).length > 0, 'the open view follows its item');
+    const setSteps = patches => gw.update(CHAIN, row => ({ plan: { ...row.plan, currentStepId: 'checks',
+      steps: row.plan.steps.map(entry => entry.id in patches ? { ...entry, ...patches[entry.id] } : entry) } }));
+    /** A step's row as shown: its mark, the evidence state and words beside the report, whether as last read, and any seal. */
+    const evidenceOf = (id, page = viewer) => rowOf(page, id).evaluate(row => ({ mark: row.dataset.mark ?? null, state: row.dataset.evidence ?? null,
+      words: row.querySelector('.tb-chat-wi-evidence')?.textContent ?? null, past: row.dataset.evidencePast ?? null,
+      seal: row.querySelectorAll('.tb-chat-wi-seal').length }));
+    /** The opened step's two sides, each as its name and what it says (the names are styled in capitals, so read as text). */
+    const sides = async (page, id) => {
+      await expand(page, id);
+      return rowOf(page, id).locator('.tb-chat-wi-side').evaluateAll(rows => rows.map(row => row.textContent.replace(/\s+/g, ' ').trim()));
+    };
+
+    // 1. The builder marks the step done. It asks for a review, none applies yet, and a confirmation sent alongside never seals it.
+    setSteps({ build: { status: 'done', confirmations: [confirmation('attest', 'att_build_own', { confirmedBySession: builder }, 'Builder says it is ready')],
+      witness: stepWitness('awaiting', [witnessResult('review', 'awaiting')]) } });
+    await until(async () => (await evidenceOf('build')).state === 'awaiting', 'the step shows it waits for evidence');
+    assert.deepEqual(await evidenceOf('build'), { mark: 'done', state: 'awaiting', words: 'Waiting for evidence', past: null, seal: 0 },
+      'marked done, waiting for evidence, no seal');
+    assert.equal(await rowOf(viewer, 'build').locator('.tb-chat-wi-marker').getAttribute('aria-label'), 'Marked done. Waiting for evidence');
+    let [claimed, witnessed] = await sides(viewer, 'build');
+    assert.match(claimed, /^Claimed ?The agent marked this step done at .+?\.$/, 'the report is the agent\'s, with its own time');
+    assert.match(witnessed, /^Witnessed ?Waiting for evidence\.$/, 'the evidence side says it waits');
+    const reportedLine = claimed;
+
+    // 2. The claimant's own approval and a review of another revision: the Gateway counts neither, so the reader still waits.
+    const readMark = gw.requests.length;
+    setSteps({ build: { witness: stepWitness('awaiting', [witnessResult('review', 'awaiting')]), confirmations: [
+      confirmation('attest', 'att_build_own', { confirmedBySession: builder }, 'Builder approved its own change'),
+      confirmation('attest', 'att_wrong_revision', { confirmedBySession: reviewer }, 'Reviewed another revision')] } });
+    await until(() => gw.requests.slice(readMark).some(row => row.path.startsWith(`/api/work-items/${CHAIN}`)), 'the changed item is read again');
+    await delay(1000);
+    assert.deepEqual(await evidenceOf('build'), { mark: 'done', state: 'awaiting', words: 'Waiting for evidence', past: null, seal: 0 },
+      'confirmations on a step that asks for evidence never seal it');
+    assert.ok(!(await viewer.innerText()).includes('Reviewed another revision'), 'its confirmations are not shown as its evidence');
+
+    // 3. The independent review of the exact revision: Reviewed, and the step earns its seal. The report keeps its own time.
+    setSteps({ build: { confirmations: [], witness: stepWitness('satisfied', [witnessResult('review', 'satisfied')]) } });
+    await until(async () => (await evidenceOf('build')).mark === 'sealed', 'the review seals the step');
+    assert.deepEqual(await evidenceOf('build'), { mark: 'sealed', state: 'satisfied', words: 'Reviewed', past: null, seal: 1 });
+    assert.equal(await rowOf(viewer, 'build').locator('.tb-chat-wi-marker').getAttribute('aria-label'), 'Marked done. Reviewed');
+    [claimed, witnessed] = await sides(viewer, 'build');
+    assert.equal(claimed, reportedLine, 'the evidence arriving does not move or reword the report');
+    assert.match(witnessed, /^Witnessed ?Reviewed at .+?\.$/, 'the review is shown as a review, dated');
+    await shot(tab, 'witness-reviewed');
+
+    // 4. The connection drops; while it is down the reviewer asks for changes. Until the item is read again
+    // the old review is shown as last read, never as current. Then the seal goes and the report stays.
+    gw.controls.readyDelay.set(CHAIN, 4000);
+    for (const row of [...gw.sockets]) if (row.auth && !row.auth.sessionKey) row.socket.terminate();
+    setSteps({ build: { witness: stepWitness('contradicted', [witnessResult('review', 'contradicted', { asOf: at + 240_000 })]) } });
+    await until(async () => (await evidenceOf('build')).past === 'true', 'evidence is marked as last read across the gap', 5_000);
+    const past = await evidenceOf('build');
+    assert.equal(past.words, 'Reviewed, as last read', 'the old review, said to be as last read');
+    assert.match((await sides(viewer, 'build'))[1], /Reviewed at .+?\. ?As last read\. It is being read again\.$/);
+    await shot(tab, 'witness-last-read');
+    gw.controls.readyDelay.delete(CHAIN);
+    await until(async () => (await evidenceOf('build')).state === 'contradicted', 'the missed change is read back after reconnect', 20_000);
+    assert.deepEqual(await evidenceOf('build'), { mark: 'done', state: 'contradicted', words: 'Review says otherwise', past: null, seal: 0 },
+      'requested changes withdraw the seal and nothing is shown as last read');
+    [claimed, witnessed] = await sides(viewer, 'build');
+    assert.equal(claimed, reportedLine, 'the report still stands, unchanged');
+    assert.match(witnessed, /^Witnessed ?Review says otherwise at .+?\.$/);
+
+    // 5. More than one result, a restricted receipt, a source that cannot be read, and a change since review.
+    setSteps({
+      checks: { status: 'done', witness: stepWitness('unknown', [
+        witnessResult('tool', 'satisfied', { authority: 'adapter', mode: 'occurrence' }),
+        witnessResult('staging', 'unknown', { authority: 'sentinel', reason: 'unavailable', access: 'withheld' })]) },
+      ship: { status: 'done', witness: stepWitness('stale', [witnessResult('review', 'stale')], { reportedBy: { kind: 'human', relation: 'you' } }) },
+    });
+    await until(async () => (await evidenceOf('checks')).state === 'unknown' && (await evidenceOf('ship')).state === 'stale', 'both steps are read');
+    assert.deepEqual(await evidenceOf('checks'), { mark: 'done', state: 'unknown', words: 'Evidence unknown', past: null, seal: 0 });
+    assert.deepEqual(await evidenceOf('ship'), { mark: 'done', state: 'stale', words: 'Changed since review', past: null, seal: 0 });
+    [, witnessed] = await sides(viewer, 'checks');
+    assert.match(witnessed, /Tool reported at .+?\./, 'a tool\'s report is called a tool report, not more');
+    assert.match(witnessed, /Evidence unknown as of .+?\. Its source could not be read\. Receipt restricted\./,
+      'the last reading is dated, the current state unknown, and the receipt restricted');
+    [claimed, witnessed] = await sides(viewer, 'ship');
+    assert.match(claimed, /^Claimed ?You marked this step done at/);
+    assert.match(witnessed, /^Witnessed ?Changed since review at .+?\.$/);
+    await shot(tab, 'witness-mixed');
+
+    // 6. Evidence the reader cannot read in full is unavailable and never sealed, even beside a confirmation:
+    // a later version, a result missing a field, a satisfied step with no results, a null field.
+    const sealedByOthers = { confirmations: [confirmation('attest', 'att_other_review', { confirmedBySession: reviewer }, 'Reviewed clean')] };
+    setSteps({
+      outline: { ...sealedByOthers, witness: stepWitness('satisfied', [witnessResult('review', 'satisfied')], { v: 2 }) },
+      build: { ...sealedByOthers, witness: stepWitness('satisfied', [{ ...witnessResult('review', 'satisfied'), access: undefined }]) },
+      checks: { ...sealedByOthers, witness: stepWitness('satisfied', []) },
+      ship: { ...sealedByOthers, witness: null },
+    });
+    for (const id of ['outline', 'build', 'checks', 'ship']) {
+      await until(async () => (await evidenceOf(id)).state === 'unavailable', `${id}: unreadable evidence is unavailable`);
+      assert.deepEqual(await evidenceOf(id), { mark: 'done', state: 'unavailable', words: 'Evidence unavailable', past: null, seal: 0 },
+        `${id}: no seal from evidence it cannot read, nor from a confirmation`);
+    }
+    assert.match((await sides(viewer, 'outline'))[1], /^Witnessed ?Evidence unavailable\. This version of Chat cannot read the evidence/);
+    await shot(tab, 'witness-unavailable');
+
+    // Back to one readable result, and the other readers agree with what this one shows.
+    setSteps({ outline: { confirmations: [], witness: stepWitness('satisfied', [witnessResult('review', 'satisfied')]) },
+      build: { confirmations: [], witness: stepWitness('contradicted', [witnessResult('review', 'contradicted', { asOf: at + 240_000 })]) } });
+    await until(async () => (await evidenceOf('build')).state === 'contradicted' && (await evidenceOf('outline')).mark === 'sealed', 'the readable evidence is read');
+    const standalone = await context.newPage();
+    standalone.on('pageerror', error => pageErrors.push(error));
+    standalone.on('response', keep);
+    await standalone.goto(`${origin}/work-items/${CHAIN}`);
+    const page = standalone.locator(`section[data-work-item-viewer="${CHAIN}"]`);
+    await page.locator('.tb-chat-wi-steps').waitFor();
+    await until(async () => (await rowOf(page, 'build').getAttribute('data-evidence')) === 'contradicted', 'the standalone page reads the same evidence');
+    assert.equal(await rowOf(page, 'build').locator('.tb-chat-wi-evidence').textContent(), 'Review says otherwise');
+    assert.equal(await rowOf(page, 'outline').getAttribute('data-mark'), 'sealed');
+    assert.equal(await rowOf(page, 'build').getAttribute('data-mark'), 'done');
+    assert.match((await sides(page, 'build'))[0], /^Claimed ?The agent marked this step done at/);
+    await shot(standalone, 'witness-standalone');
+    const embed = await openChain(browser, origin, pageErrors, { viewport: VIEWPORTS[0], host: true });
+    embed.tab.on('response', keep);
+    await until(async () => (await rowOf(embed.viewer, 'build').getAttribute('data-evidence')) === 'contradicted', 'the Tuner embed reads the same evidence');
+    assert.equal(await rowOf(embed.viewer, 'build').locator('.tb-chat-wi-evidence').textContent(), 'Review says otherwise');
+    assert.equal(await rowOf(embed.viewer, 'outline').getAttribute('data-mark'), 'sealed');
+    await shot(embed.tab, 'witness-embed');
+
+    // Only the named fields of version 1 leave Chat's server; private details stay off every page.
+    const bodies = (await Promise.all(projected)).join('\n');
+    assert.ok(bodies.includes('"witness"'), 'the evidence arrived through Chat\'s own origin');
+    for (const hidden of [REVIEWED_COMMIT, 'att_private_witness', 'reviewerSession', 'declaration', 'github.com/example/widget', 'expects'])
+      assert.ok(!bodies.includes(hidden), `"${hidden}" is not passed to the browser`);
+    for (const shown of [viewer, page, embed.viewer]) {
+      const text = await shown.innerText();
+      for (const hidden of [REVIEWED_COMMIT, 'att_', 'inc-private-1', builder, reviewer]) assert.ok(!text.includes(hidden), `"${hidden}" stays off screen`);
+    }
+    await embed.context.close();
     await context.close();
   });
 });
