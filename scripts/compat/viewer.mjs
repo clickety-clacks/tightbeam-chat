@@ -227,6 +227,9 @@ try {
     });
     id = filed?.workItem?.id ?? filed?.id;
     check(/^wi_/.test(id ?? ''), `work item id from ${JSON.stringify(filed)}`);
+    // The builder holds a card on every path, so the chain has its agent; the key makes this and write-plan's assign one card.
+    await cli('assign', '--session', keys['test:builder'], '--subject', 'Build the sample viewer', '--work-item', id,
+      '--effect-kind', 'code', '--key', 'viewer-build');
     facts.workItemId = id;
   });
   fs.writeFileSync(path.join(root, 'map.json'), JSON.stringify({ version: 1, gateways: [{ origin: GATEWAY, baseDir: base }] }));
