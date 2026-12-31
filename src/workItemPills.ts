@@ -208,6 +208,8 @@ export class WorkItemPills {
   private connection: WorkItemChangeConnection | undefined;
   private readonly unavailableListeners = new Set<(id: string) => void>();
   private readonly gapListeners = new Set<() => void>();
+  private readonly readListeners = new Set<(id: string) => void>();
+  private down = false;
   /** Open search results, refreshed on any change to work this reader can see. */
   private search: { readonly onChange: () => void; connection?: WorkItemChangeConnection } | undefined;
   private connecting: Promise<void> | undefined;
@@ -373,6 +375,18 @@ export class WorkItemPills {
     return () => { this.gapListeners.delete(listener); };
   }
 
+  /** Whether the change connection is known to be down: it was lost or could not be opened, and has not been opened since. */
+  feedLost(): boolean { return this.down; }
+
+  /**
+   * Calls `listener` with an item's ID whenever a read of it that saw every change counted so
+   * far is applied: the strip's own read as much as one an open view passed in.
+   */
+  onRead(listener: (id: string) => void): () => void {
+    this.readListeners.add(listener);
+    return () => { this.readListeners.delete(listener); };
+  }
+
   /** A read made elsewhere says the reader can no longer see this item: forget it, and say so. */
   noteUnavailable(id: string): void {
     if (this.lifetime.signal.aborted) return;
@@ -500,6 +514,7 @@ export class WorkItemPills {
     this.listeners.clear();
     this.unavailableListeners.clear();
     this.gapListeners.clear();
+    this.readListeners.clear();
   }
 
   private want(id: string): boolean {
@@ -539,7 +554,10 @@ export class WorkItemPills {
       }
     }
     if (summary.rowVersion >= entry.summary.rowVersion) entry.summary = summary;
-    if (entry.changes === seen) entry.stale = entry.missed = false;
+    if (entry.changes === seen) {
+      entry.stale = entry.missed = false;
+      for (const listener of [...this.readListeners]) listener(summary.id);
+    }
   }
 
   private refresh(visibleIds?: readonly string[]): void {
@@ -587,6 +605,7 @@ export class WorkItemPills {
       lost = true;
       if (!current || this.connection !== current || this.lifetime.signal.aborted) return;
       this.connection = undefined;
+      this.down = true;
       this.caughtUp = false;
       this.watched.clear();
       this.ready.clear();
@@ -599,10 +618,11 @@ export class WorkItemPills {
       if (lost) throw new Error('Work item changes closed while connecting.');
       if (this.lifetime.signal.aborted) { current.close(); return; }
       this.connection = current;
+      this.down = false;
       this.reconnectDelay = RECONNECT_MIN_MS;
     } catch (error) {
       current?.close();
-      if (!this.lifetime.signal.aborted) { this.markAllUnknown(); this.scheduleReconnect(); }
+      if (!this.lifetime.signal.aborted) { this.down = true; this.markAllUnknown(); this.scheduleReconnect(); }
       throw error;
     }
   }

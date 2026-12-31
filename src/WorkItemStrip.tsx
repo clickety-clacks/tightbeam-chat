@@ -363,8 +363,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     setPlanSeen(previous => !previous || summary.rowVersion >= previous.rowVersion ? summary : previous);
   }, [id]);
   const [, setNamed] = useState(0);
-  // Changes may have gone unheard since this view last read the item: the connection was lost,
-  // or one of its own later reads failed. Its next read that answers with the item ends that.
+  // Changes may have gone unheard since the item was last read: the connection was lost, or one
+  // of this view's own later reads failed. A read that answers with the item while the connection
+  // is up ends that, whether it is this view's or the strip's for its pill.
   const [missed, setMissed] = useState(false);
   const gaps = useRef(0);
   // Nothing read for one reader, or through one service, is shown to the next: the view starts over.
@@ -384,6 +385,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     setState({ status: 'looking' });
     setMissed(false);
     const stopGaps = pills.onGap(() => { gaps.current += 1; setMissed(true); });
+    const stopReads = pills.onRead(read => { if (read === id) setMissed(pills.feedLost()); });
     const reads = liveReads(transport);
     let sheetLive: WorkItemSheetLive | undefined;
     let handle: ReturnType<WorkItemPills['openSheet']> | undefined;
@@ -413,8 +415,9 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
         if (order < readOrder.current.applied) return;
         readOrder.current.applied = order;
         setNow(Date.now());
-        // A read that began before the connection was lost cannot say what changed after it.
-        if (data && gap === gaps.current) setMissed(false);
+        // A read that began before the connection was lost cannot say what changed after it, and
+        // one made while it is down is followed by nothing: both leave what is shown as last read.
+        if (data && gap === gaps.current) setMissed(pills.feedLost());
         unavailable.current = !data;
         if (!data) setPlanSeen(undefined);
         setState(data ? { status: 'ready', data } : { status: 'gone' });
@@ -497,6 +500,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     return () => {
       controller.abort();
       stopGaps();
+      stopReads();
       stopUnavailable();
       document.removeEventListener('visibilitychange', visibility);
       stopSessions?.();
@@ -617,8 +621,8 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     stateIcon={<svg className="tb-chat-wi-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{paths[shown]}</svg>}
     status={state.status} data={drawn} ending={ending ? `${ending}${item?.failReason ? ` ${plain(item.failReason)}` : ''}` : undefined}
     names={names} now={now} transport={transport} focusStep={focusStep}
-    // A pill's item is read again by the strip; an item it does not hold only by this view's own reads.
-    evidencePast={pill ? pill.gap : missed} evidenceReread={pill !== undefined || live !== undefined}
+    // Either says so: the strip for its pill, or this view for what it read and could not read again.
+    evidencePast={pill?.gap === true || missed} evidenceReread={pill !== undefined || live !== undefined}
     idControl={canUseId ? <>{idAction('tb-chat-wi-id', standalone ? `${shortId} · Copy ID` : shortId)}
       {standalone && <span className="tb-chat-wi-sr" role="status">{copied ? 'Copied' : ''}</span>}</> : undefined}
     fullId={canUseId ? idAction('tb-chat-wi-fullid', id) : undefined}

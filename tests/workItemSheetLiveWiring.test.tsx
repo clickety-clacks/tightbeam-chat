@@ -1246,6 +1246,59 @@ describe('evidence as last read', () => {
     expect(shownAs(dialog)).toEqual(CURRENT);
   });
 
+  it('marks an item the strip holds as last read when a change it was told of cannot be read, with the connection up, until a read answers', async () => {
+    const { gateway, dialog, pills } = await open(row => { row.current = reviewed('satisfied', 1); });
+    fireEvent.click(within(row(dialog)).getByRole('button'));
+    expect(shownAs(dialog)).toEqual(CURRENT);
+    // The reviewer asks for changes; the notice arrives and the read it asks for fails.
+    gateway.current = reviewed('contradicted', 2);
+    gateway.refused.add(`pills/work-item/${ID}`);
+    gateway.notice(`work-item:${ID}`, 'work_item.updated', { workItemId: ID });
+    await pass(300);
+    expect(gateway.connections).toBe(1);
+    expect(pills.getSnapshot()[0].gap).toBe(false);
+    expect(shownAs(dialog)).toEqual(LAST_READ);
+    expect(note(dialog)).toBe('As last read. It is being read again.');
+    // A read that answers ends it and shows the withdrawal.
+    gateway.refused.clear();
+    gateway.notice(`work-item:${ID}`, 'work_item.updated', { workItemId: ID });
+    await pass(300);
+    expect(shownAs(dialog)).toEqual(WITHDRAWN);
+    expect(note(dialog)).toBeNull();
+  });
+
+  it('marks an item the strip holds as last read when the view’s 30-second read fails, until the next one answers', async () => {
+    const { gateway, dialog, pills } = await open(row => { row.current = reviewed('satisfied', 1); });
+    gateway.refused.add(`pills/cards/${ID}`);
+    await pass(30_000);
+    expect(pills.getSnapshot()[0].gap).toBe(false);
+    expect(shownAs(dialog)).toEqual(LAST_READ);
+    gateway.refused.clear();
+    await pass(30_000);
+    expect(shownAs(dialog)).toEqual(CURRENT);
+  });
+
+  it('shows an item opened while the connection is known to be down as last read from the start', async () => {
+    const gateway = new Gateway();
+    gateway.current = reviewed('satisfied', 1);
+    const others = new Map([[filler(0), item({ id: filler(0), createdAt: 0 })]]);
+    const pills = new WorkItemPills({ transport: gateway.transport, refreshItems: () => pills.setItems(others) });
+    await act(async () => { await pills.watch(others.keys()); pills.setItems(others); });
+    expect(pills.feedLost()).toBe(false);
+    gateway.drop();
+    expect(pills.feedLost()).toBe(true);
+    render(<WorkItems pills={pills} transport={gateway.transport} folded={false} onShown={() => {}} onOpen={() => {}} onClose={() => {}} openId={ID} />);
+    const dialog = await until(() => screen.getByRole('dialog'));
+    // Its one read answers, and nothing follows the item after it.
+    await until(() => expect(shownAs(dialog)).toEqual(LAST_READ));
+    fireEvent.click(within(row(dialog)).getByRole('button'));
+    expect(note(dialog)).toBe('As last read. Open this item again to read it now.');
+    await pass(1_100);
+    expect(pills.feedLost()).toBe(false);
+    expect(shownAs(dialog)).toEqual(LAST_READ);
+    pills.dispose();
+  });
+
   it('counts seals that rest on evidence as last read in the summary line and in a folded run, and never those that do not', async () => {
     const many = (patch: (n: number) => Partial<WorkItemPlanStep>) => item({ state: 'closed', holders: [],
       plan: plan(Array.from({ length: 50 }, (_, n) => step(`s${n}`, patch(n)))) });
