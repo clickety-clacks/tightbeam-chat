@@ -93,6 +93,31 @@ describe('Check A on the Chat release package', () => {
     expect(result.code).not.toBe(0);
     expect(result.out).toMatch(/No clean Check A receipt/);
 
+    // Release notes leak a bare internal machine name. The real inventory is kept only as hashes
+    // and the child runs with it, so a synthetic name injected by hash stands in for it here; the
+    // check reads the same release notes the workflow passes, and stage refuses the receipt.
+    const synthetic = 'zzhostfixture';
+    const notes = path.join(out, 'release-notes.md');
+    await fs.writeFile(notes, `Deployed from ${synthetic} after testing. Also fixes x${synthetic}y parsing.\n`);
+    const hostLeak = await verifyCustomerReferences({
+      assetPath: path.join(out, asset), extraTextFiles: [notes], fetchImpl: web,
+      internalNameHashes: new Set([crypto.createHash('sha256').update(synthetic).digest('hex')]),
+    });
+    expect(hostLeak.clean).toBe(false);
+    expect(hostLeak.findings).toEqual([expect.objectContaining({
+      file: 'release-notes.md', reason: 'Internal machine or network name in shipped text',
+      quote: expect.stringMatching(/^sha256:[0-9a-f]{12} at line 1$/) })]);
+    await fs.writeFile(path.join(out, 'customer-references-check-a.json'), JSON.stringify(hostLeak));
+    expect(await fs.readFile(path.join(out, 'customer-references-check-a.json'), 'utf8')).not.toContain(synthetic);
+    result = run('--receipt', out);
+    expect(result.code).not.toBe(0);
+    expect(result.out).toMatch(/No clean Check A receipt/);
+    expect(result.out).not.toContain(synthetic);
+    // The same notes under the shipped inventory: ordinary words are not internal names.
+    result = run(out);
+    expect(result.code).toBe(0);
+    expect(result.out).not.toContain(synthetic);
+
     // Notes fixed: Check A passes, the receipt names the tarball, and stage accepts it.
     await fs.writeFile(path.join(out, 'release-notes.md'), 'Fixes the reply badge.\n');
     result = run(out);
@@ -114,5 +139,19 @@ describe('Check A on the Chat release package', () => {
     result = run(out);
     expect(result.code).toBe(1);
     expect((await receipt(out)).errors).toContain('Package bytes differ from release-provenance.json');
+  });
+  it('flags a bare internal name as a whole token, never by its text, and leaves ordinary words alone', async () => {
+    // A synthetic name stands in for the protected inventory, which is kept only as hashes.
+    const synthetic = 'zzhostfixture';
+    const hashes = new Set([crypto.createHash('sha256').update(synthetic).digest('hex')]);
+    const { assetPath } = await stagedPackage({
+      'NOTICES.md': `Runs on ${synthetic.toUpperCase()} today.\nhttps://${synthetic}.example.net/x\nA word like x${synthetic}y and the default character stay valid.\n`,
+    });
+    const report = await verifyCustomerReferences({ assetPath, fetchImpl: web, internalNameHashes: hashes });
+    const rows = report.findings.filter((row) => /Internal machine or network name/.test(row.reason));
+    expect(rows.map((row) => row.quote.replace(/^sha256:[0-9a-f]{12}/, 'H'))).toEqual(['H at line 1', 'H at line 2']);
+    expect(JSON.stringify(report)).not.toContain(synthetic);
+    const clean = await verifyCustomerReferences({ assetPath, fetchImpl: web });
+    expect(clean.findings.filter((row) => /machine or network name/.test(row.reason))).toEqual([]);
   });
 });

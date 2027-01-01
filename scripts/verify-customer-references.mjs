@@ -14,6 +14,39 @@ const URL_PATTERN = /https?:\/\/[^\s<>`"'()\\\]]+/g;
 const MARKDOWN_LINK = /\[[^\]]*\]\(([^\s)]+)\)/g;
 const TRAILING = /[.,;:!?}]+$/;
 const NAMESPACE = /^https?:\/\/www\.w3\.org\/(?:\d{4}\/|XML\/|TR\/)/;
+// Internal machine and tailnet names, kept only as sha256 of the lower-case whole token so the
+// public source never spells them. A match is reported by hash prefix and line, never by text.
+const INTERNAL_NAME_HASHES = new Set([
+  'c9bc5884fe86a6255d97633cb65e61d4a73f7eca69206fdfdc692d5bc6c6ec67',
+  'b6ff9914366deb5d4d4a43d7d44c85ec462977d28600694816168ff707ade897',
+  'c6c2307ac025abfed680cb646bc38ca3c3d6e02662a0f2faa143dcff22268a49',
+  '2c8c4f00dee0bb25cb5cda2ef243456e7fa9a11dbb37a24b159d3c35177a0393',
+  'd2f447346a412ee95872a46a3e2fa1348d08af52ff6ab3edd4dc48ed30c8660a',
+  '34831eccb70007e3ed06bb8ba0e2c80e661c440d09fb6513c96cd1fdeb5c57cc',
+  'e5f3fb38acf855bcada5710aad0bb6ef29e18a4a71e646df138d4e0fa88c66c2',
+  '8b3d8d8d557b66d3a2524117171e1ad4cb6affb18b29f5ef2196755736d649ef',
+  'fe05771a3d1c86c1f2849cb099d8f5377f65e461ba999dbacf8337cdd501743e',
+  'c0d93ea09e20eb4c5ca5b8f26dead01bd67c5599fadc8ceb44ba7e24d48722fc',
+  '425f582e5c8a6b5a980f2cfe36b5f057b8052c7ba70ff2c9802c8f5ccf2178af',
+  'bbde312deec00219311fa0ca6050318f455c95098353e7fd50968f4afa033e3d',
+]);
+const TOKEN = /[A-Za-z0-9]{4,16}/g;
+
+function internalNameMatches(text, hashes) {
+  const found = [];
+  for (const match of text.matchAll(TOKEN)) {
+    // A whole token only: the name inside a longer word is ordinary text.
+    const before = text[match.index - 1] ?? '';
+    const after = text[match.index + match[0].length] ?? '';
+    if (/[A-Za-z0-9]/.test(before) || /[A-Za-z0-9]/.test(after)) continue;
+    const hash = crypto.createHash('sha256').update(match[0].toLowerCase()).digest('hex');
+    if (hashes.has(hash)) {
+      found.push({ hash, line: text.slice(0, match.index).split('\n').length });
+    }
+  }
+  return found;
+}
+
 const LOCAL_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/;
 
 function isPlaceholderUrl(url, following) {
@@ -53,7 +86,8 @@ async function resolves(url, fetchImpl) {
   return { ok: false, missing: false, detail: last };
 }
 
-export async function verifyCustomerReferences({ assetPath, extraTextFiles = [], fetchImpl = globalThis.fetch } = {}) {
+export async function verifyCustomerReferences({ assetPath, extraTextFiles = [], fetchImpl = globalThis.fetch,
+  internalNameHashes = INTERNAL_NAME_HASHES } = {}) {
   const assetBytes = await fs.readFile(assetPath);
   const report = {
     check: 'A',
@@ -93,6 +127,9 @@ export async function verifyCustomerReferences({ assetPath, extraTextFiles = [],
     for (const [name, text] of material) {
       report.filesRead.push(name);
       for (const match of text.matchAll(RECORD)) finding(name, match[0], 'Internal record identifier in shipped text');
+      for (const { hash, line } of internalNameMatches(text, internalNameHashes)) {
+        finding(name, `sha256:${hash.slice(0, 12)} at line ${line}`, 'Internal machine or network name in shipped text');
+      }
       if (/\.(?:md|html)$/.test(name)) {
         for (const match of text.matchAll(MARKDOWN_LINK)) {
           const target = match[1].split('#')[0];
@@ -108,6 +145,8 @@ export async function verifyCustomerReferences({ assetPath, extraTextFiles = [],
         const following = text[match.index + match[0].length] ?? '';
         try { new URL(url); } catch { continue; }
         if (NAMESPACE.test(url) || isPlaceholderUrl(url, following)) continue;
+        // Already reported by hash above; never fetch it or list it in the receipt.
+        if (internalNameMatches(url, internalNameHashes).length) continue;
         // A base URL that code completes at run time (ends in / and is closed by a quote) is
         // resolved at its parent, because the base itself is not a page.
         if (url.endsWith('/') && /["'`]/.test(following) && new URL(url).pathname !== '/') {
