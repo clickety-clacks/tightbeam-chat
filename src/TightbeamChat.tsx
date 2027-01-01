@@ -3137,6 +3137,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     if (openedDecision && !selectedDecision) closeDecision();
   }, [openedDecision, selectedDecision, closeDecision]);
   const workItemOpen = (openedWorkItem !== undefined || selectedDecision !== undefined) && overlay === null;
+  const fullScreenWorkItem = workItemOpen && openedWorkItem !== undefined &&
+    host.ready && host.composerHidden && hostBridge?.workItemFullscreen === true;
   const openWorkItem = useCallback((id: string, trigger: HTMLElement) => {
     if (overlayRef.current) return;
     setOpenedDecision(undefined);
@@ -3149,8 +3151,11 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     setOpenedWorkItem(undefined);
     // The x returns to wherever the viewer was opened from: the search, or the pill or ID.
     if (openedWorkItem?.fromSearch) setWorkItemSearch({ trigger: openedWorkItem.trigger });
-    else openedWorkItem?.trigger.focus({ preventScroll: true });
-  }, [openedWorkItem]);
+    else if (fullScreenWorkItem) {
+      // The opener can take focus again once the conversation is visible.
+      requestAnimationFrame(() => openedWorkItem?.trigger.focus({ preventScroll: true }));
+    } else openedWorkItem?.trigger.focus({ preventScroll: true });
+  }, [openedWorkItem, fullScreenWorkItem]);
   const openWorkItemSearch = useCallback((trigger: HTMLElement) => {
     if (overlayRef.current) return;
     setOpenedDecision(undefined);
@@ -3871,8 +3876,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     if (isOpen) composer.current?.closeStatusPopup();
     if (!isOpen && overlayWasOpen.current && !host.composerHidden) composer.current?.focusAtEnd();
     overlayWasOpen.current = isOpen;
-    hostBridge?.setOverlayOpen(isOpen || workItemOpen);
-  }, [overlay, workItemOpen, host.composerHidden, host.ready, hostBridge]);
+    hostBridge?.setOverlayOpen(isOpen || workItemOpen, fullScreenWorkItem ? 'work-item' : undefined);
+  }, [overlay, workItemOpen, fullScreenWorkItem, host.composerHidden, host.ready, hostBridge]);
   useLayoutEffect(() => {
     if (typeof reading.viewport.current?.scrollTo === 'function') reading.reconcileViewportLayout();
   }, [workItemsShown, reading.reconcileViewportLayout]);
@@ -4471,6 +4476,7 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
     connected={state.liveConnectionState ? state.liveConnectionState === 'connected' : state.status === 'ready'}
     reconcile={reading.reconcileViewportLayout}><FoldLanguagesContext.Provider value={host.foldLanguages}><WorkItemLinkContext.Provider value={runtime.workItemPills ? openWorkItem : undefined}>
     <section ref={root} className={`tb-chat ${host.composerHidden ? 'tb-chat-host-composer-hidden' : ''} ${workItemsShown ? 'tb-chat-has-work-items' : ''} ${className || ''}`}
+    data-work-item-fullscreen={fullScreenWorkItem || undefined}
     aria-label={agentName ? `${agentName} conversation` : 'Conversation'}>
     {/* Outside the scrolling transcript so the notice stays in view wherever the reader is scrolled. */}
     {showRuntimeNotice && <div ref={runtimeNotice} className="tb-chat-runtime-notice">
@@ -4577,7 +4583,8 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
         <span className="tb-chat-work-pill-text"><span className="tb-chat-work-pill-title">{formatVisibleIds(row.conciseAsk ?? shortQuestion(row.question))}</span>
           {row.raiserSessionKey !== state.sessionKey && row.agentName && <span className="tb-chat-work-pill-state">{row.agentName}</span>}</span>
       </button>)}
-      openId={workItemOpen ? openedWorkItem?.id : undefined} openStep={openedWorkItem?.step} onOpen={openWorkItem} onClose={closeWorkItem}
+      openId={workItemOpen ? openedWorkItem?.id : undefined} openStep={openedWorkItem?.step}
+      fullScreen={fullScreenWorkItem} onOpen={openWorkItem} onClose={closeWorkItem}
       onSearch={openWorkItemSearch} onWebLinkClick={onWebLinkClick} agentChat={agentChat}
       mentioned={mentionedWorkItemIds}
       onInsert={!host.composerHidden || (host.draftInsertRequested && host.ready) ? insertWorkItemId : undefined} />}

@@ -58,6 +58,7 @@ export interface WorkItemViewProps {
   readonly onRetry: () => void;
   /** Back to chat. Absent on the standalone page, which has nothing to return to. */
   readonly onClose?: () => void;
+  readonly fullScreen?: boolean;
   readonly agentChat?: (sessionKey: string) => AgentChatLink | undefined;
   /**
    * Follows one agent's own turns while it is selected: `heard` is called when one ends, so
@@ -519,7 +520,7 @@ function ChainDiagram({ graph, layout, captions, glyphs, words, lit, active, pri
  * step lights the agents recorded with it; selecting an agent marks its steps.
  */
 export function WorkItemView({ id, titleId, item, plan, shown, stateWords, stateIcon, status, data, ending, names, now, transport,
-  focusStep, evidencePast = false, evidenceReread = true, idControl, fullId, idNotice, onInsert, onRetry, onClose, agentChat, followAgent, onWebLinkClick }: WorkItemViewProps) {
+  focusStep, evidencePast = false, evidenceReread = true, idControl, fullId, idNotice, onInsert, onRetry, onClose, fullScreen, agentChat, followAgent, onWebLinkClick }: WorkItemViewProps) {
   const root = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const diagram = useRef<HTMLDivElement>(null);
@@ -701,8 +702,7 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     return () => { stop?.(); reading?.abort(); };
   }, [chatKey, transport, followAgent]);
 
-  // Escape closes the record, then the view. The view covers the conversation, so Tab moves
-  // through what is in sight: the view, the strip under it and the composer under that.
+  // Escape closes the record, then the view. Tab stays in the visible surfaces.
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -712,8 +712,9 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
       }
       if (event.key !== 'Tab' || !onClose || !root.current) return;
       const chat = root.current.closest('.tb-chat');
-      const stops = [root.current, chat?.querySelector('.tb-chat-work-strip'), chat?.querySelector('.tb-chat-composer')]
-        .flatMap(scope => scope ? [...scope.querySelectorAll<HTMLElement | SVGElement>('button, a[href], input, select, textarea, [tabindex]')] : [])
+      const scopes = fullScreen ? [root.current]
+        : [root.current, chat?.querySelector('.tb-chat-work-strip'), chat?.querySelector('.tb-chat-composer')];
+      const stops = scopes.flatMap(scope => scope ? [...scope.querySelectorAll<HTMLElement | SVGElement>('button, a[href], input, select, textarea, [tabindex]')] : [])
         // Only what the keyboard can reach: not disabled, not taken out of the order, not hidden at this width.
         .filter(stop => stop.tabIndex >= 0 && !stop.matches(':disabled') && !stop.closest('[inert], [aria-hidden="true"], [hidden]') &&
           (typeof stop.checkVisibility !== 'function' || stop.checkVisibility({ visibilityProperty: true })));
@@ -731,7 +732,7 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, recordOpen]);
+  }, [onClose, recordOpen, fullScreen]);
 
   // The chosen symbol stays in sight when the drawing is wider than its room.
   useLayoutEffect(() => {
@@ -921,7 +922,7 @@ export function WorkItemView({ id, titleId, item, plan, shown, stateWords, state
   const activity = recordRead.activity;
 
   // In Chat it is a dialog over the conversation that leaves the strip under it in reach; on its own page it is the page.
-  return <section ref={root} className="tb-chat-wi" {...(onClose ? { role: 'dialog' } : {})} aria-labelledby={titleId} data-work-item-viewer={id}>
+  return <section ref={root} className="tb-chat-wi" {...(onClose ? { role: 'dialog' } : {})} aria-modal={fullScreen || undefined} aria-labelledby={titleId} data-work-item-viewer={id}>
     <div ref={scroller} className="tb-chat-wi-scroll" tabIndex={0} data-plan-scroll>
       <div className="tb-chat-wi-page">
         <section className="tb-chat-wi-one" aria-label="Work item">

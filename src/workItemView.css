@@ -1,6 +1,4 @@
-/* The work item view: one work item and its agent chain. It fills the conversation above
-   the strip in Chat and Tuner, and the page at /work-items/<id>. Its layout follows its own
-   width, so a narrow pane and a phone read alike. */
+/* The work item view follows the width of its conversation or standalone page. */
 .tb-chat-wi-layer {
   position: absolute;
   z-index: 10;
@@ -11,6 +9,16 @@
 .tb-chat-host-composer-hidden .tb-chat-wi-layer {
   /* The host includes its composer in the page's bottom safe-area inset. */
   --tb-chat-wi-bottom-clearance: calc(env(safe-area-inset-bottom, 0px) + .5rem + var(--tb-chat-work-strip-space, 0px));
+}
+.tb-chat[data-work-item-fullscreen] > :not(.tb-chat-wi-layer) {
+  visibility: hidden;
+}
+.tb-chat[data-work-item-fullscreen] > .tb-chat-wi-layer {
+  inset-block-end: var(--tb-chat-keyboard-inset, 0px);
+}
+.tb-chat[data-work-item-fullscreen] > .tb-chat-wi-layer > .tb-chat-wi {
+  padding-block: var(--tb-chat-safe-area-top) var(--tb-chat-bottom-safe-area);
+  animation: none;
 }
 .tb-chat-wi-standalone { display: flex; box-sizing: border-box; height: 100%; min-height: 0; }
 

@@ -14,7 +14,8 @@
 // then withdrawing it, evidence as last read across a dropped connection, and unreadable evidence
 // never sealing; the open step's dated review receipt with its exact revision and original reviewer,
 // its earlier answers and a restricted receipt from the scoped history, and Gateways without that
-// history or whose history read fails; keyboard use and return to the pill; standalone Chat and the Tuner embed; phone, Duo,
+// history or whose history read fails; keyboard use and return to the pill; standalone Chat and the Tuner embed; a host declaring
+// workItemFullscreen getting the viewer edge to edge (Duo portrait) while older hosts keep the overlay; phone, Duo,
 // iPad and desktop, light and dark; composer clearance; live changes read back over REST; and
 // Gateways without plans or search.
 import assert from 'node:assert/strict';
@@ -1982,6 +1983,181 @@ test('the unified view in the Tuner embed: the host takes the agent chat link, n
       await shot(tab, `unified-embed-${viewport.name}-${colorScheme}`);
       await viewer.locator('button[data-close]').click();
       await viewer.waitFor({ state: 'detached' });
+      await context.close();
+    }
+  });
+});
+
+/**
+ * A native host around Chat, as the Tuner app is: its own navigation bar at the top and its own
+ * composer at the bottom, both floating over the page. With `fullscreen` it declares the
+ * workItemFullscreen capability and, as the contract asks, takes both away while Chat reports the
+ * work-item presentation, bringing them back when the overlay closes. As Tuner does, the host declares
+ * its composer in the bottom safe-area inset while the composer shows, the system's own bottom inset
+ * while the work-item presentation has it away, and its composer again once that closes.
+ */
+async function openHostedChain(browser, origin, pageErrors, { viewport, fullscreen, safeTop = 24, safeBottom = 20, navHeight = 56, composerHeight = 96 }) {
+  const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height },
+    hasTouch: Boolean(viewport.touch), isMobile: Boolean(viewport.touch) });
+  await context.addInitScript(({ fullscreen, safeTop, navHeight, composerHeight }) => {
+    window.hostEvents = [];
+    const onEvent = event => {
+      window.hostEvents.push(event);
+      if (event.event !== 'overlay') return;
+      const away = event.open === true && event.presentation === 'work-item';
+      for (const id of ['host-nav', 'host-composer']) {
+        const control = document.getElementById(id);
+        if (control) control.style.display = away ? 'none' : '';
+      }
+      window.hostInsetsApplied = window.hostSetInsets(away);
+    };
+    window.__TIGHTBEAM_CHAT_HOST__ = { versions: [1], onEvent, ...(fullscreen ? { capabilities: { workItemFullscreen: [1] } } : {}) };
+    addEventListener('DOMContentLoaded', () => {
+      const nav = document.createElement('div');
+      nav.id = 'host-nav';
+      nav.style.cssText = `position:fixed;left:0;right:0;top:${safeTop}px;height:${navHeight}px;z-index:2147483647;background:#321`;
+      const composer = document.createElement('div');
+      composer.id = 'host-composer';
+      composer.style.cssText = `position:fixed;left:0;right:0;bottom:0;height:${composerHeight}px;z-index:2147483647;background:#123`;
+      document.body.append(nav, composer);
+    });
+  }, { fullscreen, safeTop, navHeight, composerHeight });
+  let cdp;
+  const insets = away => cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: safeTop, left: 0, right: 0,
+    bottom: away ? safeBottom : composerHeight } });
+  await context.exposeBinding('hostSetInsets', (_source, away) => insets(away));
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(8000);
+  tab.on('pageerror', error => pageErrors.push(error));
+  cdp = await context.newCDPSession(tab);
+  await insets(false);
+  await tab.goto(origin);
+  await tab.locator('.tb-chat.tb-chat-host-composer-hidden').waitFor();
+  await until(() => tab.evaluate(() => window.hostEvents.some(event => event.event === 'ready')), 'the host composer is ready');
+  const notes = tab.getByRole('button', { name: "Close What's new", exact: true });
+  if (await notes.count()) await notes.click();
+  const pill = tab.locator(`[data-work-item="${CHAIN}"]`);
+  await pill.waitFor();
+  await pill.click();
+  const viewer = tab.locator(`[role="dialog"][data-work-item-viewer="${CHAIN}"]`);
+  await viewer.waitFor();
+  await viewer.locator('g[data-node]').first().waitFor();
+  await until(async () => (await viewer.locator('g[data-node]').count()) === 5, 'the chain is drawn');
+  await viewer.evaluate(root => Promise.race([new Promise(resolve => setTimeout(resolve, 3000)), Promise.all(root.getAnimations({ subtree: true })
+    .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime)).map(animation => animation.finished.catch(() => {})))]));
+  return { context, tab, viewer, pill };
+}
+
+/** The bottom safe-area inset the page currently has, once the host's last change to it has landed. */
+const bottomInset = tab => tab.evaluate(async () => {
+  await window.hostInsetsApplied;
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;padding-bottom:env(safe-area-inset-bottom, 0px)';
+  document.body.append(probe);
+  const value = parseFloat(getComputedStyle(probe).paddingBottom);
+  probe.remove();
+  return value;
+});
+
+/** The overlay events the host received: open, presentation and every field each carried. */
+const overlayEvents = tab => tab.evaluate(() => window.hostEvents.filter(event => event.event === 'overlay')
+  .map(event => ({ open: event.open, presentation: event.presentation, keys: Object.keys(event).filter(key => key !== 'event').sort() })));
+
+test('a host that can clear its controls gets the work item viewer edge to edge on an unfolded Duo in portrait; older hosts keep the overlay', { timeout: 180_000 }, async () => {
+  await withChain({}, async ({ origin, browser, pageErrors }) => {
+    const duoPortrait = { name: 'duo-portrait', width: 705, height: 1114, touch: true };
+    const safeTop = 24, safeBottom = 20;
+
+    // With the capability: opened from its pill, the viewer fills the conversation to the bottom of the
+    // screen, its controls clear the system safe areas, and Chat tells the host which overlay this is.
+    {
+      const { context, tab, viewer, pill } = await openHostedChain(browser, origin, pageErrors, { viewport: duoPortrait, fullscreen: true, safeTop, safeBottom });
+      const label = 'fullscreen host duo portrait';
+      await until(async () => (await overlayEvents(tab)).some(event => event.open && event.presentation === 'work-item'),
+        `${label}: the open overlay event carries the work-item presentation`);
+      const opened = (await overlayEvents(tab)).filter(event => event.open).at(-1);
+      assert.deepEqual(opened, { open: true, presentation: 'work-item', keys: ['lifetimeId', 'open', 'presentation', 'version'] }, `${label}: ${JSON.stringify(opened)}`);
+      await until(async () => (await bottomInset(tab)) === safeBottom, `${label}: the host declares the system bottom inset while its composer is away`);
+      await until(() => viewer.evaluate((root, bottom) => Math.abs(parseFloat(getComputedStyle(root).paddingBottom) - bottom) <= 1, safeBottom),
+        `${label}: the viewer keeps the system bottom inset`);
+      assert.equal(await tab.locator('.tb-chat').getAttribute('data-work-item-fullscreen'), 'true', `${label}: Chat marks the full-screen presentation`);
+      assert.equal(await viewer.getAttribute('aria-modal'), 'true', `${label}: the viewer is the only thing in sight`);
+      const geometry = await viewer.evaluate(root => {
+        const box = node => node.getBoundingClientRect().toJSON();
+        const close = root.querySelector('button[data-close]');
+        const closeBox = close.getBoundingClientRect();
+        const style = getComputedStyle(root);
+        const strip = document.querySelector('.tb-chat-work-strip');
+        return { view: box(root), layer: box(root.closest('.tb-chat-wi-layer')), chat: box(root.closest('.tb-chat')),
+          win: { width: innerWidth, height: innerHeight }, close: closeBox.toJSON(),
+          closeHit: close.contains(document.elementFromPoint((closeBox.left + closeBox.right) / 2, (closeBox.top + closeBox.bottom) / 2)),
+          padding: { top: parseFloat(style.paddingTop), bottom: parseFloat(style.paddingBottom) },
+          stripShown: strip ? (typeof strip.checkVisibility !== 'function' || strip.checkVisibility({ visibilityProperty: true })) : false,
+          hostShown: ['host-nav', 'host-composer'].map(id => getComputedStyle(document.getElementById(id)).display !== 'none') };
+      });
+      const detail = `${label} ${JSON.stringify(geometry)}`;
+      assert.deepEqual(geometry.hostShown, [false, false], `the host took its floating controls away: ${detail}`);
+      for (const edge of ['top', 'bottom', 'left', 'right'])
+        assert.ok(Math.abs(geometry.layer[edge] - geometry.chat[edge]) <= 1, `the viewer fills the conversation (${edge}): ${detail}`);
+      assert.ok(geometry.view.bottom >= geometry.win.height - 1, `the viewer does not stop short of the bottom of the screen: ${detail}`);
+      assert.ok(geometry.view.left <= 1 && geometry.view.right >= geometry.win.width - 1, `the viewer reaches both sides: ${detail}`);
+      assert.ok(Math.abs(geometry.padding.top - safeTop) <= 1 && Math.abs(geometry.padding.bottom - safeBottom) <= 1,
+        `the viewer keeps the system safe areas: ${detail}`);
+      assert.ok(geometry.close.top >= safeTop - 0.5 && geometry.closeHit, `Back to chat clears the top and can be pressed: ${detail}`);
+      assert.equal(geometry.stripShown, false, `the conversation and its strip are out of sight behind the viewer: ${detail}`);
+      // The end of the view is reached above the bottom safe area, not under a host control.
+      const end = await viewer.evaluate(root => {
+        const scroll = root.querySelector('.tb-chat-wi-scroll');
+        scroll.scrollTop = scroll.scrollHeight;
+        const last = root.querySelector('.tb-chat-wi-plate').getBoundingClientRect();
+        const x = (last.left + last.right) / 2;
+        return { last: last.toJSON(), scroll: scroll.getBoundingClientRect().toJSON(), win: innerHeight,
+          hit: root.contains(document.elementFromPoint(x, last.bottom - 2)) };
+      });
+      assert.ok(end.last.bottom <= end.scroll.bottom + 0.5 && end.hit, `${label}: the last of the view is reachable ${JSON.stringify(end)}`);
+      await checkLayout(tab, viewer, label);
+      await shot(tab, 'fullscreen-host-duo-portrait');
+      // Tab stays in the viewer; nothing behind it is in the order.
+      for (let press = 0; press < 12; press += 1) {
+        await tab.keyboard.press('Tab');
+        assert.ok(await viewer.evaluate(root => root.contains(document.activeElement)), `${label}: Tab stays in the viewer (press ${press + 1})`);
+      }
+      await viewer.locator('button[data-close]').click();
+      await viewer.waitFor({ state: 'detached' });
+      await until(async () => { const last = (await overlayEvents(tab)).at(-1); return last && !last.open; }, `${label}: closing reports the overlay closed`);
+      assert.deepEqual((await overlayEvents(tab)).at(-1), { open: false, presentation: undefined, keys: ['lifetimeId', 'open', 'version'] },
+        `${label}: the closed overlay event names no presentation`);
+      assert.equal(await tab.locator('.tb-chat').getAttribute('data-work-item-fullscreen'), null, `${label}: the conversation is back`);
+      assert.deepEqual(await tab.evaluate(() => ['host-nav', 'host-composer'].map(id => getComputedStyle(document.getElementById(id)).display !== 'none')),
+        [true, true], `${label}: the host brings its controls back`);
+      await until(async () => (await bottomInset(tab)) === 96, `${label}: the host declares its composer in the bottom inset again`);
+      await until(() => pill.evaluate(element => element === document.activeElement), `${label}: focus returns to the pill`);
+      await context.close();
+    }
+
+    // Without the capability, the same screen keeps the overlay as before: it clears the host's composer,
+    // stays a non-modal dialog over the conversation and the overlay event has no presentation.
+    // This host floats only its composer; clearing a floating navigation bar is what the capability is for.
+    {
+      const composerHeight = 96;
+      const { context, tab, viewer } = await openHostedChain(browser, origin, pageErrors, { viewport: duoPortrait, fullscreen: false, safeTop, composerHeight, navHeight: 0 });
+      const label = 'older host duo portrait';
+      await until(async () => (await overlayEvents(tab)).some(event => event.open), `${label}: the overlay opens`);
+      for (const event of await overlayEvents(tab))
+        assert.deepEqual(event.keys, ['lifetimeId', 'open', 'version'], `${label}: no presentation on ${JSON.stringify(event)}`);
+      assert.equal(await tab.locator('.tb-chat').getAttribute('data-work-item-fullscreen'), null, `${label}: no full-screen presentation`);
+      assert.equal(await viewer.getAttribute('aria-modal'), null, `${label}: embedded, it does not trap the page behind it`);
+      const geometry = await viewer.evaluate(root => ({ view: root.getBoundingClientRect().toJSON(),
+        composer: document.getElementById('host-composer').getBoundingClientRect().toJSON(),
+        stripShown: (() => { const strip = document.querySelector('.tb-chat-work-strip');
+          return Boolean(strip) && (typeof strip.checkVisibility !== 'function' || strip.checkVisibility({ visibilityProperty: true })); })() }));
+      assert.ok(geometry.view.bottom <= geometry.composer.top + 0.5, `${label}: the viewer clears the host composer ${JSON.stringify(geometry)}`);
+      assert.ok(geometry.stripShown, `${label}: the strip stays in reach under the viewer ${JSON.stringify(geometry)}`);
+      await checkLayout(tab, viewer, label);
+      await shot(tab, 'older-host-duo-portrait');
+      await viewer.locator('button[data-close]').click();
+      await viewer.waitFor({ state: 'detached' });
+      await until(async () => { const last = (await overlayEvents(tab)).at(-1); return last && !last.open; }, `${label}: closing reports the overlay closed`);
       await context.close();
     }
   });

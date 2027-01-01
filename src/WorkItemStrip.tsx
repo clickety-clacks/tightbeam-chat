@@ -326,7 +326,7 @@ function namedSessions(plan: WorkItemPlan | undefined, data: Pick<WorkItemSheetD
  * is read only because the reader opened this one item, selected something in it, or because
  * a notice named a record it shows.
  */
-export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, onWebLinkClick, agentChat, focusStep, standalone = false }: {
+export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, onWebLinkClick, agentChat, focusStep, standalone = false, fullScreen = false }: {
   readonly id: string;
   readonly pills: WorkItemPills;
   readonly transport: SheetReads;
@@ -340,6 +340,7 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
   /** A plan step to open the view at. */
   readonly focusStep?: string;
   readonly standalone?: boolean;
+  readonly fullScreen?: boolean;
 }) {
   const snapshot = useSyncExternalStore(pills.subscribe, pills.getSnapshot, pills.getSnapshot);
   const pill = snapshot.find((row) => row.id === id);
@@ -629,12 +630,12 @@ export function WorkItemSheet({ id, pills, transport, names, onClose, onInsert, 
     idNotice={canUseId && copyFeedback?.status === 'unavailable'
       ? <p className="tb-chat-wi-notice" role="status">Select the work item ID to copy it. <code>{id}</code></p> : undefined}
     onInsert={canUseId && onInsert ? () => { if (!onInsert(id)) setCopyFeedback({ status: 'unavailable' }); } : undefined}
-    onRetry={() => setAttempt(value => value + 1)} onClose={onClose} agentChat={agentChat} followAgent={live?.follow} onWebLinkClick={onWebLinkClick} />;
+    onRetry={() => setAttempt(value => value + 1)} onClose={onClose} fullScreen={fullScreen} agentChat={agentChat} followAgent={live?.follow} onWebLinkClick={onWebLinkClick} />;
   return <div className={`tb-chat-work-items ${standalone ? 'tb-chat-wi-standalone' : 'tb-chat-wi-layer'}`}>{view}</div>;
 }
 
 /** Strip and sheet together, for one opened conversation. */
-export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, openStep, onOpen, onClose, onInsert, mentioned, decisions, decisionCount, onSearch, onWebLinkClick, agentChat }: {
+export function WorkItems({ pills, transport, folded, fetchFailed, onShown, openId, openStep, onOpen, onClose, onInsert, mentioned, decisions, decisionCount, onSearch, onWebLinkClick, agentChat, fullScreen }: {
   readonly agentChat?: (sessionKey: string) => AgentChatLink | undefined;
   readonly decisions?: ReactNode;
   readonly decisionCount?: number;
@@ -647,6 +648,7 @@ export function WorkItems({ pills, transport, folded, fetchFailed, onShown, open
   readonly openId?: string;
   /** A plan step to open the viewer at. */
   readonly openStep?: string;
+  readonly fullScreen?: boolean;
   readonly onOpen: (id: string, trigger: HTMLElement) => void;
   readonly onClose: () => void;
   readonly onInsert?: (id: string) => boolean;
@@ -658,6 +660,6 @@ export function WorkItems({ pills, transport, folded, fetchFailed, onShown, open
   return <>
     <WorkItemStrip decisions={decisions} decisionCount={decisionCount} pills={pills} folded={folded} fetchFailed={fetchFailed} onOpen={onOpen} onShown={onShown} mentioned={mentioned} onSearch={onSearch} openId={openId} />
     {openId !== undefined && <WorkItemSheet key={`${openId}\n${openStep ?? ''}`} id={openId} pills={pills} transport={transport}
-      names={names} onClose={onClose} onInsert={onInsert} onWebLinkClick={onWebLinkClick} agentChat={agentChat} focusStep={openStep} />}
+      names={names} onClose={onClose} onInsert={onInsert} onWebLinkClick={onWebLinkClick} agentChat={agentChat} focusStep={openStep} fullScreen={fullScreen} />}
   </>;
 }
