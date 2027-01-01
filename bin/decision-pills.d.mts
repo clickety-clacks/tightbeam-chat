@@ -7,3 +7,5 @@ export function inDecisionAgentTree(sessionKey: string, raiser: string | undefin
   readAgent: (key: string) => Promise<{currentParent?: unknown; spawnedBy?: unknown} | undefined>): Promise<boolean>;
 export function inDecisionScope(sessionKey: string, row: DecisionRow, global: boolean | undefined,
   filed: () => Promise<boolean | undefined>, tree: () => Promise<boolean | undefined>): Promise<boolean>;
+export function decisionAgentAncestors(raiser: string | undefined,
+  readAgent: (key: string) => Promise<{currentParent?: unknown; spawnedBy?: unknown} | undefined>): AsyncGenerator<string>;

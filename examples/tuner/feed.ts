@@ -223,6 +223,7 @@ export interface DecisionPill { readonly sessionKey: string; readonly color: { r
 export async function fetchDecisionPills(gateway: string, signal: AbortSignal): Promise<ReadonlyMap<string, DecisionPill>> {
   const reply = await fetch(`/__chat/api/tuner/decision-pills?${new URLSearchParams({ gateway })}`,
     { cache: 'no-store', credentials: 'same-origin', signal });
+  if (reply.status === 404) return new Map(); // Older server: use ordinary Replies until a later refresh.
   if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
   const body = await reply.json() as { items: DecisionPill[] };
   return new Map(body.items.map(item => [item.sessionKey, item]));

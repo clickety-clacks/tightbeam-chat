@@ -96,7 +96,7 @@ and work filed by that chat, with the same user targeting, assignment-to-work
 resolution and retired-parent fallback as Chat. When work-item pills are disabled,
 `items` is empty. All currently displayed decision states use the Chat accent;
 clients should use the returned color rather than infer one from a DR status.
-There is no separate persisted attention state. Refresh replaces the snapshot,
+The projection walks each request’s ancestor chain once and reads each linked work item once for its filing session, rather than querying every chat for every request. There is no separate persisted attention state. Refresh replaces the snapshot,
 so removal restores ordinary reply/read behavior.
 
 Use the existing protocol-2 `/__chat/api/tuner/changes` WebSocket and subscribe

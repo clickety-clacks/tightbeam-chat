@@ -8,16 +8,22 @@ export function isUserDecision(row, principalKey, sessionKey) {
     (row.kind === 'agent' && !row.expecterSessionKey?.trim() && row.expecterUserId === principalKey));
   return Boolean(mine && (!sessionKey || decisionRaiser(row) === sessionKey));
 }
-export async function inDecisionAgentTree(sessionKey, raiser, readAgent) {
+// Yield the raiser before reading its parent: its own chat needs no graph proof.
+export async function* decisionAgentAncestors(raiser, readAgent) {
   const visited = new Set();
   let key = raiser;
   while (key && !visited.has(key)) {
-    if (key === sessionKey) return true;
     visited.add(key);
+    yield key;
     const item = await readAgent(key);
     // Only real graph edges count; topologyParent may synthesize a Main edge.
     const parent = item && ('currentParent' in item ? item.currentParent : item.spawnedBy);
     key = typeof parent === 'string' && parent.trim() ? parent : undefined;
+  }
+}
+export async function inDecisionAgentTree(sessionKey, raiser, readAgent) {
+  for await (const key of decisionAgentAncestors(raiser, readAgent)) {
+    if (key === sessionKey) return true;
   }
   return false;
 }

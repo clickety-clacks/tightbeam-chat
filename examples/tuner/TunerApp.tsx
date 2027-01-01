@@ -442,7 +442,8 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
       <div className="tuner-sections">
         <Section name="Replies" count={repliesRows.length} open={ui.sections.replies} onToggle={() => setSection('replies')}>
           {repliesRows.map(agent => row(agent, { unread: hasUnread(replies, agent.sessionKey), decisionPill: decisionPills.get(agent.sessionKey),
-            remove: { label: `Dismiss ${agent.displayName} from Replies`, run: () => dismissReply(agent.sessionKey) } }))}
+            remove: decisionPills.has(agent.sessionKey) ? undefined
+              : { label: `Dismiss ${agent.displayName} from Replies`, run: () => dismissReply(agent.sessionKey) } }))}
         </Section>
         <Section name="Recent" count={recentRows.length} open={ui.sections.recent} onToggle={() => setSection('recent')}>
           {recentRows.map(agent => row(agent, {

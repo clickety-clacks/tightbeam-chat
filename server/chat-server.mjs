@@ -1,4 +1,4 @@
-import { decisionPillColor, isOpenDecisionPill, decisionRaiser, isUserDecision, inDecisionAgentTree, inDecisionScope } from '../bin/decision-pills.mjs';
+import { decisionPillColor, isOpenDecisionPill, decisionRaiser, isUserDecision, decisionAgentAncestors } from '../bin/decision-pills.mjs';
 import crypto from 'node:crypto';
 import { ActivitySummaryStore, summaryConfiguration, serveSummaries } from '../bin/activity-summaries.mjs';
 import fs from 'node:fs';
@@ -1268,36 +1268,35 @@ async function serveTunerDecisionPills(response, gateway, runtime) {
     return details.get(key);
   };
   const rows = requests.decisionRequests.filter(row => isUserDecision(row, principal) && isOpenDecisionPill(row));
-  for (const row of rows) {
-    if (!row.workItemId && !row.context?.workItemId && row.assignmentId) {
+  // Resolve each distinct assignment and work item once, independently of roster size.
+  async function workItem(row) {
+    let id = row.workItemId ?? row.context?.workItemId;
+    if (!id && row.assignmentId) {
       if (!assignments.has(row.assignmentId)) assignments.set(row.assignmentId,
         read(`/api/assignments/${encodeURIComponent(row.assignmentId)}?${query}`).then(body => body?.item?.workItemId));
-      row.workItemId = await assignments.get(row.assignmentId);
+      id = await assignments.get(row.assignmentId);
     }
+    if (!id) return undefined;
+    if (!filings.has(id)) filings.set(id, read(`/api/work-items/${encodeURIComponent(id)}?${query}`)
+      .then(body => pillWorkItem(body?.item, principal)?.id === id ? body.item : undefined));
+    return filings.get(id);
   }
-  async function filed(sessionKey, row) {
-    const id = row.workItemId ?? row.context?.workItemId;
-    if (!id) return false;
-    const key = sessionKey + ':' + id;
-    if (!filings.has(key)) filings.set(key, read(`/api/work-items?${new URLSearchParams({ asUser: principal, createdBySession: sessionKey, ids: id })}`)
-      .then(body => {
-        if (!Array.isArray(body?.items)) throw new Error('Decision filing source unavailable.');
-        return body.items.some(item => pillWorkItem(item, principal)?.id === id);
-      }));
-    return filings.get(key);
-  }
-  const items = [];
-  for (const session of inspected.sessions) {
-    if (session.state !== 'active') continue;
-    for (const row of rows) {
-      if (await inDecisionScope(session.sessionKey, row, true,
-        () => filed(session.sessionKey, row),
-        () => inDecisionAgentTree(session.sessionKey, decisionRaiser(row), agent))) {
-        items.push({ sessionKey: session.sessionKey, color: decisionPillColor });
-        break;
-      }
-    }
-  }
+  const visible = new Set();
+  await Promise.all(rows.map(async row => {
+    const [ancestors, work] = await Promise.all([
+      (async () => {
+        const keys = [];
+        for await (const key of decisionAgentAncestors(decisionRaiser(row), agent)) keys.push(key);
+        return keys;
+      })(),
+      workItem(row),
+    ]);
+    for (const key of ancestors) visible.add(key);
+    // Chat's filed-work read filters this same durable createdBySession field.
+    if (textOrNull(work?.createdBySession)) visible.add(work.createdBySession);
+  }));
+  const items = inspected.sessions.filter(session => session.state === 'active' && visible.has(session.sessionKey))
+    .map(session => ({ sessionKey: session.sessionKey, color: decisionPillColor }));
   return writeJson(response, 200, { items });
 }
 
