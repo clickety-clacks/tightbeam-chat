@@ -606,6 +606,11 @@ try {
       facts.chatList = { status: list.status, rows: rows(list.body) ?? list.body ?? list.text ?? list.error };
       const detail = await chatJson(`/__chat/api/decision-requests/${encodeURIComponent(requestId)}`);
       facts.chatDetail = { status: detail.status, row: safe(detail.body?.item ?? detail.body?.decisionRequest ?? detail.body) ?? detail.text ?? detail.error };
+      // The same user's Gateway list filtered to open versus unfiltered (Chat's global list and the pills route ask for all).
+      for (const statusFilter of ['open', 'all']) {
+        const listed = await cliJson('decision-requests', '--status', statusFilter);
+        facts[`ownerList_${statusFilter}`] = rows(listed) ?? listed;
+      }
       const owner = await cliJson('decision-request', '--request', requestId);
       facts.ownerDetail = safe(owner?.decisionRequest ?? owner?.item ?? owner);
       facts.pillsRoute = (await chatJson('/__chat/api/tuner/decision-pills')).body;
