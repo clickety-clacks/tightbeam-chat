@@ -1,5 +1,27 @@
 [
   {
+    "version": "v0.1.175",
+    "items": [
+      {
+        "title": "Work item view fills the screen in Tuner",
+        "description": "When Tuner opens a work item from a chat pill, the view now uses the whole screen instead of stopping short and overlapping Tuner's floating controls. Tuner hides those controls while it is open and restores the chat when you close it. Hosts that do not support it look the same as before."
+      },
+      {
+        "title": "Even side room in decision request sheets",
+        "description": "The decision request sheet's title, choices, Send answer button, request details and due time now have matching space at both sides."
+      },
+      {
+        "title": "Matched choices shown in the decision readout",
+        "description": "When a witnessed decision matches the option that was requested, including a requested refusal, the readout now says the choice matched."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
     "version": "v0.1.174",
     "items": [
       {
