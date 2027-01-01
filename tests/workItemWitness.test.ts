@@ -77,7 +77,7 @@ describe('the words for evidence', () => {
 
   it('names a judgment, a tool’s report and a measurement each as what it is', () => {
     expect((['review', 'adapter', 'decision', 'runner', 'sentinel', 'artifact'] as const).map(authority => witnessResultWords(row({ authority }))))
-      .toEqual(['Reviewed', 'Tool reported', 'Approved', 'Witnessed', 'Witnessed', 'Witnessed']);
+      .toEqual(['Reviewed', 'Tool reported', 'Choice matched', 'Witnessed', 'Witnessed', 'Witnessed']);
     // Where the kind of source is not known, no kind is named: never a review, a tool report or a measurement.
     expect((['satisfied', 'awaiting', 'contradicted', 'stale', 'unknown'] as const).map(state => witnessResultWords({ state, authority: undefined })))
       .toEqual(['Evidence matched', 'Waiting for evidence', 'Evidence says otherwise', 'Changed since this evidence', 'Evidence unknown']);

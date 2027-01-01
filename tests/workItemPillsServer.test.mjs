@@ -335,6 +335,17 @@ describe('work item pill routes', () => {
       expect(decodeWitnessPage(read.body)).toEqual(read.body);
     });
 
+    it('reads the Gateway’s v1 matching refusal without exposing protected decision details', async () => {
+      // Exact synthetic fixture from the Gateway decision.choice contract.
+      const example = JSON.parse(await fs.readFile(new URL('./fixtures/decision-choice-v1.json', import.meta.url), 'utf8'));
+      const chat = await serve(example.collection);
+      const read = await chat.get('/__chat/api/pills/witnesses/example-work?stepId=respond');
+      expect(read.status).toBe(200);
+      expect(read.body).toEqual({ rowVersion: 44, hasOlder: false, entries: example.collection.items.map(({ manual, artifacts, ...row }) => row) });
+      expect(decodeWitnessPage(read.body)).toEqual(read.body);
+      for (const hidden of ['example-request', 'example-question', 'choiceId', 'remote_revision']) expect(JSON.stringify(read.body)).not.toContain(hidden);
+    });
+
     it('passes an entry it cannot read in full as unavailable, and keeps the others', async () => {
       const unusable = [null, {}, entry({ stepId: '' }), entry({ generation: '1' }), entry({ atVersion: -1 }), entry({ current: 'yes' }),
         entry({ state: 'passed' }), entry({ reason: 7 }), entry({ declaration: null }), entry({ declaration: { access: 'open' } }),
