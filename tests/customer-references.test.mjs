@@ -115,4 +115,18 @@ describe('Check A on the Chat release package', () => {
     expect(result.code).toBe(1);
     expect((await receipt(out)).errors).toContain('Package bytes differ from release-provenance.json');
   });
+  it('flags a bare internal name as a whole token, never by its text, and leaves ordinary words alone', async () => {
+    // A synthetic name stands in for the protected inventory, which is kept only as hashes.
+    const synthetic = 'zzhostfixture';
+    const hashes = new Set([crypto.createHash('sha256').update(synthetic).digest('hex')]);
+    const { assetPath } = await stagedPackage({
+      'NOTICES.md': `Runs on ${synthetic.toUpperCase()} today.\nhttps://${synthetic}.example.net/x\nA word like x${synthetic}y and the default character stay valid.\n`,
+    });
+    const report = await verifyCustomerReferences({ assetPath, fetchImpl: web, internalNameHashes: hashes });
+    const rows = report.findings.filter((row) => /Internal machine or network name/.test(row.reason));
+    expect(rows.map((row) => row.quote.replace(/^sha256:[0-9a-f]{12}/, 'H'))).toEqual(['H at line 1', 'H at line 2']);
+    expect(JSON.stringify(report)).not.toContain(synthetic);
+    const clean = await verifyCustomerReferences({ assetPath, fetchImpl: web });
+    expect(clean.findings.filter((row) => /machine or network name/.test(row.reason))).toEqual([]);
+  });
 });
