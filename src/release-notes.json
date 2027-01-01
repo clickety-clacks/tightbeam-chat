@@ -1,12 +1,28 @@
 [
   {
-    "version": "v0.1.173",
+    "version": "v0.1.174",
     "items": [
       {
         "title": "Decision requests appear in Replies",
         "description": "Chats with an open decision-request pill stay in Replies with a dot matching the pill, including chats you have opened or read. Once the pill goes away, normal reply and read behavior takes over.",
-        "platforms": ["tuner-web"]
+        "platforms": [
+          "tuner-web"
+        ]
       },
+      {
+        "title": "Review receipts on a work item step",
+        "description": "Open a step in the work item view to see the review receipts recorded for it, including earlier answers, each naming who reviewed and which revision. Details that are withheld stay hidden, and Gateways that do not offer receipts show the step as before."
+      }
+    ],
+    "compatibleTightbeam": [
+      "0.1.17",
+      "0.1.18"
+    ],
+    "breakingChanges": "none"
+  },
+  {
+    "version": "v0.1.173",
+    "items": [
       {
         "title": "One view for a work item and its plan",
         "description": "Tapping a work item pill in Chat or Tuner now opens a single view with the work item record and its plan above a live drawing of what it depends on, with a readout and a link to the conversation of the agent working on it. The selected agent chat preview updates when its turn ends. Parallel steps and links from steps to agents need the newer Gateway; older Gateways show the single recorded step and still show real activity and waits. From the desktop app, agent chat links open in Tuner on the web, which switches in place."
