@@ -110,5 +110,5 @@ user and Gateway authentication as the other Tuner reads.
 
 Replies includes these sessions even when selected or already read, and the
 existing dot uses `color.light` or `color.dark` for the current appearance.
-Multiple DRs or an unread reply produce one row. Once no pill remains, normal
+Multiple DRs or an unread reply produce one row. A waiting chat keeps its spinner around the decision dot. Once no pill remains, normal
 unread and waiting rules determine membership. Recent is unchanged.

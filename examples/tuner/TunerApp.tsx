@@ -541,10 +541,10 @@ function AgentRow({ agent, selected, waiting, unread, decisionPill, depth = 0, c
       </span>}
     </button>
     <span className="tuner-row-status">
+      {waiting && <span className="tuner-spinner" role="status" aria-label="Waiting for a reply" />}
       {decisionPill ? <span className="tuner-unread tuner-decision-dot" role="status" aria-label="Open decision request"
         style={{ '--tuner-decision-light': decisionPill.color.light, '--tuner-decision-dark': decisionPill.color.dark } as React.CSSProperties} />
-        : waiting ? <span className="tuner-spinner" role="status" aria-label="Waiting for a reply" />
-        : unread ? <span className="tuner-unread" role="status" aria-label="Unread reply" /> : null}
+        : !waiting && unread ? <span className="tuner-unread" role="status" aria-label="Unread reply" /> : null}
     </span>
     {remove && <button type="button" className="tuner-row-remove" aria-label={remove.label} onClick={remove.run}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" /></svg>
