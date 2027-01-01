@@ -82,6 +82,26 @@ const stopGateway = async () => {
 const cli = async (...args) => (await run(path.join(packageDir, 'tightbeam/bin/tightbeam'), args,
   { env: cliEnv, cwd: work, encoding: 'utf8', timeout: 120_000 })).stdout;
 const asOwner = (...args) => cli(...args, '--as-user', USER);
+// As a scratch agent, from its own workdir: its session marker makes that session the authenticated caller,
+// which verbs such as operator-ask require (--as names a role for attribution only). The workdir exists once
+// the agent has run a turn; discovery stops at that directory, so the CLI still reaches only this org.
+async function asSession(key, ...args) {
+  const walk = (dir, depth) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+    return entries.flatMap(entry => entry.name === '.tightbeam-session' ? [dir]
+      : depth < 7 && entry.isDirectory() && !entry.isSymbolicLink() ? walk(path.join(dir, entry.name), depth + 1) : []);
+  };
+  const inside = (dir, ...more) => run(path.join(packageDir, 'tightbeam/bin/tightbeam'), more,
+    { env: { ...gatewayEnv, TIGHTBEAM_SESSION_DISCOVERY_ROOT: dir }, cwd: dir, encoding: 'utf8', timeout: 120_000 });
+  const found = [];
+  for (const dir of walk(root, 0)) {
+    const identity = await inside(dir, 'identity', 'current').then(out => JSON.parse(out.stdout || 'null')?.sessionKey, () => undefined);
+    if (identity === key) return (await inside(dir, ...args)).stdout;
+    found.push(`${path.relative(root, dir)}=${identity ?? '?'}`);
+  }
+  throw new Error(`no workdir for ${key} (session markers: ${found.join(', ') || 'none'})`);
+}
 
 // Stops the run before anything writes unless the CLI is on the scratch Gateway with an empty org.
 // assertNoSession runs before the first CLI write; assertScratch after the first user exists.
@@ -538,12 +558,12 @@ try {
     const link = key => `${CHAT}/tuner?session=${encodeURIComponent(key)}`;
     const docsRows = async () => ((await sidebar(page)).Replies?.rows ?? []).filter(item => item.name === 'Docs writer');
     const oneRow = async () => { const rows = await docsRows(); if (rows.length !== 1) throw new Error(`Docs writer has ${rows.length} rows in Replies`); return rows[0]; };
-    // Docs writer files decision requests for this Chat's user on the user's work; the user rules on them.
+    // Docs writer, as its own session, files decision requests for this Chat's user on the user's work; the user rules on them.
     const filed = JSON.parse(await asOwner('work-item-create', '--title', 'Compat: Review the docs', '--key', 'tuner-decisions'));
     const workItem = filed?.workItem?.id ?? filed?.id;
     if (!/^wi_/.test(workItem ?? '')) throw new Error(`work item id from ${JSON.stringify(filed)}`);
     const ask = async question => {
-      const out = await cli('operator-ask', '--question', question, '--work-item', workItem, '--as', 'test:docs');
+      const out = await asSession(sessions.docs, 'operator-ask', '--question', question, '--work-item', workItem);
       const id = out.match(/dr_[\w-]+/)?.[0];
       if (!id) throw new Error(`operator-ask returned no decision request id: ${out}`);
       return id;
