@@ -185,7 +185,8 @@ const sidebar = page => page.evaluate(`Object.fromEntries([...document.querySele
   { count: Number(section.querySelector('.tuner-count').textContent),
     rows: [...section.querySelectorAll('.tuner-row')].map(row => ({ name: row.querySelector('.tuner-row-name').textContent,
       depth: Number(row.style.getPropertyValue('--tuner-depth') || 0), spinner: !!row.querySelector('.tuner-row-status .tuner-spinner'),
-      unread: !!row.querySelector('.tuner-unread'), caption: row.querySelector('.tuner-row-caption')?.textContent ?? '',
+      unread: !!row.querySelector('.tuner-unread'),
+      decision: (dot => dot ? getComputedStyle(dot).backgroundColor : '')(row.querySelector('.tuner-decision-dot')), caption: row.querySelector('.tuner-row-caption')?.textContent ?? '',
       logo: row.querySelector('.tuner-maker')?.getAttribute('aria-label') ?? '' })) }]))`);
 const row = async (page, section, name) => (await sidebar(page))[section]?.rows.find(item => item.name === name);
 const status = page => page.evaluate(`document.querySelector('.tb-chat-status-control')?.getAttribute('aria-label') ?? ''`);
@@ -528,6 +529,99 @@ try {
     await page.go(`${CHAT}/tuner`);
     await until(async () => (await row(page, 'Replies', 'Docs writer'))?.unread, 15_000, 'the reply shows unread once the read succeeds');
     await page.key('Escape', 'Escape', 27);
+  });
+
+  // A chat showing an open decision-request pill is in Replies with a dot the pill's color, even while it is
+  // open and read. Once no pill shows, the ordinary reply and read rules decide again.
+  await step('decision-pills-in-replies', page, async () => {
+    const link = key => `${CHAT}/tuner?session=${encodeURIComponent(key)}`;
+    const docsRows = async () => ((await sidebar(page)).Replies?.rows ?? []).filter(item => item.name === 'Docs writer');
+    const oneRow = async () => { const rows = await docsRows(); if (rows.length !== 1) throw new Error(`Docs writer has ${rows.length} rows in Replies`); return rows[0]; };
+    // Docs writer files decision requests for this Chat's user on the user's work; the user rules on them.
+    const filed = JSON.parse(await cli('work-item-create', '--title', 'Compat: Review the docs', '--key', 'tuner-decisions'));
+    const workItem = filed?.workItem?.id ?? filed?.id;
+    if (!/^wi_/.test(workItem ?? '')) throw new Error(`work item id from ${JSON.stringify(filed)}`);
+    const ask = async question => {
+      const out = await cli('operator-ask', '--question', question, '--work-item', workItem, '--as', 'test:docs');
+      const id = out.match(/dr_[\w-]+/)?.[0];
+      if (!id) throw new Error(`operator-ask returned no decision request id: ${out}`);
+      return id;
+    };
+    const answer = id => asOwner('operator-rule', id, '--response', 'Yes');
+    // The pill's rendered color in the open chat; opens the strip if it is folded.
+    const pillColor = () => until(() => page.evaluate(`(() => {
+      const pill = document.querySelector('.tb-chat .tb-chat-decision-pill');
+      if (pill) return getComputedStyle(pill).backgroundColor;
+      document.querySelector('.tb-chat .tb-chat-work-toggle[aria-expanded=false]')?.click();
+      return false; })()`), 30_000, 'the decision pill in the chat');
+    const rgb = hex => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+    const settled = () => until(async () => !(await turnsOf(sessions.docs)).some(turn => turn.status === 'running'), 90_000, 'Docs writer idle');
+
+    // Start with Docs writer read and out of Replies.
+    await page.go(link(sessions.docs));
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'Docs writer on screen');
+    await clickRow(page, 'Agents', 'Release coordinator');
+    await until(async () => !(await row(page, 'Replies', 'Docs writer')), 15_000, 'Docs writer read and out of Replies');
+
+    // An open request with no new reply puts the chat in Replies, live, with a dot and no spinner.
+    const first = await ask('Publish the docs today?');
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.decision, 30_000, 'a decision dot in Replies');
+    if ((await oneRow()).spinner) throw new Error('the decision row shows a spinner');
+    // A second open request in the same chat still makes one row.
+    const second = await ask('Use the new screenshots?');
+
+    // Opened and read, the chat stays in Replies; its dot matches the pill in light and dark.
+    await clickRow(page, 'Replies', 'Docs writer');
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'Docs writer on screen');
+    await pillColor();
+    await until(() => page.evaluate(`document.querySelectorAll('.tb-chat .tb-chat-decision-pill').length === 2`), 30_000, 'both pills in the chat');
+    const colors = {};
+    for (const scheme of ['light', 'dark']) {
+      await page.view(1280, 800, scheme === 'dark');
+      await delay(400);
+      const pill = await pillColor();
+      const dot = (await oneRow()).decision;
+      if (dot !== pill) throw new Error(`${scheme}: the Replies dot is ${dot}, the pill is ${pill}`);
+      colors[scheme] = pill;
+      await page.shot(`decision-replies-open-${scheme}`);
+    }
+    await page.view(1280, 800, false);
+    if (colors.light === colors.dark) throw new Error(`the pill did not change color with the scheme (${colors.light})`);
+    // The native Tuners' snapshot: the chat once, with the same light and dark colors.
+    const pills = (await (await fetch(`${CHAT}/__chat/api/tuner/decision-pills?${new URLSearchParams({ gateway: GATEWAY })}`)).json()).items;
+    const keys = pills.map(item => item.sessionKey);
+    const docsPill = pills.filter(item => item.sessionKey === sessions.docs);
+    if (docsPill.length !== 1 || new Set(keys).size !== keys.length || rgb(docsPill[0].color.light) !== colors.light ||
+      rgb(docsPill[0].color.dark) !== colors.dark) throw new Error(`decision pills route: ${JSON.stringify(pills)} (page ${JSON.stringify(colors)})`);
+    // Still there after a reload.
+    await page.go(link(sessions.docs));
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.decision, 15_000, 'the decision row after reload');
+
+    // Resolving the requests removes the decision-only row: the chat is read, so it leaves.
+    await answer(first);
+    await until(() => page.evaluate(`document.querySelectorAll('.tb-chat .tb-chat-decision-pill').length === 1`), 30_000, 'the answered pill goes');
+    if (!(await oneRow()).decision) throw new Error('the row lost its dot while a request was still open');
+    await answer(second);
+    await until(async () => !(await row(page, 'Replies', 'Docs writer')), 30_000, 'the decision-only row leaves once no pill shows');
+    await settled();
+
+    // A chat with an ordinary unread reply stays in Replies after its request is resolved.
+    const third = await ask('Archive the old guide?');
+    const before = await newestSeq(sessions.docs);
+    await send(page, 'please wait 4 before answering', 'Docs writer');
+    await clickRow(page, 'Agents', 'Release coordinator');
+    await until(async () => (await savedReplies(page))?.latestReply?.[sessions.docs] > before, 60_000, 'the reply arrives');
+    if (!(await oneRow()).decision) throw new Error('an unread reply replaced the decision dot while the request is open');
+    await page.shot('decision-replies-with-unread-light');
+    await answer(third);
+    await until(async () => { const docs = await row(page, 'Replies', 'Docs writer'); return docs?.unread && !docs.decision; },
+      30_000, 'the unread reply stays once the request is resolved');
+    await oneRow();
+    // Reading it then clears it, as any reply.
+    await settled();
+    await clickRow(page, 'Replies', 'Docs writer');
+    await until(async () => !(await row(page, 'Replies', 'Docs writer')), 15_000, 'reading the reply clears it');
+    await clickRow(page, 'Agents', 'Release coordinator');
   });
 
   await step('live-roster', page, async () => {
