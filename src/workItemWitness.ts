@@ -133,7 +133,7 @@ export function commitWords(row: WorkItemWitnessCommit): string {
 export function witnessResultWords(row: { readonly state: WorkItemWitnessState; readonly authority: WorkItemWitnessAuthority | undefined }): string {
   const review = row.authority === 'review';
   switch (row.state) {
-    case 'satisfied': return review ? 'Reviewed' : row.authority === 'adapter' ? 'Tool reported' : row.authority === 'decision' ? 'Approved'
+    case 'satisfied': return review ? 'Reviewed' : row.authority === 'adapter' ? 'Tool reported' : row.authority === 'decision' ? 'Choice matched'
       : row.authority === undefined ? 'Evidence matched' : 'Witnessed';
     case 'awaiting': return 'Waiting for evidence';
     case 'contradicted': return review ? 'Review says otherwise' : 'Evidence says otherwise';

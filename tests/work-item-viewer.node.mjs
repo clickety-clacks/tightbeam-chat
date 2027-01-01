@@ -1851,6 +1851,50 @@ test('a step that asks for evidence: the report and the review apart, a seal tha
     assert.equal(await rowOf(embed.viewer, 'outline').getAttribute('data-mark'), 'sealed');
     await shot(embed.tab, 'witness-embed');
 
+    // Decision choices use the Gateway result, including a requested refusal. The private
+    // choice and answer are deliberately present upstream: no reader should infer from them.
+    const decision = JSON.parse(await fs.readFile(new URL('./fixtures/decision-choice-v1.json', import.meta.url), 'utf8'));
+    const readers = [viewer, page, embed.viewer];
+    const decisionBodies = [];
+    const keepDecision = request => {
+      if (new URL(request.url()).pathname.startsWith('/__chat/api/pills/'))
+        decisionBodies.push(request.response().then(response => response ? response.text() : '').catch(() => ''));
+    };
+    for (const readerTab of [tab, standalone, embed.tab]) readerTab.on('requestfinished', keepDecision);
+    gw.controls.witnesses.set(CHAIN, query => ({ ...structuredClone(decision.collection), workItemId: CHAIN,
+      items: decision.collection.items.map(entry => ({ ...structuredClone(entry), stepId: query.get('stepId') })) }));
+    for (const [label, choice, state, reason, words] of [
+      ['requested refusal', 'hold', 'satisfied', null, 'Choice matched'],
+      ['affirmative', 'go', 'satisfied', null, 'Choice matched'],
+      ['awaiting', 'hold', 'awaiting', 'no_observation', 'Waiting for evidence'],
+      ['different choice', 'go', 'contradicted', null, 'Evidence says otherwise'],
+      ['withdrawn', 'hold', 'unknown', 'withdrawn', 'Evidence unknown'],
+    ]) {
+      const witness = structuredClone(decision.witness);
+      Object.assign(witness, { state, declaration: { ...decision.declaration, want: { choiceId: choice } },
+        answer: { ...decision.answer, content: { answer: label === 'affirmative' ? 'go' : 'hold' } } });
+      Object.assign(witness.results[0], { state, reason });
+      // History has the same scoped current state; earlier awaiting/withdrawn entries stay intact.
+      gw.controls.witnesses.set(CHAIN, query => ({ ...structuredClone(decision.collection), workItemId: CHAIN,
+        items: decision.collection.items.map(entry => ({ ...structuredClone(entry), stepId: query.get('stepId'),
+          ...(entry.current ? { state, reason } : {}) })) }));
+      setSteps({ build: { status: 'done', confirmations: [], witness } });
+      for (const reader of readers) {
+        await until(async () => (await evidenceOf('build', reader)).words === words, label + ': refreshed in each entry point');
+        assert.deepEqual(await evidenceOf('build', reader), {
+          mark: state === 'satisfied' ? 'sealed' : 'done', state, words, past: null, seal: state === 'satisfied' ? 1 : 0,
+        }, label);
+        const [, result] = await sides(reader, 'build');
+        assert.match(result, new RegExp('^Witnessed ?' + words + ' at .+?\\.'), label + ': dated gateway result');
+        await until(async () => /Receipt restricted/.test((await sides(reader, 'build'))[1]), label + ': restricted receipt');
+        assert.ok(!(await reader.innerText()).includes('example-request'), 'the decision identity stays private');
+        if (reason === 'withdrawn') assert.match(result, /It was withdrawn\./);
+      }
+    }
+    const decisionTraffic = (await Promise.all(decisionBodies)).join('\n');
+    for (const hidden of ['example-request', 'example-question', 'choiceId', 'remote_revision', 'decision.choice'])
+      assert.ok(!decisionTraffic.includes(hidden), hidden + ' is withheld from browser responses');
+
     // Only the named fields of version 1 leave Chat's server; private details stay off every page.
     const bodies = (await Promise.all(projected)).join('\n');
     assert.ok(bodies.includes('"witness"'), 'the evidence arrived through Chat\'s own origin');
