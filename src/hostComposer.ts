@@ -13,6 +13,8 @@ export const HOST_COMMAND_NAME = '__TIGHTBEAM_CHAT_COMMAND__';
 
 export type HostConnectionState = 'connected' | 'reconnecting' | 'disconnected';
 
+type OverlayState = boolean | 'work-item';
+
 export type HostComposerEvent =
   | HostLinkEvent
   | { readonly event: 'declined'; readonly reason: 'malformed-declaration' | 'unsupported-version' }
@@ -22,7 +24,7 @@ export type HostComposerEvent =
         readonly fileAttachments?: 1; readonly attachmentAssessment?: true } }
   | { readonly event: 'connection'; readonly version: 1; readonly lifetimeId: string; readonly state: HostConnectionState }
   | { readonly event: 'unavailable'; readonly version: 1; readonly lifetimeId: string; readonly reason: string }
-  | { readonly event: 'overlay'; readonly version: 1; readonly lifetimeId: string; readonly open: boolean }
+  | { readonly event: 'overlay'; readonly version: 1; readonly lifetimeId: string; readonly open: boolean; readonly presentation?: 'work-item' }
   | { readonly event: 'lifetime-ended'; readonly version: 1; readonly lifetimeId: string;
       readonly reason: 'target-changed' | 'identity-changed' | 'disposed' | 'unloading' }
   | { readonly event: 'rejected'; readonly lifetimeId: unknown; readonly correlationId: unknown;
@@ -126,7 +128,7 @@ export interface HostRestoreRequest {
 
 export interface HostComposerDeclaration {
   readonly versions: readonly number[];
-  readonly capabilities?: { readonly fileAttachments?: readonly number[] };
+  readonly capabilities?: { readonly fileAttachments?: readonly number[]; readonly workItemFullscreen?: readonly number[] };
   readonly onEvent: (event: HostComposerEvent) => void;
   /** Optional events the host handles, by name, each with the event versions it accepts. */
   readonly events?: { readonly 'restore-requested'?: readonly number[]; readonly 'agent-model'?: readonly number[];
@@ -296,12 +298,13 @@ export class HostComposerBridge {
       }
       return null;
     }
-    const fileVersions = isObject(raw.capabilities) ? raw.capabilities.fileAttachments : undefined;
-    const fileAttachments = Array.isArray(fileVersions) && fileVersions.includes(1);
+    const capabilities = isObject(raw.capabilities) ? raw.capabilities : undefined;
+    const fileAttachments = Array.isArray(capabilities?.fileAttachments) && capabilities.fileAttachments.includes(1);
+    const workItemFullscreen = Array.isArray(capabilities?.workItemFullscreen) && capabilities.workItemFullscreen.includes(1);
     return new HostComposerBridge(target, handler, declaresEvent(raw, HOST_RESTORE_REQUESTED_EVENT),
       declaresEvent(raw, HOST_AGENT_MODEL_EVENT), declaresEvent(raw, HOST_DRAFT_INSERT_REQUESTED_EVENT), fileAttachments,
       declaresEvent(raw, HOST_LINK_EVENT) ? nameList(raw.linkSchemes).map(scheme => scheme.toLowerCase()) : noNames,
-      nameList(raw.foldBlocks));
+      nameList(raw.foldBlocks), workItemFullscreen);
   }
 
   private readonly listeners = new Set<() => void>();
@@ -314,13 +317,14 @@ export class HostComposerBridge {
   private suspendedRuntime: ChatRuntime | undefined;
   private disposed = false;
   private settingsRequestRevision = 0;
-  private overlayOpen = false;
-  private reportedOverlayOpen = false;
+  private overlay: OverlayState = false;
+  private reportedOverlay: OverlayState = false;
 
   private constructor(private readonly target: Window, private readonly onEvent: (event: HostComposerEvent) => void,
     private readonly restoreRequested: boolean, private readonly agentModel: boolean,
     private readonly draftInsertRequested: boolean, private readonly fileAttachments: boolean,
-    private readonly linkSchemes: readonly string[], private readonly foldLanguages: readonly string[]) {
+    private readonly linkSchemes: readonly string[], private readonly foldLanguages: readonly string[],
+    readonly workItemFullscreen: boolean) {
     this.snapshot = Object.freeze({ ...emptySnapshot, optedIn: true, restoreRequested, draftInsertRequested, foldLanguages });
     this.priorCommand = Object.getOwnPropertyDescriptor(target, HOST_COMMAND_NAME);
     this.command = (command) => this.receive(command);
@@ -389,7 +393,7 @@ export class HostComposerBridge {
     if (this.current?.runtime === runtime) return;
     if (this.current) this.detach('disposed');
     this.suspendedRuntime = undefined;
-    this.reportedOverlayOpen = false;
+    this.reportedOverlay = false;
     const lifetime: Lifetime = {
       runtime,
       lifetimeId: `l_${newUuid()}`,
@@ -465,13 +469,7 @@ export class HostComposerBridge {
         lifetime.hasBeenReady = true;
         this.emitModel(lifetime, state, true);
         this.emitConnection(lifetime, state, true);
-        if (this.overlayOpen) {
-          this.reportedOverlayOpen = true;
-          this.emit({ event: 'overlay', version: 1, lifetimeId: lifetime.lifetimeId, open: true });
-        } else if (this.reportedOverlayOpen === true) {
-          this.reportedOverlayOpen = false;
-          this.emit({ event: 'overlay', version: 1, lifetimeId: lifetime.lifetimeId, open: false });
-        }
+        this.emitOverlay(lifetime, Boolean(this.overlay));
         if (!this.snapshot.composerHidden) {
           this.snapshot = Object.freeze({ ...this.snapshot, composerHidden: true, ready: true });
           for (const listener of this.listeners) listener();
@@ -519,12 +517,17 @@ export class HostComposerBridge {
     }
   }
 
-  setOverlayOpen(open: boolean): void {
-    this.overlayOpen = open;
+  setOverlayOpen(open: boolean, presentation?: 'work-item'): void {
+    this.overlay = open && this.workItemFullscreen && presentation === 'work-item' ? presentation : open;
     const lifetime = this.current;
-    if (!lifetime?.ready || this.reportedOverlayOpen === open) return;
-    this.reportedOverlayOpen = open;
-    this.emit({ event: 'overlay', version: 1, lifetimeId: lifetime.lifetimeId, open });
+    if (lifetime?.ready) this.emitOverlay(lifetime);
+  }
+
+  private emitOverlay(lifetime: Lifetime, force = false): void {
+    if (!force && this.reportedOverlay === this.overlay) return;
+    this.reportedOverlay = this.overlay;
+    this.emit({ event: 'overlay', version: 1, lifetimeId: lifetime.lifetimeId, open: this.overlay !== false,
+      ...(this.overlay === 'work-item' ? { presentation: this.overlay } : {}) });
   }
 
   private gatewayOrigin(value: string | undefined): string | undefined {

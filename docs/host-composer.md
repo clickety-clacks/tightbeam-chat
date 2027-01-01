@@ -70,10 +70,18 @@ Chat sends these lifetime events:
 { event: 'connection', version: 1, lifetimeId,
   state: 'connected' | 'reconnecting' | 'disconnected' }
 { event: 'unavailable', version: 1, lifetimeId, reason }
-{ event: 'overlay', version: 1, lifetimeId, open }
+{ event: 'overlay', version: 1, lifetimeId, open, presentation?: 'work-item' }
 { event: 'lifetime-ended', version: 1, lifetimeId,
   reason: 'target-changed' | 'identity-changed' | 'disposed' | 'unloading' }
 ```
+
+A host can declare `capabilities: { workItemFullscreen: [1] }` when it can clear its
+navigation controls and native composer from the work-item viewer. Chat then fills the
+conversation viewport with the viewer and sends `presentation: 'work-item'` on its open
+`overlay` event. While that presentation is active, the host removes its composer inset
+and keeps the system safe areas available to Chat. Restore the host controls and inset
+when the overlay closes or an open overlay event omits the presentation. Other dialogs
+and hosts without the capability use the existing overlay layout.
 
 A native composer can opt into `events: { 'draft-insert-requested': [1] }`. Chat emits
 `{ event: 'draft-insert-requested', version: 1, lifetimeId, sessionKey, text }` when the reader

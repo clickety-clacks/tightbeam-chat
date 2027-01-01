@@ -117,7 +117,11 @@
 }
 .tb-chat-decision-pill .tb-chat-work-pill-title { max-width: 12rem; font-weight: 650; }
 .tb-chat-decision-pill .tb-chat-work-pill-state { color: inherit; }
-.tb-chat-decision-sheet header { color: var(--tb-chat-muted); padding-right: 44px; }
+.tb-chat-decision-sheet > .tb-chat-work-sheet-scroll { padding-inline: 1.1rem; }
+.tb-chat-decision-sheet .tb-chat-work-sheet-scroll > header {
+  color: var(--tb-chat-muted);
+  padding-inline: 0 3.4rem;
+}
 .tb-chat .tb-chat-decision-sheet .tb-chat-decision { width: auto; max-width: none; }
 .tb-chat-decision-sheet .tb-chat-decision form { max-width: none; }
 .tb-chat-decision-sheet .tb-chat-decision h2 { padding-right: 44px; text-wrap: balance; }
