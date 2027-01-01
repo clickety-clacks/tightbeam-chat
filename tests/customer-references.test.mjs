@@ -62,4 +62,57 @@ describe('Check A on the Chat release package', () => {
     await fs.writeFile(path.join(out, 'customer-references-check-a.json'), JSON.stringify(report));
     await expect(requireCleanReceipt(out)).rejects.toThrow(/No clean Check A receipt/);
   });
+
+  // The journey the release workflow runs: the build job runs `npm run release:check-a` on
+  // dist/chat-release (package plus the release notes that become the draft body), and the
+  // stage job runs `npm run release:check-a -- --receipt` before `release:stage`.
+  it('runs as the release workflow does: notes are checked, and staging is refused without a clean receipt for the exact bytes', async () => {
+    const script = path.resolve(process.cwd(), 'scripts/verify-customer-references.mjs');
+    const run = (...args) => {
+      try {
+        return { code: 0, out: execFileSync(process.execPath, [script, ...args], { encoding: 'utf8', stdio: 'pipe' }) };
+      } catch (error) {
+        return { code: error.status, out: `${error.stdout}${error.stderr}` };
+      }
+    };
+    const receipt = async (out) => JSON.parse(await fs.readFile(path.join(out, 'customer-references-check-a.json'), 'utf8'));
+    const { out, asset } = await stagedPackage({
+      'NOTICES.md': 'Licensed under [the license](LICENSE). Local preview at http://127.0.0.1:8080/x.\n',
+      LICENSE: 'text',
+    });
+
+    // Release notes leak an internal record id: Check A fails and stage refuses.
+    await fs.writeFile(path.join(out, 'release-notes.md'), 'Fixes the reply badge (asg_0a1b2c3d-1111-2222-3333-444455556666).\n');
+    let result = run(out);
+    expect(result.code).toBe(1);
+    const leaked = await receipt(out);
+    expect(leaked.clean).toBe(false);
+    expect(leaked.filesRead).toContain('release-notes.md');
+    expect(leaked.findings).toContainEqual(expect.objectContaining({ file: 'release-notes.md', reason: 'Internal record identifier in shipped text' }));
+    result = run('--receipt', out);
+    expect(result.code).not.toBe(0);
+    expect(result.out).toMatch(/No clean Check A receipt/);
+
+    // Notes fixed: Check A passes, the receipt names the tarball, and stage accepts it.
+    await fs.writeFile(path.join(out, 'release-notes.md'), 'Fixes the reply badge.\n');
+    result = run(out);
+    expect(result.code).toBe(0);
+    const clean = await receipt(out);
+    const sha256 = crypto.createHash('sha256').update(await fs.readFile(path.join(out, asset))).digest('hex');
+    expect(clean).toMatchObject({ clean: true, asset, sha256, tag: 'v9.9.9', sourceCommit: SOURCE });
+    result = run('--receipt', out);
+    expect(result.code).toBe(0);
+    expect(result.out).toMatch(/Check A receipt matches the staged package/);
+
+    // The tarball is swapped after the check: the old receipt no longer counts.
+    await fs.appendFile(path.join(out, asset), 'x');
+    result = run('--receipt', out);
+    expect(result.code).not.toBe(0);
+    expect(result.out).toMatch(/No clean Check A receipt/);
+
+    // Re-checking the swapped bytes fails too, because they no longer match the provenance.
+    result = run(out);
+    expect(result.code).toBe(1);
+    expect((await receipt(out)).errors).toContain('Package bytes differ from release-provenance.json');
+  });
 });
