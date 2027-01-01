@@ -1267,7 +1267,14 @@ async function serveTunerDecisionPills(response, gateway, runtime) {
     if (!details.has(key)) details.set(key, read(`/api/sessions/${encodeURIComponent(key)}?${query}`).then(body => ({ spawnedBy: body?.item?.spawnedBy })));
     return details.get(key);
   };
-  const rows = requests.decisionRequests.filter(row => isUserDecision(row, principal) && isOpenDecisionPill(row));
+  // Gateway list rows are summaries: older supported versions omit the original
+  // raiserSessionKey there. Chat reads each visible candidate's detail before scope.
+  const candidates = requests.decisionRequests.filter(row => isUserDecision(row, principal) && isOpenDecisionPill(row));
+  const rows = (await Promise.all(candidates.map(async candidate => {
+    const detail = await dispatch('decision-request', { requestId: candidate.id });
+    const row = detail?.decisionRequest;
+    return row?.id === candidate.id && isUserDecision(row, principal) && isOpenDecisionPill(row) ? row : undefined;
+  }))).filter(Boolean);
   // Resolve each distinct assignment and work item once, independently of roster size.
   async function workItem(row) {
     let id = row.workItemId ?? row.context?.workItemId;
