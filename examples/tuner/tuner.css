@@ -241,3 +241,6 @@
 }
 .tuner-notice-dismiss:hover { background: var(--tuner-hover); }
 .tuner-notice-dismiss svg { width: .9rem; height: .9rem; }
+
+.tuner-decision-dot { background: var(--tuner-decision-light); }
+@media (prefers-color-scheme: dark) { .tuner-decision-dot { background: var(--tuner-decision-dark); } }

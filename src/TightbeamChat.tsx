@@ -1,3 +1,4 @@
+import { decisionPillColor, isOpenDecisionPill } from '../server/decision-pills.mjs';
 import { DecisionRequestSheet } from './DecisionRequestSheet';
 import { DecisionRequestCard, shortQuestion } from './DecisionRequestCard';
 import { useDecisionRequests, type DecisionRequest, type DecisionRequestTransport } from './decisionRequests';
@@ -4567,9 +4568,10 @@ function ChatBody({ runtime, renderMessage, className, hostBridge, configuredCon
       sessionNotFoundText={sessionNotFoundText} connectionDetails={connectionDetails} />}
     {runtime.workItemPills && <WorkItems pills={runtime.workItemPills.pills} transport={runtime.workItemPills.transport}
       folded={workItemsFolded} fetchFailed={!showOutageNotice && state.workItemPillsFetchFailed} onShown={setWorkItemsShown}
-      decisionCount={decisions?.rows.filter(row => row.status === 'open').length}
-      decisions={decisions?.rows.filter(row => row.status === 'open').map(row => <button key={row.id} type="button"
+      decisionCount={decisions?.rows.filter(isOpenDecisionPill).length}
+      decisions={decisions?.rows.filter(isOpenDecisionPill).map(row => <button key={row.id} type="button"
         className="tb-chat-work-pill tb-chat-decision-pill" data-decision-request-id={row.id}
+        style={{ '--tb-decision-light': decisionPillColor.light, '--tb-decision-dark': decisionPillColor.dark } as React.CSSProperties}
         title={row.conciseAsk ?? row.question} onClick={event => { setOpenedWorkItem(undefined); setWorkItemSearch(undefined); setOpenedDecision({ id: row.id, trigger: event.currentTarget }); }}>
         <span className="tb-chat-decision-disc" aria-hidden="true">?</span>
         <span className="tb-chat-work-pill-text"><span className="tb-chat-work-pill-title">{formatVisibleIds(row.conciseAsk ?? shortQuestion(row.question))}</span>

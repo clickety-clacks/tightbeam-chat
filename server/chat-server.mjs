@@ -1,3 +1,4 @@
+import { decisionPillColor, isOpenDecisionPill, decisionRaiser, isUserDecision, inDecisionAgentTree, inDecisionScope } from './decision-pills.mjs';
 import crypto from 'node:crypto';
 import { ActivitySummaryStore, summaryConfiguration, serveSummaries } from '../bin/activity-summaries.mjs';
 import fs from 'node:fs';
@@ -706,6 +707,7 @@ async function serveWorkItemPills(response, gateway, target, principalKey) {
 function parseTunerTarget(pathname, routeParams, principalKey) {
   if (!pathname.startsWith('/__chat/api/tuner/')) return undefined;
   const route = pathname.slice('/__chat/api/tuner/'.length);
+  if (route === 'decision-pills' && routeParams.length === 0) return { kind: 'tuner-decision-pills' };
   if (route === 'roster' && routeParams.length === 0) {
     return { kind: 'tuner-roster', dispatch: { verb: 'inspect', asUser: principalKey, params: {} } };
   }
@@ -1236,6 +1238,69 @@ function filedWorkItemsReply(reply, principalKey) {
     ...(value.page?.partial === true ? { partial: true } : {}) })) };
 }
 
+// Recompute from the same durable requests, graph and filing evidence Chat reads.
+async function serveTunerDecisionPills(response, gateway, runtime) {
+  if (runtime.workItemPillsEnabled !== true) return writeJson(response, 200, { items: [] });
+  const principal = runtime.principalKey;
+  async function read(path, options) {
+    const reply = await gatewayRequest(gateway, path, options);
+    if (reply.status === 404) return undefined;
+    if (reply.status !== 200) throw new Error('Decision pill source unavailable.');
+    return JSON.parse(reply.body.toString('utf8'));
+  }
+  const dispatch = async (verb, params) => (await read('/agent/dispatch', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify({ verb, asUser: principal, params })),
+  }))?.result;
+  const [requests, inspected] = await Promise.all([
+    dispatch('decision-requests', { status: 'all' }), dispatch('inspect', {}),
+  ]);
+  if (!Array.isArray(requests?.decisionRequests) || !Array.isArray(inspected?.sessions))
+    return writeJson(response, 502, { error: { code: 'gateway_unusable' } });
+  const graph = new Map(inspected.sessions.map(row => [row.sessionKey, row]));
+  const details = new Map();
+  const assignments = new Map();
+  const filings = new Map();
+  const query = new URLSearchParams({ asUser: principal });
+  const agent = key => {
+    if (graph.has(key)) return Promise.resolve(graph.get(key));
+    if (!details.has(key)) details.set(key, read(`/api/sessions/${encodeURIComponent(key)}?${query}`).then(body => ({ spawnedBy: body?.item?.spawnedBy })));
+    return details.get(key);
+  };
+  const rows = requests.decisionRequests.filter(row => isUserDecision(row, principal) && isOpenDecisionPill(row));
+  for (const row of rows) {
+    if (!row.workItemId && !row.context?.workItemId && row.assignmentId) {
+      if (!assignments.has(row.assignmentId)) assignments.set(row.assignmentId,
+        read(`/api/assignments/${encodeURIComponent(row.assignmentId)}?${query}`).then(body => body?.item?.workItemId));
+      row.workItemId = await assignments.get(row.assignmentId);
+    }
+  }
+  async function filed(sessionKey, row) {
+    const id = row.workItemId ?? row.context?.workItemId;
+    if (!id) return false;
+    const key = sessionKey + ':' + id;
+    if (!filings.has(key)) filings.set(key, read(`/api/work-items?${new URLSearchParams({ asUser: principal, createdBySession: sessionKey, ids: id })}`)
+      .then(body => {
+        if (!Array.isArray(body?.items)) throw new Error('Decision filing source unavailable.');
+        return body.items.some(item => item.id === id);
+      }));
+    return filings.get(key);
+  }
+  const items = [];
+  for (const session of inspected.sessions) {
+    if (session.state !== 'active') continue;
+    for (const row of rows) {
+      if (await inDecisionScope(session.sessionKey, row, true,
+        () => filed(session.sessionKey, row),
+        () => inDecisionAgentTree(session.sessionKey, decisionRaiser(row), agent))) {
+        items.push({ sessionKey: session.sessionKey, color: decisionPillColor });
+        break;
+      }
+    }
+  }
+  return writeJson(response, 200, { items });
+}
+
 // Operator requests use the dispatch reads. The public state collection omits them,
 // and decision_request.changed notices can carry just the request ID.
 async function serveDecisionRequests(request, response, gateway, target, principalKey) {
@@ -1243,13 +1308,7 @@ async function serveDecisionRequests(request, response, gateway, target, princip
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: Buffer.from(JSON.stringify({ verb, asUser: principalKey, params })),
   });
-  const inConversation = row => {
-    const raiser = row?.raiserSessionKey ??
-      (typeof row?.raiserId === 'string' && row.raiserId.startsWith('session:') ? row.raiserId.slice('session:'.length) : undefined);
-    const mine = row && (row.kind === 'operator' || row.kind === 'statute' ||
-      (row.kind === 'agent' && !textOrNull(row.expecterSessionKey) && row.expecterUserId === principalKey));
-    return mine && (!target.sessionKey || raiser === target.sessionKey);
-  };
+  const inConversation = row => isUserDecision(row, principalKey, target.sessionKey);
   if (!target.decisionId) {
     const reply = await dispatch('decision-requests', { status: target.sessionKey ? 'open' : 'all' });
     if (reply.status !== 200) return writeGatewayReply(response, reply);
@@ -1368,6 +1427,10 @@ async function serviceHttp(request, response, runtime) {
     }
     if (target.kind === 'decision-requests') {
       await serveDecisionRequests(request, response, gateway, target, runtime.principalKey);
+      return;
+    }
+    if (target.kind === 'tuner-decision-pills') {
+      await serveTunerDecisionPills(response, gateway, runtime);
       return;
     }
     if (target.kind === 'tuner-roster') {
