@@ -1992,8 +1992,9 @@ test('the unified view in the Tuner embed: the host takes the agent chat link, n
  * A native host around Chat, as the Tuner app is: its own navigation bar at the top and its own
  * composer at the bottom, both floating over the page. With `fullscreen` it declares the
  * workItemFullscreen capability and, as the contract asks, takes both away while Chat reports the
- * work-item presentation, bringing them back when the overlay closes. The page's safe areas are the
- * system's; without the capability the host keeps declaring its composer in the bottom inset.
+ * work-item presentation, bringing them back when the overlay closes. As Tuner does, the host declares
+ * its composer in the bottom safe-area inset while the composer shows, the system's own bottom inset
+ * while the work-item presentation has it away, and its composer again once that closes.
  */
 async function openHostedChain(browser, origin, pageErrors, { viewport, fullscreen, safeTop = 24, safeBottom = 20, navHeight = 56, composerHeight = 96 }) {
   const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height },
@@ -2008,6 +2009,7 @@ async function openHostedChain(browser, origin, pageErrors, { viewport, fullscre
         const control = document.getElementById(id);
         if (control) control.style.display = away ? 'none' : '';
       }
+      window.hostInsetsApplied = window.hostSetInsets(away);
     };
     window.__TIGHTBEAM_CHAT_HOST__ = { versions: [1], onEvent, ...(fullscreen ? { capabilities: { workItemFullscreen: [1] } } : {}) };
     addEventListener('DOMContentLoaded', () => {
@@ -2020,12 +2022,15 @@ async function openHostedChain(browser, origin, pageErrors, { viewport, fullscre
       document.body.append(nav, composer);
     });
   }, { fullscreen, safeTop, navHeight, composerHeight });
+  let cdp;
+  const insets = away => cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: safeTop, left: 0, right: 0,
+    bottom: away ? safeBottom : composerHeight } });
+  await context.exposeBinding('hostSetInsets', (_source, away) => insets(away));
   const tab = await context.newPage();
   tab.setDefaultTimeout(8000);
   tab.on('pageerror', error => pageErrors.push(error));
-  const cdp = await context.newCDPSession(tab);
-  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: safeTop, left: 0, right: 0,
-    bottom: fullscreen ? safeBottom : composerHeight } });
+  cdp = await context.newCDPSession(tab);
+  await insets(false);
   await tab.goto(origin);
   await tab.locator('.tb-chat.tb-chat-host-composer-hidden').waitFor();
   await until(() => tab.evaluate(() => window.hostEvents.some(event => event.event === 'ready')), 'the host composer is ready');
@@ -2042,6 +2047,17 @@ async function openHostedChain(browser, origin, pageErrors, { viewport, fullscre
     .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime)).map(animation => animation.finished.catch(() => {})))]));
   return { context, tab, viewer, pill };
 }
+
+/** The bottom safe-area inset the page currently has, once the host's last change to it has landed. */
+const bottomInset = tab => tab.evaluate(async () => {
+  await window.hostInsetsApplied;
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;padding-bottom:env(safe-area-inset-bottom, 0px)';
+  document.body.append(probe);
+  const value = parseFloat(getComputedStyle(probe).paddingBottom);
+  probe.remove();
+  return value;
+});
 
 /** The overlay events the host received: open, presentation and every field each carried. */
 const overlayEvents = tab => tab.evaluate(() => window.hostEvents.filter(event => event.event === 'overlay')
@@ -2061,6 +2077,9 @@ test('a host that can clear its controls gets the work item viewer edge to edge 
         `${label}: the open overlay event carries the work-item presentation`);
       const opened = (await overlayEvents(tab)).filter(event => event.open).at(-1);
       assert.deepEqual(opened, { open: true, presentation: 'work-item', keys: ['lifetimeId', 'open', 'presentation', 'version'] }, `${label}: ${JSON.stringify(opened)}`);
+      await until(async () => (await bottomInset(tab)) === safeBottom, `${label}: the host declares the system bottom inset while its composer is away`);
+      await until(() => viewer.evaluate((root, bottom) => Math.abs(parseFloat(getComputedStyle(root).paddingBottom) - bottom) <= 1, safeBottom),
+        `${label}: the viewer keeps the system bottom inset`);
       assert.equal(await tab.locator('.tb-chat').getAttribute('data-work-item-fullscreen'), 'true', `${label}: Chat marks the full-screen presentation`);
       assert.equal(await viewer.getAttribute('aria-modal'), 'true', `${label}: the viewer is the only thing in sight`);
       const geometry = await viewer.evaluate(root => {
@@ -2111,15 +2130,17 @@ test('a host that can clear its controls gets the work item viewer edge to edge 
       assert.equal(await tab.locator('.tb-chat').getAttribute('data-work-item-fullscreen'), null, `${label}: the conversation is back`);
       assert.deepEqual(await tab.evaluate(() => ['host-nav', 'host-composer'].map(id => getComputedStyle(document.getElementById(id)).display !== 'none')),
         [true, true], `${label}: the host brings its controls back`);
+      await until(async () => (await bottomInset(tab)) === 96, `${label}: the host declares its composer in the bottom inset again`);
       await until(() => pill.evaluate(element => element === document.activeElement), `${label}: focus returns to the pill`);
       await context.close();
     }
 
     // Without the capability, the same screen keeps the overlay as before: it clears the host's composer,
     // stays a non-modal dialog over the conversation and the overlay event has no presentation.
+    // This host floats only its composer; clearing a floating navigation bar is what the capability is for.
     {
       const composerHeight = 96;
-      const { context, tab, viewer } = await openHostedChain(browser, origin, pageErrors, { viewport: duoPortrait, fullscreen: false, safeTop, composerHeight });
+      const { context, tab, viewer } = await openHostedChain(browser, origin, pageErrors, { viewport: duoPortrait, fullscreen: false, safeTop, composerHeight, navHeight: 0 });
       const label = 'older host duo portrait';
       await until(async () => (await overlayEvents(tab)).some(event => event.open), `${label}: the overlay opens`);
       for (const event of await overlayEvents(tab))
