@@ -1,3 +1,4 @@
+import { decisionPillColor, isOpenDecisionPill, decisionRaiser, isUserDecision, decisionAgentAncestors } from '../bin/decision-pills.mjs';
 import crypto from 'node:crypto';
 import { ActivitySummaryStore, summaryConfiguration, serveSummaries } from '../bin/activity-summaries.mjs';
 import fs from 'node:fs';
@@ -706,6 +707,7 @@ async function serveWorkItemPills(response, gateway, target, principalKey) {
 function parseTunerTarget(pathname, routeParams, principalKey) {
   if (!pathname.startsWith('/__chat/api/tuner/')) return undefined;
   const route = pathname.slice('/__chat/api/tuner/'.length);
+  if (route === 'decision-pills' && routeParams.length === 0) return { kind: 'tuner-decision-pills' };
   if (route === 'roster' && routeParams.length === 0) {
     return { kind: 'tuner-roster', dispatch: { verb: 'inspect', asUser: principalKey, params: {} } };
   }
@@ -1236,6 +1238,75 @@ function filedWorkItemsReply(reply, principalKey) {
     ...(value.page?.partial === true ? { partial: true } : {}) })) };
 }
 
+// Recompute from the same durable requests, graph and filing evidence Chat reads.
+async function serveTunerDecisionPills(response, gateway, runtime) {
+  if (runtime.workItemPillsEnabled !== true) return writeJson(response, 200, { items: [] });
+  const principal = runtime.principalKey;
+  async function read(path, options) {
+    const reply = await gatewayRequest(gateway, path, options);
+    if (reply.status === 404) return undefined;
+    if (reply.status !== 200) throw new Error('Decision pill source unavailable.');
+    return JSON.parse(reply.body.toString('utf8'));
+  }
+  const dispatch = async (verb, params) => (await read('/agent/dispatch', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify({ verb, asUser: principal, params })),
+  }))?.result;
+  const [requests, inspected] = await Promise.all([
+    dispatch('decision-requests', { status: 'all' }), dispatch('inspect', {}),
+  ]);
+  if (!Array.isArray(requests?.decisionRequests) || !Array.isArray(inspected?.sessions))
+    return writeJson(response, 502, { error: { code: 'gateway_unusable' } });
+  const graph = new Map(inspected.sessions.map(row => [row.sessionKey, row]));
+  const details = new Map();
+  const assignments = new Map();
+  const filings = new Map();
+  const query = new URLSearchParams({ asUser: principal });
+  const agent = key => {
+    if (graph.has(key)) return Promise.resolve(graph.get(key));
+    if (!details.has(key)) details.set(key, read(`/api/sessions/${encodeURIComponent(key)}?${query}`).then(body => ({ spawnedBy: body?.item?.spawnedBy })));
+    return details.get(key);
+  };
+  // Gateway list rows are summaries: older supported versions omit the original
+  // raiserSessionKey there. Chat reads each visible candidate's detail before scope.
+  const candidates = requests.decisionRequests.filter(row => isUserDecision(row, principal) && isOpenDecisionPill(row));
+  const rows = (await Promise.all(candidates.map(async candidate => {
+    const detail = await dispatch('decision-request', { requestId: candidate.id });
+    const row = detail?.decisionRequest;
+    return row?.id === candidate.id && isUserDecision(row, principal) && isOpenDecisionPill(row) ? row : undefined;
+  }))).filter(Boolean);
+  // Resolve each distinct assignment and work item once, independently of roster size.
+  async function workItem(row) {
+    let id = row.workItemId ?? row.context?.workItemId;
+    if (!id && row.assignmentId) {
+      if (!assignments.has(row.assignmentId)) assignments.set(row.assignmentId,
+        read(`/api/assignments/${encodeURIComponent(row.assignmentId)}?${query}`).then(body => body?.item?.workItemId));
+      id = await assignments.get(row.assignmentId);
+    }
+    if (!id) return undefined;
+    if (!filings.has(id)) filings.set(id, read(`/api/work-items/${encodeURIComponent(id)}?${query}`)
+      .then(body => pillWorkItem(body?.item, principal)?.id === id ? body.item : undefined));
+    return filings.get(id);
+  }
+  const visible = new Set();
+  await Promise.all(rows.map(async row => {
+    const [ancestors, work] = await Promise.all([
+      (async () => {
+        const keys = [];
+        for await (const key of decisionAgentAncestors(decisionRaiser(row), agent)) keys.push(key);
+        return keys;
+      })(),
+      workItem(row),
+    ]);
+    for (const key of ancestors) visible.add(key);
+    // Chat's filed-work read filters this same durable createdBySession field.
+    if (textOrNull(work?.createdBySession)) visible.add(work.createdBySession);
+  }));
+  const items = inspected.sessions.filter(session => session.state === 'active' && visible.has(session.sessionKey))
+    .map(session => ({ sessionKey: session.sessionKey, color: decisionPillColor }));
+  return writeJson(response, 200, { items });
+}
+
 // Operator requests use the dispatch reads. The public state collection omits them,
 // and decision_request.changed notices can carry just the request ID.
 async function serveDecisionRequests(request, response, gateway, target, principalKey) {
@@ -1243,13 +1314,7 @@ async function serveDecisionRequests(request, response, gateway, target, princip
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: Buffer.from(JSON.stringify({ verb, asUser: principalKey, params })),
   });
-  const inConversation = row => {
-    const raiser = row?.raiserSessionKey ??
-      (typeof row?.raiserId === 'string' && row.raiserId.startsWith('session:') ? row.raiserId.slice('session:'.length) : undefined);
-    const mine = row && (row.kind === 'operator' || row.kind === 'statute' ||
-      (row.kind === 'agent' && !textOrNull(row.expecterSessionKey) && row.expecterUserId === principalKey));
-    return mine && (!target.sessionKey || raiser === target.sessionKey);
-  };
+  const inConversation = row => isUserDecision(row, principalKey, target.sessionKey);
   if (!target.decisionId) {
     const reply = await dispatch('decision-requests', { status: target.sessionKey ? 'open' : 'all' });
     if (reply.status !== 200) return writeGatewayReply(response, reply);
@@ -1368,6 +1433,10 @@ async function serviceHttp(request, response, runtime) {
     }
     if (target.kind === 'decision-requests') {
       await serveDecisionRequests(request, response, gateway, target, runtime.principalKey);
+      return;
+    }
+    if (target.kind === 'tuner-decision-pills') {
+      await serveTunerDecisionPills(response, gateway, runtime);
       return;
     }
     if (target.kind === 'tuner-roster') {

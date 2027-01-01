@@ -198,10 +198,10 @@ export const hasUnread = (state: RepliesState, key: string) => {
 
 
 /** Conversations in Replies, newest first: an unread reply or a prompt still waiting. */
-export function repliesOrder(state: RepliesState, keys: Iterable<string>): string[] {
+export function repliesOrder(state: RepliesState, keys: Iterable<string>, decisionPills: ReadonlyMap<string, unknown> = new Map()): string[] {
   const time = (key: string) => Math.max(hasUnread(state, key) ? state.latestReplyAt[key] ?? 0 : 0,
     ...Object.values(state.pending).filter(prompt => prompt.sessionKey === key).map(prompt => prompt.acceptedAt));
-  return [...new Set(keys)].filter(key => isWaiting(state, key) || hasUnread(state, key))
+  return [...new Set(keys)].filter(key => decisionPills.has(key) || isWaiting(state, key) || hasUnread(state, key))
     .sort((left, right) => time(right) - time(left) || (left < right ? -1 : 1));
 }
 

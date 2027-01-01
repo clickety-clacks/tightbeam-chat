@@ -82,6 +82,26 @@ const stopGateway = async () => {
 const cli = async (...args) => (await run(path.join(packageDir, 'tightbeam/bin/tightbeam'), args,
   { env: cliEnv, cwd: work, encoding: 'utf8', timeout: 120_000 })).stdout;
 const asOwner = (...args) => cli(...args, '--as-user', USER);
+// As a scratch agent, from its own workdir: its session marker makes that session the authenticated caller,
+// which verbs such as operator-ask require (--as names a role for attribution only). The workdir exists once
+// the agent has run a turn; discovery stops at that directory, so the CLI still reaches only this org.
+async function asSession(key, ...args) {
+  const walk = (dir, depth) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+    return entries.flatMap(entry => entry.name === '.tightbeam-session' ? [dir]
+      : depth < 7 && entry.isDirectory() && !entry.isSymbolicLink() ? walk(path.join(dir, entry.name), depth + 1) : []);
+  };
+  const inside = (dir, ...more) => run(path.join(packageDir, 'tightbeam/bin/tightbeam'), more,
+    { env: { ...gatewayEnv, TIGHTBEAM_SESSION_DISCOVERY_ROOT: dir }, cwd: dir, encoding: 'utf8', timeout: 120_000 });
+  const found = [];
+  for (const dir of walk(root, 0)) {
+    const identity = await inside(dir, 'identity', 'current').then(out => JSON.parse(out.stdout || 'null')?.sessionKey, () => undefined);
+    if (identity === key) return (await inside(dir, ...args)).stdout;
+    found.push(`${path.relative(root, dir)}=${identity ?? '?'}`);
+  }
+  throw new Error(`no workdir for ${key} (session markers: ${found.join(', ') || 'none'})`);
+}
 
 // Stops the run before anything writes unless the CLI is on the scratch Gateway with an empty org.
 // assertNoSession runs before the first CLI write; assertScratch after the first user exists.
@@ -185,7 +205,9 @@ const sidebar = page => page.evaluate(`Object.fromEntries([...document.querySele
   { count: Number(section.querySelector('.tuner-count').textContent),
     rows: [...section.querySelectorAll('.tuner-row')].map(row => ({ name: row.querySelector('.tuner-row-name').textContent,
       depth: Number(row.style.getPropertyValue('--tuner-depth') || 0), spinner: !!row.querySelector('.tuner-row-status .tuner-spinner'),
-      unread: !!row.querySelector('.tuner-unread'), caption: row.querySelector('.tuner-row-caption')?.textContent ?? '',
+      unread: !!row.querySelector('.tuner-unread'),
+      removable: !!row.querySelector('.tuner-row-remove'),
+      decision: (dot => dot ? getComputedStyle(dot).backgroundColor : '')(row.querySelector('.tuner-decision-dot')), caption: row.querySelector('.tuner-row-caption')?.textContent ?? '',
       logo: row.querySelector('.tuner-maker')?.getAttribute('aria-label') ?? '' })) }]))`);
 const row = async (page, section, name) => (await sidebar(page))[section]?.rows.find(item => item.name === name);
 const status = page => page.evaluate(`document.querySelector('.tb-chat-status-control')?.getAttribute('aria-label') ?? ''`);
@@ -528,6 +550,163 @@ try {
     await page.go(`${CHAT}/tuner`);
     await until(async () => (await row(page, 'Replies', 'Docs writer'))?.unread, 15_000, 'the reply shows unread once the read succeeds');
     await page.key('Escape', 'Escape', 27);
+  });
+
+  // A chat showing an open decision-request pill is in Replies with a dot the pill's color, even while it is
+  // open and read. Once no pill shows, the ordinary reply and read rules decide again.
+  await step('decision-pills-in-replies', page, async () => {
+    const link = key => `${CHAT}/tuner?session=${encodeURIComponent(key)}`;
+    const docsRows = async () => ((await sidebar(page)).Replies?.rows ?? []).filter(item => item.name === 'Docs writer');
+    const oneRow = async () => { const rows = await docsRows(); if (rows.length !== 1) throw new Error(`Docs writer has ${rows.length} rows in Replies`); return rows[0]; };
+    // Docs writer, as its own session, files decision requests for this Chat's user on the user's work; the user rules on them.
+    const filed = JSON.parse(await asOwner('work-item-create', '--title', 'Compat: Review the docs', '--key', 'tuner-decisions'));
+    const workItem = filed?.workItem?.id ?? filed?.id;
+    if (!/^wi_/.test(workItem ?? '')) throw new Error(`work item id from ${JSON.stringify(filed)}`);
+    const ask = async question => {
+      const out = await asSession(sessions.docs, 'operator-ask', '--question', question, '--work-item', workItem);
+      const id = out.match(/dr_[\w-]+/)?.[0];
+      if (!id) throw new Error(`operator-ask returned no decision request id: ${out}`);
+      return id;
+    };
+    const answer = id => asOwner('operator-rule', id, '--response', 'Yes');
+    // The pill's rendered color in the open chat; opens the strip if it is folded.
+    const pillColor = () => until(() => page.evaluate(`(() => {
+      const pill = document.querySelector('.tb-chat .tb-chat-decision-pill');
+      if (pill) return getComputedStyle(pill).backgroundColor;
+      document.querySelector('.tb-chat .tb-chat-work-toggle[aria-expanded=false]')?.click();
+      return false; })()`), 30_000, 'the decision pill in the chat');
+    const rgb = hex => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+    const settled = () => until(async () => !(await turnsOf(sessions.docs)).some(turn => turn.status === 'running'), 90_000, 'Docs writer idle');
+
+    // Start with Docs writer read and out of Replies.
+    await page.go(link(sessions.docs));
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'Docs writer on screen');
+    await clickRow(page, 'Agents', 'Release coordinator');
+    await until(async () => !(await row(page, 'Replies', 'Docs writer')), 15_000, 'Docs writer read and out of Replies');
+
+    // An open request with no new reply puts the chat in Replies, live, with a dot and no spinner.
+    const first = await ask('Publish the docs today?');
+    // On a timeout, say what the route and the Gateway hold, so a failure separates projection from live refresh.
+    const pillsRoute = async () => { const reply = await fetch(`${CHAT}/__chat/api/tuner/decision-pills?${new URLSearchParams({ gateway: GATEWAY })}`);
+      return `HTTP ${reply.status} ${(await reply.text()).slice(0, 300)}`; };
+    const diagnose = async what => `${what}; route ${await pillsRoute().catch(e => e.message)}; open requests ${
+      (await asOwner('decision-requests', '--status', 'open').catch(e => String(e.stderr || e.message))).slice(0, 400)}`;
+    // When no dot appears, save what Chat and the Gateway hold (no credentials) and whether the chat shows the pill.
+    const captureDecisionState = async requestId => {
+      const safe = row => row && typeof row === 'object' ? { keys: Object.keys(row), ...Object.fromEntries(['id', 'kind', 'status',
+        'raiserId', 'raiserSessionKey', 'currentRaiserSessionKey', 'expecterSessionKey', 'expecterUserId', 'currentExpecterSessionKey',
+        'ownerUserId', 'assignmentId', 'workItemId', 'associationStatus', 'context'].filter(key => key in row).map(key => [key, row[key]])) } : row;
+      const chatJson = async url => { try { const reply = await fetch(`${CHAT}${url}${url.includes('?') ? '&' : '?'}${new URLSearchParams({ gateway: GATEWAY })}`);
+        const text = await reply.text(); try { return { status: reply.status, body: JSON.parse(text) }; } catch { return { status: reply.status, text: text.slice(0, 2000) }; } }
+        catch (error) { return { error: error.message }; } };
+      const cliJson = async (...args) => { try { return JSON.parse(await asOwner(...args)); } catch (error) { return { error: String(error.stderr || error.message).slice(0, 2000) }; } };
+      const rows = body => (body?.decisionRequests ?? body?.items ?? (Array.isArray(body) ? body : undefined))?.map(safe);
+      const facts = { requestId, docsSession: sessions.docs, workItem };
+      const list = await chatJson('/__chat/api/decision-requests');
+      facts.chatList = { status: list.status, rows: rows(list.body) ?? list.body ?? list.text ?? list.error };
+      const detail = await chatJson(`/__chat/api/decision-requests/${encodeURIComponent(requestId)}`);
+      facts.chatDetail = { status: detail.status, row: safe(detail.body?.item ?? detail.body?.decisionRequest ?? detail.body) ?? detail.text ?? detail.error };
+      // The same user's Gateway list filtered to open versus unfiltered (Chat's global list and the pills route ask for all).
+      for (const statusFilter of ['open', 'all']) {
+        const listed = await cliJson('decision-requests', '--status', statusFilter);
+        facts[`ownerList_${statusFilter}`] = rows(listed) ?? listed;
+      }
+      const owner = await cliJson('decision-request', '--request', requestId);
+      facts.ownerDetail = safe(owner?.decisionRequest ?? owner?.item ?? owner);
+      facts.pillsRoute = (await chatJson('/__chat/api/tuner/decision-pills')).body;
+      const roster = await chatJson('/__chat/api/tuner/roster');
+      facts.roster = roster.body?.agents?.map(agent => ({ sessionKey: agent.sessionKey, displayName: agent.displayName, state: agent.state,
+        parent: agent.currentParent ?? agent.spawnedBy ?? agent.parentSessionKey ?? null })) ?? roster;
+      const work = await cliJson('work-item-get', workItem);
+      const item = work?.workItem ?? work?.item ?? work;
+      facts.workItem = { id: item?.id, createdBySession: item?.createdBySession ?? null, ownerUserId: item?.ownerUserId ?? null, keys: item && Object.keys(item) };
+      // The chat itself: open it from Agents, unfold the strip, count its decision pills.
+      await clickRow(page, 'Agents', 'Docs writer');
+      await until(async () => /Connected/.test(await status(page)), 30_000, 'Docs writer on screen').catch(() => {});
+      await delay(3000);
+      await page.evaluate(`document.querySelector('.tb-chat .tb-chat-work-toggle[aria-expanded=false]')?.click()`);
+      await delay(1000);
+      facts.chatPills = await page.evaluate(`(() => { const pills = [...document.querySelectorAll('.tb-chat .tb-chat-decision-pill')];
+        return { count: pills.length, ids: pills.map(p => p.getAttribute('data-decision-request-id')),
+          toggle: document.querySelector('.tb-chat .tb-chat-work-toggle')?.getAttribute('aria-label') ?? null }; })()`);
+      await page.shot('decision-diagnostic-docs-open');
+      fs.writeFileSync(path.join(outDir, 'decision-diagnostics.json'), `${JSON.stringify(facts, null, 2)}\n`);
+      process.stdout.write(`decision diagnostics: ${JSON.stringify(facts)}\n`);
+    };
+    try {
+      await until(async () => (await row(page, 'Replies', 'Docs writer'))?.decision, 30_000, () => diagnose('a decision dot in Replies'));
+    } catch (error) {
+      try { await captureDecisionState(first); } catch (capture) { process.stdout.write(`decision diagnostics failed: ${capture?.message ?? capture}\n`); }
+      throw error;
+    }
+    if ((await oneRow()).spinner) throw new Error('the decision row shows a spinner');
+    if ((await oneRow()).removable) throw new Error('the decision row offers dismissal, which cannot take it out of Replies');
+    // A second open request in the same chat still makes one row.
+    const second = await ask('Use the new screenshots?');
+
+    // Opened and read, the chat stays in Replies; its dot matches the pill in light and dark.
+    await clickRow(page, 'Replies', 'Docs writer');
+    await until(async () => /Connected/.test(await status(page)), 30_000, 'Docs writer on screen');
+    await pillColor();
+    await until(() => page.evaluate(`document.querySelectorAll('.tb-chat .tb-chat-decision-pill').length === 2`), 30_000, 'both pills in the chat');
+    const colors = {};
+    for (const scheme of ['light', 'dark']) {
+      await page.view(1280, 800, scheme === 'dark');
+      await delay(400);
+      const pill = await pillColor();
+      const dot = (await oneRow()).decision;
+      if (dot !== pill) throw new Error(`${scheme}: the Replies dot is ${dot}, the pill is ${pill}`);
+      colors[scheme] = pill;
+      await page.shot(`decision-replies-open-${scheme}`);
+    }
+    await page.view(1280, 800, false);
+    if (colors.light === colors.dark) throw new Error(`the pill did not change color with the scheme (${colors.light})`);
+    // The native Tuners' snapshot: the chat once, with the same light and dark colors.
+    const pills = (await (await fetch(`${CHAT}/__chat/api/tuner/decision-pills?${new URLSearchParams({ gateway: GATEWAY })}`)).json()).items;
+    const keys = pills.map(item => item.sessionKey);
+    const docsPill = pills.filter(item => item.sessionKey === sessions.docs);
+    if (docsPill.length !== 1 || new Set(keys).size !== keys.length || rgb(docsPill[0].color.light) !== colors.light ||
+      rgb(docsPill[0].color.dark) !== colors.dark) throw new Error(`decision pills route: ${JSON.stringify(pills)} (page ${JSON.stringify(colors)})`);
+    // Still there after a reload.
+    await page.go(link(sessions.docs));
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.decision, 15_000, 'the decision row after reload');
+
+    // Resolving the requests removes the decision-only row: the chat is read, so it leaves.
+    await answer(first);
+    await until(() => page.evaluate(`document.querySelectorAll('.tb-chat .tb-chat-decision-pill').length === 1`), 30_000, 'the answered pill goes');
+    if (!(await oneRow()).decision) throw new Error('the row lost its dot while a request was still open');
+    await answer(second);
+    await until(async () => !(await row(page, 'Replies', 'Docs writer')), 30_000, 'the decision-only row leaves once no pill shows');
+    await settled();
+
+    // Waiting on a reply with a request open: one row shows the spinner around the pill-colored dot.
+    const third = await ask('Archive the old guide?');
+    const before = await newestSeq(sessions.docs);
+    await send(page, 'please wait 12 before answering', 'Docs writer');
+    await clickRow(page, 'Agents', 'Release coordinator');
+    await until(async () => { const docs = await row(page, 'Replies', 'Docs writer'); return docs?.spinner && docs.decision; },
+      20_000, 'the spinner and the decision dot together while waiting');
+    const waiting = await oneRow();
+    if (waiting.decision !== colors.light) throw new Error(`the waiting row's dot is ${waiting.decision}, the pill is ${colors.light}`);
+    await page.shot('decision-replies-waiting-light');
+    await page.view(1280, 800, true);
+    await page.shot('decision-replies-waiting-dark');
+    await page.view(1280, 800, false);
+    // The reply clears the spinner; the dot stays until the request is ruled.
+    await until(async () => (await savedReplies(page))?.latestReply?.[sessions.docs] > before, 60_000, 'the reply arrives');
+    await until(async () => { const docs = await row(page, 'Replies', 'Docs writer'); return docs && !docs.spinner; },
+      15_000, 'the spinner clears when the reply arrives');
+    if ((await oneRow()).decision !== colors.light) throw new Error('the decision dot left before the request was ruled');
+    await page.shot('decision-replies-with-unread-light');
+    await answer(third);
+    await until(async () => { const docs = await row(page, 'Replies', 'Docs writer'); return docs?.unread && !docs.decision; },
+      30_000, 'the unread reply stays once the request is resolved');
+    await oneRow();
+    // Reading it then clears it, as any reply.
+    await settled();
+    await clickRow(page, 'Replies', 'Docs writer');
+    await until(async () => !(await row(page, 'Replies', 'Docs writer')), 15_000, 'reading the reply clears it');
+    await clickRow(page, 'Agents', 'Release coordinator');
   });
 
   await step('live-roster', page, async () => {

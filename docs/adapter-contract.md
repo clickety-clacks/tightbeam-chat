@@ -80,3 +80,35 @@ conversation do not create a transcript entry in whichever chat happens to be op
 Withdrawals remove the pill without an answer entry. Firehose decision changes and
 reconnect hydration reread these same records; Chat does not send a second message
 or create a new agent turn to record the answer.
+
+## Tuner decision pills
+
+`GET /__chat/api/tuner/decision-pills` (optional configured `gateway` selector)
+returns the configured Chat user's visible decision-pill sessions:
+
+```json
+{"items":[{"sessionKey":"<full session key>","color":{"token":"accent","light":"#A3553E","dark":"#E07A5F"}}]}
+```
+
+Each session appears once, only while Chat would display at least one open DR
+pill there. Scope includes the original raiser, real transitive descendants,
+and work filed by that chat, with the same user targeting, assignment-to-work
+resolution and retired-parent fallback as Chat. When work-item pills are disabled,
+`items` is empty. All currently displayed decision states use the Chat accent;
+clients should use the returned color rather than infer one from a DR status.
+The projection hydrates each open request from its detail, as Chat does, because Gateway list summaries can omit the original raiser session. It walks each request’s ancestor chain once and reads each linked work item once for its filing session, rather than querying every chat for every request. There is no separate persisted attention state. Refresh replaces the snapshot,
+so removal restores ordinary reply/read behavior.
+
+Use the existing protocol-2 `/__chat/api/tuner/changes` WebSocket and subscribe
+to `decision_request.` and the exact `decision_request.changed` class (the
+Gateway requires an exact match for scoped lifecycle notices), plus
+`session.spawned`, `session.retired`, and `session_record_event.created`.
+Re-read this snapshot on subscription readiness/reconnect, decision changes,
+spawn/retirement, and `work_item.filed` record events. These are existing Gateway
+change classes, not a new synthetic class. The route uses the same configured
+user and Gateway authentication as the other Tuner reads.
+
+Replies includes these sessions even when selected or already read, and the
+existing dot uses `color.light` or `color.dark` for the current appearance.
+Multiple DRs or an unread reply produce one row. A waiting chat keeps its spinner around the decision dot. Once no pill remains, normal
+unread and waiting rules determine membership. Recent is unchanged.

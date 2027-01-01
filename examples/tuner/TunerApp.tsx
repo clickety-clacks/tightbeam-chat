@@ -3,7 +3,7 @@ import type { ConnectionDetailRow } from '../../src';
 import { canonicalGateway } from '../../src/gatewayOrigin';
 import { loadConfiguredChatTarget, type ChatTarget } from '../entry';
 import { ChatPane, type ChatObserver } from './ChatPane';
-import { advanceSharedMarker, fetchEndedTurns, fetchMarkers, fetchMessagesAfter, fetchSequences, followChanges, type FeedEvent } from './feed';
+import { advanceSharedMarker, fetchDecisionPills, type DecisionPill, fetchEndedTurns, fetchMarkers, fetchMessagesAfter, fetchSequences, followChanges, type FeedEvent } from './feed';
 import { MakerLogo, harnessMaker } from './MakerLogo';
 import { acceptPrompt, advanceWatermark, notePrompt, applyMarker, applyMessage, dismiss, emptyReplies, failPrompt, hasUnread, isWaiting,
   endTurn, knownPromptTurns, markSeen, pruneReplies, repliesOrder, type RepliesState } from './replies';
@@ -75,6 +75,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
   const [errorOpen, setErrorOpen] = useState(false);
   const [recent, setRecent] = useState<readonly string[]>(() => readRecent(store, scope) ?? []);
   const [replies, setReplies] = useState<RepliesState>(() => readReplies(store, scope) ?? emptyReplies());
+  const [decisionPills, setDecisionPills] = useState<ReadonlyMap<string, DecisionPill>>(new Map());
   const [query, setQuery] = useState('');
   const [spotlightOpen, setSpotlightOpen] = useState(() => !selectedFromLocation() && !window.matchMedia(NARROW_QUERY).matches);
   const [archetypeMenuOpen, setArchetypeMenuOpen] = useState(false);
@@ -218,9 +219,37 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
 
   useEffect(() => {
     let rosterTimer: ReturnType<typeof setTimeout> | undefined;
+    const lifetime = new AbortController();
+    let pillTimer: ReturnType<typeof setTimeout> | undefined;
+    let pillRead = false;
+    let pillPending = false;
+    let retry = 1000;
+    async function refreshPills() {
+      pillPending = true;
+      if (pillRead || lifetime.signal.aborted) return;
+      pillRead = true;
+      clearTimeout(pillTimer);
+      try {
+        while (pillPending && !lifetime.signal.aborted) {
+          pillPending = false;
+          const snapshot = await fetchDecisionPills(configured.gateway, lifetime.signal);
+          if (!lifetime.signal.aborted) setDecisionPills(snapshot);
+          retry = 1000;
+        }
+      } catch {
+        if (!lifetime.signal.aborted) {
+          pillTimer = setTimeout(() => void refreshPills(), retry);
+          retry = Math.min(30_000, retry * 2);
+        }
+      } finally { pillRead = false; }
+    }
     const stop = followChanges(configured.gateway, (event: FeedEvent) => {
       switch (event.kind) {
+        case 'decision-pills':
+          void refreshPills();
+          break;
         case 'ready':
+          void refreshPills();
           if (event.reconnect) refreshRoster();
           void catchUp(++connection.current).catch(() => undefined);
           break;
@@ -242,6 +271,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
           updateReplies(state => applyMarker(state, event.marker, configured.principalKey));
           break;
         case 'session':
+          if (event.spawned || event.change === 'retired') void refreshPills();
           setAgents(list => applySessionChange(list, event.change, event.payload, event.sessionKey));
           if (event.change === 'retired') closeIfShowing(event.sessionKey);
           // A new agent's parent is settled by the full list.
@@ -250,7 +280,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
         default:
       }
     });
-    return () => { stop(); if (rosterTimer) clearTimeout(rosterTimer); };
+    return () => { lifetime.abort(); clearTimeout(pillTimer); stop(); if (rosterTimer) clearTimeout(rosterTimer); };
   }, [configured.gateway, configured.principalKey, catchUp, closeIfShowing, refreshRoster, updateReplies]);
 
   // Seeing a conversation marks its newest reply read on this browser.
@@ -353,8 +383,8 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
   const collapsed = useMemo(() => new Set(ui.collapsed), [ui.collapsed]);
   const tree = useMemo(() => agentTree(agents, matches, filtering, collapsed), [agents, matches, filtering, collapsed]);
   const agentCount = filtering ? agents.filter(matches).length : agents.length;
-  const repliesRows = useMemo(() => repliesOrder(replies, agents.map(agent => agent.sessionKey))
-    .filter(key => key !== shown || isWaiting(replies, key)).map(key => byKey.get(key)!).filter(matches), [replies, agents, byKey, shown, matches]);
+  const repliesRows = useMemo(() => repliesOrder(replies, agents.map(agent => agent.sessionKey), decisionPills)
+    .filter(key => decisionPills.has(key) || key !== shown || isWaiting(replies, key)).map(key => byKey.get(key)!).filter(matches), [replies, agents, byKey, shown, matches, decisionPills]);
   const recentRows = useMemo(() => {
     const listed = recent.filter(key => byKey.has(key));
     const visible = listed.slice(0, RECENT_LIMIT);
@@ -379,7 +409,7 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
     archetypes: state.archetypes.includes(name) ? state.archetypes.filter(item => item !== name) : [...state.archetypes, name] }));
 
   const row = (agent: TunerAgent, extra?: { readonly depth?: number; readonly context?: boolean; readonly branch?: ReactNode;
-    readonly remove?: { readonly label: string; readonly run: () => void }; readonly unread?: boolean }) =>
+    readonly remove?: { readonly label: string; readonly run: () => void }; readonly unread?: boolean; readonly decisionPill?: DecisionPill }) =>
     <AgentRow key={agent.sessionKey} agent={agent} selected={agent.sessionKey === selected} waiting={isWaiting(replies, agent.sessionKey)}
       onSelect={() => select(agent.sessionKey)} {...extra} />;
 
@@ -411,8 +441,9 @@ function Tuner({ configured }: { readonly configured: ChatTarget }) {
       </div>
       <div className="tuner-sections">
         <Section name="Replies" count={repliesRows.length} open={ui.sections.replies} onToggle={() => setSection('replies')}>
-          {repliesRows.map(agent => row(agent, { unread: hasUnread(replies, agent.sessionKey),
-            remove: { label: `Dismiss ${agent.displayName} from Replies`, run: () => dismissReply(agent.sessionKey) } }))}
+          {repliesRows.map(agent => row(agent, { unread: hasUnread(replies, agent.sessionKey), decisionPill: decisionPills.get(agent.sessionKey),
+            remove: decisionPills.has(agent.sessionKey) ? undefined
+              : { label: `Dismiss ${agent.displayName} from Replies`, run: () => dismissReply(agent.sessionKey) } }))}
         </Section>
         <Section name="Recent" count={recentRows.length} open={ui.sections.recent} onToggle={() => setSection('recent')}>
           {recentRows.map(agent => row(agent, {
@@ -494,8 +525,8 @@ function Section({ name, count, open, onToggle, status, note, children }: {
   </section>;
 }
 
-function AgentRow({ agent, selected, waiting, unread, depth = 0, context, branch, remove, onSelect }: {
-  readonly agent: TunerAgent; readonly selected: boolean; readonly waiting: boolean; readonly unread?: boolean;
+function AgentRow({ agent, selected, waiting, unread, decisionPill, depth = 0, context, branch, remove, onSelect }: {
+  readonly agent: TunerAgent; readonly selected: boolean; readonly waiting: boolean; readonly unread?: boolean; readonly decisionPill?: DecisionPill;
   readonly depth?: number; readonly context?: boolean; readonly branch?: ReactNode;
   readonly remove?: { readonly label: string; readonly run: () => void }; readonly onSelect: () => void;
 }) {
@@ -510,8 +541,10 @@ function AgentRow({ agent, selected, waiting, unread, depth = 0, context, branch
       </span>}
     </button>
     <span className="tuner-row-status">
-      {waiting ? <span className="tuner-spinner" role="status" aria-label="Waiting for a reply" />
-        : unread ? <span className="tuner-unread" role="status" aria-label="Unread reply" /> : null}
+      {waiting && <span className="tuner-spinner" role="status" aria-label="Waiting for a reply" />}
+      {decisionPill ? <span className="tuner-unread tuner-decision-dot" role="status" aria-label="Open decision request"
+        style={{ '--tuner-decision-light': decisionPill.color.light, '--tuner-decision-dark': decisionPill.color.dark } as React.CSSProperties} />
+        : !waiting && unread ? <span className="tuner-unread" role="status" aria-label="Unread reply" /> : null}
     </span>
     {remove && <button type="button" className="tuner-row-remove" aria-label={remove.label} onClick={remove.run}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" /></svg>

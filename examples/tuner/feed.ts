@@ -8,10 +8,12 @@ export type FeedEvent =
   | { readonly kind: 'session'; readonly sessionKey: string; readonly change: 'upsert' | 'retired';
       readonly spawned: boolean; readonly payload: Record<string, unknown> }
   | { readonly kind: 'turn-ended'; readonly sessionKey: string; readonly turnSeq: number }
+  | { readonly kind: 'decision-pills' }
   | { readonly kind: 'down' };
 
 const CLASSES = ['message.created', 'read_marker.updated', 'session.spawned', 'session.updated',
-  'session.harness_changed', 'session.retired', 'turn.ended'];
+  'session.harness_changed', 'session.retired', 'turn.ended',
+  'decision_request.', 'decision_request.changed', 'session_record_event.created'];
 const HEARTBEAT_TIMEOUT_MS = 90_000;
 
 /**
@@ -62,6 +64,10 @@ export function followChanges(gateway: string, onEvent: (event: FeedEvent) => vo
       if (frame.type !== 'change' && typeof frame.class !== 'string') return;
       const payload = frame.payload && typeof frame.payload === 'object' ? frame.payload as Record<string, unknown> : {};
       const refs = frame.refs && typeof frame.refs === 'object' ? frame.refs as Record<string, unknown> : {};
+      if (typeof frame.class === 'string' && (frame.class.startsWith('decision_request.') ||
+          (frame.class === 'session_record_event.created' && payload.kind === 'work_item.filed'))) {
+        onEvent({ kind: 'decision-pills' });
+      }
       switch (frame.class) {
         case 'message.created': {
           const message = messageFrom(payload);
@@ -211,4 +217,14 @@ export async function advanceSharedMarker(gateway: string, userId: string, sessi
     const error = await write.json().catch(() => undefined) as { error?: { code?: string } } | undefined;
     if (error?.error?.code !== 'read_marker_conflict') return;
   }
+}
+
+export interface DecisionPill { readonly sessionKey: string; readonly color: { readonly token: string; readonly light: string; readonly dark: string } }
+export async function fetchDecisionPills(gateway: string, signal: AbortSignal): Promise<ReadonlyMap<string, DecisionPill>> {
+  const reply = await fetch(`/__chat/api/tuner/decision-pills?${new URLSearchParams({ gateway })}`,
+    { cache: 'no-store', credentials: 'same-origin', signal });
+  if (reply.status === 404) return new Map(); // Older server: use ordinary Replies until a later refresh.
+  if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
+  const body = await reply.json() as { items: DecisionPill[] };
+  return new Map(body.items.map(item => [item.sessionKey, item]));
 }

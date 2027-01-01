@@ -96,6 +96,7 @@
 .tb-chat-decision-meta { color: var(--tb-chat-muted); }
 
 .tb-chat .tb-chat-decision-pill {
+  --tb-chat-accent: var(--tb-decision-light);
   background: var(--tb-chat-accent);
   color: var(--tb-chat-on-accent);
   border-color: color-mix(in srgb, var(--tb-chat-text) 15%, var(--tb-chat-accent));
@@ -124,3 +125,7 @@
 .tb-chat-decision-due { color: var(--tb-chat-caution); font-size: .85rem; }
 .tb-chat-decision-sheet textarea { font-size: 1rem; min-height: 78px; }
 .tb-chat-decision-asked { color: var(--tb-chat-muted); font-size: .9em; line-height: 1.4; }
+
+@media (prefers-color-scheme: dark) {
+  .tb-chat .tb-chat-decision-pill { --tb-chat-accent: var(--tb-decision-dark); }
+}

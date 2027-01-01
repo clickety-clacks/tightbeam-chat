@@ -69,6 +69,7 @@ export async function packageChatRelease({
       await fs.cp(path.join(webDir, item), path.join(packageDir, 'public', item), { recursive: true });
     }
     await fs.copyFile(path.resolve(rootDir, 'server/chat-server.mjs'), path.join(packageDir, 'server/chat-server.mjs'));
+    await fs.copyFile(path.resolve(rootDir, 'bin/decision-pills.mjs'), path.join(packageDir, 'bin/decision-pills.mjs'));
     await fs.copyFile(path.resolve(rootDir, 'bin/activity-summaries.mjs'), path.join(packageDir, 'bin/activity-summaries.mjs'));
     await fs.copyFile(path.resolve(rootDir, 'scripts/update-chat-release.mjs'), path.join(packageDir, 'bin/update-chat-release.mjs'));
     await fs.copyFile(path.resolve(rootDir, 'scripts/chat-release-updater.mjs'), path.join(packageDir, 'bin/chat-release-updater.mjs'));

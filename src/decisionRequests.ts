@@ -1,3 +1,4 @@
+import { inDecisionAgentTree, inDecisionScope } from '../bin/decision-pills.mjs';
 import { useEffect, useState } from 'react';
 import type { Public019Channel } from './public019';
 
@@ -135,23 +136,8 @@ export function createDecisionRequestTransport(
     async isInAgentTree(sessionKey, row, signal) {
       const graph = await agents(signal);
       if (row.raiserSessionKey) row.agentName = text(graph.get(row.raiserSessionKey)?.displayName) ?? row.agentName;
-      const visited = new Set<string>();
-      let key = row.raiserSessionKey;
-      while (key && !visited.has(key)) {
-        if (key === sessionKey) return true;
-        visited.add(key);
-        const item = graph.get(key);
-        if (item) {
-          // Active inspect exposes the real spawn/reparent edge. Never use
-          // topologyParent: its Main fallback is not evidence of descent.
-          key = text('currentParent' in item ? item.currentParent : item.spawnedBy);
-        } else {
-          // inspect omits retired agents. Their authenticated detail retains
-          // the original spawn edge, independently of current custody.
-          key = text((await sessionDetail(key, signal))?.spawnedBy);
-        }
-      }
-      return false;
+      return inDecisionAgentTree(sessionKey, row.raiserSessionKey, async key =>
+        graph.get(key) ?? { spawnedBy: text((await sessionDetail(key, signal))?.spawnedBy) });
     },
     async isFiledInChat(sessionKey, row, signal) {
       if (!row.workItemId) return false;
@@ -245,15 +231,9 @@ export function useDecisionRequests(transport: DecisionRequestTransport | undefi
     }
 
     async function inScope(row: DecisionRequest) {
-      if (row.status !== 'open' || !source.global || row.raiserSessionKey === sessionKey) return true;
-      let unavailable = false;
-      try { if (await source.isFiledInChat?.(sessionKey, row, lifetime.signal)) return true; }
-      catch { unavailable = true; }
-      try { if (await source.isInAgentTree?.(sessionKey, row, lifetime.signal)) return true; }
-      catch { unavailable = true; }
-      // Either independent source can prove scope even while the other retries.
-      if (unavailable) throw new Error('Could not confirm decision request scope.');
-      return false;
+      return inDecisionScope(sessionKey, row, source.global,
+        () => source.isFiledInChat?.(sessionKey, row, lifetime.signal) ?? Promise.resolve(false),
+        () => source.isInAgentTree?.(sessionKey, row, lifetime.signal) ?? Promise.resolve(false));
     }
 
     async function drain() {

@@ -145,6 +145,7 @@
 .tuner-maker { display: inline-grid; flex: none; place-items: center; width: .85rem; height: .85rem; }
 .tuner-maker svg { width: 100%; height: 100%; }
 .tuner-row-status { display: grid; place-items: center; flex: none; width: 1.5rem; }
+.tuner-row-status > * { grid-area: 1 / 1; }
 .tuner-row-remove {
   display: grid; place-items: center; flex: none; width: 1.6rem; height: 1.6rem; margin-right: .25rem; padding: 0; border: 0;
   border-radius: 50%; background: transparent; color: var(--tuner-secondary); opacity: 0; transition: opacity .15s, background .15s;
@@ -241,3 +242,6 @@
 }
 .tuner-notice-dismiss:hover { background: var(--tuner-hover); }
 .tuner-notice-dismiss svg { width: .9rem; height: .9rem; }
+
+.tuner-decision-dot { background: var(--tuner-decision-light); }
+@media (prefers-color-scheme: dark) { .tuner-decision-dot { background: var(--tuner-decision-dark); } }
