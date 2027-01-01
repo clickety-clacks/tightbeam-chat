@@ -591,7 +591,49 @@ try {
       return `HTTP ${reply.status} ${(await reply.text()).slice(0, 300)}`; };
     const diagnose = async what => `${what}; route ${await pillsRoute().catch(e => e.message)}; open requests ${
       (await asOwner('decision-requests', '--status', 'open').catch(e => String(e.stderr || e.message))).slice(0, 400)}`;
-    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.decision, 30_000, () => diagnose('a decision dot in Replies'));
+    // When no dot appears, save what Chat and the Gateway hold (no credentials) and whether the chat shows the pill.
+    const captureDecisionState = async requestId => {
+      const safe = row => row && typeof row === 'object' ? { keys: Object.keys(row), ...Object.fromEntries(['id', 'kind', 'status',
+        'raiserId', 'raiserSessionKey', 'currentRaiserSessionKey', 'expecterSessionKey', 'expecterUserId', 'currentExpecterSessionKey',
+        'ownerUserId', 'assignmentId', 'workItemId', 'associationStatus', 'context'].filter(key => key in row).map(key => [key, row[key]])) } : row;
+      const chatJson = async url => { try { const reply = await fetch(`${CHAT}${url}${url.includes('?') ? '&' : '?'}${new URLSearchParams({ gateway: GATEWAY })}`);
+        const text = await reply.text(); try { return { status: reply.status, body: JSON.parse(text) }; } catch { return { status: reply.status, text: text.slice(0, 2000) }; } }
+        catch (error) { return { error: error.message }; } };
+      const cliJson = async (...args) => { try { return JSON.parse(await asOwner(...args)); } catch (error) { return { error: String(error.stderr || error.message).slice(0, 2000) }; } };
+      const rows = body => (body?.decisionRequests ?? body?.items ?? (Array.isArray(body) ? body : undefined))?.map(safe);
+      const facts = { requestId, docsSession: sessions.docs, workItem };
+      const list = await chatJson('/__chat/api/decision-requests');
+      facts.chatList = { status: list.status, rows: rows(list.body) ?? list.body ?? list.text ?? list.error };
+      const detail = await chatJson(`/__chat/api/decision-requests/${encodeURIComponent(requestId)}`);
+      facts.chatDetail = { status: detail.status, row: safe(detail.body?.item ?? detail.body?.decisionRequest ?? detail.body) ?? detail.text ?? detail.error };
+      const owner = await cliJson('decision-request', '--request', requestId);
+      facts.ownerDetail = safe(owner?.decisionRequest ?? owner?.item ?? owner);
+      facts.pillsRoute = (await chatJson('/__chat/api/tuner/decision-pills')).body;
+      const roster = await chatJson('/__chat/api/tuner/roster');
+      facts.roster = roster.body?.agents?.map(agent => ({ sessionKey: agent.sessionKey, displayName: agent.displayName, state: agent.state,
+        parent: agent.currentParent ?? agent.spawnedBy ?? agent.parentSessionKey ?? null })) ?? roster;
+      const work = await cliJson('work-item-get', workItem);
+      const item = work?.workItem ?? work?.item ?? work;
+      facts.workItem = { id: item?.id, createdBySession: item?.createdBySession ?? null, ownerUserId: item?.ownerUserId ?? null, keys: item && Object.keys(item) };
+      // The chat itself: open it from Agents, unfold the strip, count its decision pills.
+      await clickRow(page, 'Agents', 'Docs writer');
+      await until(async () => /Connected/.test(await status(page)), 30_000, 'Docs writer on screen').catch(() => {});
+      await delay(3000);
+      await page.evaluate(`document.querySelector('.tb-chat .tb-chat-work-toggle[aria-expanded=false]')?.click()`);
+      await delay(1000);
+      facts.chatPills = await page.evaluate(`(() => { const pills = [...document.querySelectorAll('.tb-chat .tb-chat-decision-pill')];
+        return { count: pills.length, ids: pills.map(p => p.getAttribute('data-decision-request-id')),
+          toggle: document.querySelector('.tb-chat .tb-chat-work-toggle')?.getAttribute('aria-label') ?? null }; })()`);
+      await page.shot('decision-diagnostic-docs-open');
+      fs.writeFileSync(path.join(outDir, 'decision-diagnostics.json'), `${JSON.stringify(facts, null, 2)}\n`);
+      process.stdout.write(`decision diagnostics: ${JSON.stringify(facts)}\n`);
+    };
+    try {
+      await until(async () => (await row(page, 'Replies', 'Docs writer'))?.decision, 30_000, () => diagnose('a decision dot in Replies'));
+    } catch (error) {
+      try { await captureDecisionState(first); } catch (capture) { process.stdout.write(`decision diagnostics failed: ${capture?.message ?? capture}\n`); }
+      throw error;
+    }
     if ((await oneRow()).spinner) throw new Error('the decision row shows a spinner');
     if ((await oneRow()).removable) throw new Error('the decision row offers dismissal, which cannot take it out of Replies');
     // A second open request in the same chat still makes one row.
