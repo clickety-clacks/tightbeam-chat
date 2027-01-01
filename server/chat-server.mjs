@@ -1,4 +1,4 @@
-import { decisionPillColor, isOpenDecisionPill, decisionRaiser, isUserDecision, inDecisionAgentTree, inDecisionScope } from './decision-pills.mjs';
+import { decisionPillColor, isOpenDecisionPill, decisionRaiser, isUserDecision, inDecisionAgentTree, inDecisionScope } from '../bin/decision-pills.mjs';
 import crypto from 'node:crypto';
 import { ActivitySummaryStore, summaryConfiguration, serveSummaries } from '../bin/activity-summaries.mjs';
 import fs from 'node:fs';
@@ -1282,7 +1282,7 @@ async function serveTunerDecisionPills(response, gateway, runtime) {
     if (!filings.has(key)) filings.set(key, read(`/api/work-items?${new URLSearchParams({ asUser: principal, createdBySession: sessionKey, ids: id })}`)
       .then(body => {
         if (!Array.isArray(body?.items)) throw new Error('Decision filing source unavailable.');
-        return body.items.some(item => item.id === id);
+        return body.items.some(item => pillWorkItem(item, principal)?.id === id);
       }));
     return filings.get(key);
   }

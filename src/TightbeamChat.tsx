@@ -1,4 +1,4 @@
-import { decisionPillColor, isOpenDecisionPill } from '../server/decision-pills.mjs';
+import { decisionPillColor, isOpenDecisionPill } from '../bin/decision-pills.mjs';
 import { DecisionRequestSheet } from './DecisionRequestSheet';
 import { DecisionRequestCard, shortQuestion } from './DecisionRequestCard';
 import { useDecisionRequests, type DecisionRequest, type DecisionRequestTransport } from './decisionRequests';

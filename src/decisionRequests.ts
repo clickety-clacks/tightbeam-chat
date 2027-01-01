@@ -1,4 +1,4 @@
-import { inDecisionAgentTree, inDecisionScope } from '../server/decision-pills.mjs';
+import { inDecisionAgentTree, inDecisionScope } from '../bin/decision-pills.mjs';
 import { useEffect, useState } from 'react';
 import type { Public019Channel } from './public019';
 
