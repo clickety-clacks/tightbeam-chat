@@ -586,7 +586,12 @@ try {
 
     // An open request with no new reply puts the chat in Replies, live, with a dot and no spinner.
     const first = await ask('Publish the docs today?');
-    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.decision, 30_000, 'a decision dot in Replies');
+    // On a timeout, say what the route and the Gateway hold, so a failure separates projection from live refresh.
+    const pillsRoute = async () => { const reply = await fetch(`${CHAT}/__chat/api/tuner/decision-pills?${new URLSearchParams({ gateway: GATEWAY })}`);
+      return `HTTP ${reply.status} ${(await reply.text()).slice(0, 300)}`; };
+    const diagnose = async what => `${what}; route ${await pillsRoute().catch(e => e.message)}; open requests ${
+      (await asOwner('decision-requests', '--status', 'open').catch(e => String(e.stderr || e.message))).slice(0, 400)}`;
+    await until(async () => (await row(page, 'Replies', 'Docs writer'))?.decision, 30_000, () => diagnose('a decision dot in Replies'));
     if ((await oneRow()).spinner) throw new Error('the decision row shows a spinner');
     if ((await oneRow()).removable) throw new Error('the decision row offers dismissal, which cannot take it out of Replies');
     // A second open request in the same chat still makes one row.
