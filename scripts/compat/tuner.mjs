@@ -186,6 +186,7 @@ const sidebar = page => page.evaluate(`Object.fromEntries([...document.querySele
     rows: [...section.querySelectorAll('.tuner-row')].map(row => ({ name: row.querySelector('.tuner-row-name').textContent,
       depth: Number(row.style.getPropertyValue('--tuner-depth') || 0), spinner: !!row.querySelector('.tuner-row-status .tuner-spinner'),
       unread: !!row.querySelector('.tuner-unread'),
+      removable: !!row.querySelector('.tuner-row-remove'),
       decision: (dot => dot ? getComputedStyle(dot).backgroundColor : '')(row.querySelector('.tuner-decision-dot')), caption: row.querySelector('.tuner-row-caption')?.textContent ?? '',
       logo: row.querySelector('.tuner-maker')?.getAttribute('aria-label') ?? '' })) }]))`);
 const row = async (page, section, name) => (await sidebar(page))[section]?.rows.find(item => item.name === name);
@@ -567,6 +568,7 @@ try {
     const first = await ask('Publish the docs today?');
     await until(async () => (await row(page, 'Replies', 'Docs writer'))?.decision, 30_000, 'a decision dot in Replies');
     if ((await oneRow()).spinner) throw new Error('the decision row shows a spinner');
+    if ((await oneRow()).removable) throw new Error('the decision row offers dismissal, which cannot take it out of Replies');
     // A second open request in the same chat still makes one row.
     const second = await ask('Use the new screenshots?');
 
@@ -605,13 +607,24 @@ try {
     await until(async () => !(await row(page, 'Replies', 'Docs writer')), 30_000, 'the decision-only row leaves once no pill shows');
     await settled();
 
-    // A chat with an ordinary unread reply stays in Replies after its request is resolved.
+    // Waiting on a reply with a request open: one row shows the spinner around the pill-colored dot.
     const third = await ask('Archive the old guide?');
     const before = await newestSeq(sessions.docs);
-    await send(page, 'please wait 4 before answering', 'Docs writer');
+    await send(page, 'please wait 12 before answering', 'Docs writer');
     await clickRow(page, 'Agents', 'Release coordinator');
+    await until(async () => { const docs = await row(page, 'Replies', 'Docs writer'); return docs?.spinner && docs.decision; },
+      20_000, 'the spinner and the decision dot together while waiting');
+    const waiting = await oneRow();
+    if (waiting.decision !== colors.light) throw new Error(`the waiting row's dot is ${waiting.decision}, the pill is ${colors.light}`);
+    await page.shot('decision-replies-waiting-light');
+    await page.view(1280, 800, true);
+    await page.shot('decision-replies-waiting-dark');
+    await page.view(1280, 800, false);
+    // The reply clears the spinner; the dot stays until the request is ruled.
     await until(async () => (await savedReplies(page))?.latestReply?.[sessions.docs] > before, 60_000, 'the reply arrives');
-    if (!(await oneRow()).decision) throw new Error('an unread reply replaced the decision dot while the request is open');
+    await until(async () => { const docs = await row(page, 'Replies', 'Docs writer'); return docs && !docs.spinner; },
+      15_000, 'the spinner clears when the reply arrives');
+    if ((await oneRow()).decision !== colors.light) throw new Error('the decision dot left before the request was ruled');
     await page.shot('decision-replies-with-unread-light');
     await answer(third);
     await until(async () => { const docs = await row(page, 'Replies', 'Docs writer'); return docs?.unread && !docs.decision; },
