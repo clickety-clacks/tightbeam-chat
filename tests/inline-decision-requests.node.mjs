@@ -430,6 +430,17 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
         await tallSheet.waitFor();
         await tallSheet.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
         const scroll = tallSheet.locator('.tb-chat-work-sheet-scroll');
+        // The answer card sits with even space on both sides of the sheet, and the header lines up with it.
+        const sides = await scroll.evaluate(element => {
+          const inner = element.getBoundingClientRect();
+          const left = inner.left + element.clientLeft, right = left + element.clientWidth;
+          const card = element.querySelector('.tb-chat-decision').getBoundingClientRect();
+          const header = element.querySelector(':scope > header').getBoundingClientRect();
+          return { left: card.left - left, right: right - card.right, header: header.left - left };
+        });
+        assert.ok(sides.left > 4 && sides.right > 4 && Math.abs(sides.left - sides.right) <= 1,
+          `${stage}: even side padding ${JSON.stringify(sides)}`);
+        assert.ok(Math.abs(sides.header - sides.left) <= 1, `${stage}: the header lines up with the card ${JSON.stringify(sides)}`);
         const send = tallSheet.getByRole('button', { name: 'Send answer', exact: true });
         const summary = tallSheet.getByText('Request details', { exact: true });
         async function assertClear(control, name, phase) {
@@ -522,6 +533,9 @@ for (const pillsEnabled of [false, true]) test(`answers ${pillsEnabled ? 'pill' 
       const hostNotes = hostTab.getByRole('button', { name: "Close What's new", exact: true });
       if (await hostNotes.count()) await hostNotes.click();
       await openTallSheet(hostTab, '#host-composer', 'host mobile');
+      // An unfolded Duo in portrait, embedded.
+      await hostTab.setViewportSize({ width: 705, height: 1114 });
+      await openTallSheet(hostTab, '#host-composer', 'host duo portrait');
       await hostTab.setViewportSize({ width: 1280, height: 720 });
       await openTallSheet(hostTab, '#host-composer', 'host desktop');
       await hostContext.close();
