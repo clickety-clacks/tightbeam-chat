@@ -539,7 +539,7 @@ try {
     const docsRows = async () => ((await sidebar(page)).Replies?.rows ?? []).filter(item => item.name === 'Docs writer');
     const oneRow = async () => { const rows = await docsRows(); if (rows.length !== 1) throw new Error(`Docs writer has ${rows.length} rows in Replies`); return rows[0]; };
     // Docs writer files decision requests for this Chat's user on the user's work; the user rules on them.
-    const filed = JSON.parse(await cli('work-item-create', '--title', 'Compat: Review the docs', '--key', 'tuner-decisions'));
+    const filed = JSON.parse(await asOwner('work-item-create', '--title', 'Compat: Review the docs', '--key', 'tuner-decisions'));
     const workItem = filed?.workItem?.id ?? filed?.id;
     if (!/^wi_/.test(workItem ?? '')) throw new Error(`work item id from ${JSON.stringify(filed)}`);
     const ask = async question => {
