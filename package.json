@@ -24,6 +24,7 @@
     "test:release-watch": "node --test tests/chat-release-watch.node.mjs",
     "test:release-live": "node --test tests/chat-release-live.node.mjs",
     "release:assert-tag": "node scripts/assert-chat-release-ref.mjs",
+    "release:check-a": "node scripts/verify-customer-references.mjs",
     "release:stage": "node scripts/stage-chat-release.mjs",
     "check": "tsc --noEmit",
     "test": "vitest run",

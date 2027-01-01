@@ -44,6 +44,8 @@ jobs:
           [[ "$asset_sha256" =~ ^[a-f0-9]{64}$ ]]
           test "$(cat dist/chat-release/SHA256SUMS)" = "$asset_sha256  $asset_name"
           printf '%s  %s\n' "$asset_sha256" "dist/chat-release/$asset_name" | sha256sum --check --strict
+      - name: Check A - resolve customer-facing references in the exact package
+        run: npm run release:check-a
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: chat-release
@@ -85,6 +87,8 @@ jobs:
           node scripts/compat/verify.mjs compat-results dist/chat-release "$GITHUB_REF_NAME"
         env:
           SUPPORT_WINDOW: ${{ needs.compat.outputs.window }}
+      - name: Require the clean Check A receipt for this exact package
+        run: npm run release:check-a -- --receipt
       - run: npm run release:stage
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
